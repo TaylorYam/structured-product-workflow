@@ -3,7 +3,7 @@
 - 文件側：[HSBC Super Bull 範本規格](../templates/hsbc-zh-super-bull.md)（`hsbc-zh-sb-pd`）、[HSBC Super Bull 投資人須知範本規格](../templates/hsbc-zh-super-bull-iis.md)（`hsbc-zh-sb-iis`）
 - 下單側：參考條件表，見[參考條件表格式](../order-formats/reference-sheet.md)與 [HSBC Super Bull 下單資料格式](../order-formats/hsbc-super-bull-reference.md)
 - 商品：Super Bull（workflow ADR 0028、#309）；開放順序 BNP → CA → HSBC，本文件是 HSBC（workflow #314）
-- 狀態：舊版已實作（workflow #314）：`rules/hsbc_super_bull.py`、`rules/hsbc_super_bull_iis.py`。核對範圍以開發者凍結的螢光建議清單為準，作業人員獨立標記略過（2026-10-28 使用者決定，§7）。新版（自動提前到期）規格見 §11（workflow #606），實作中
+- 狀態：舊版已實作（workflow #314）：`rules/hsbc_super_bull.py`、`rules/hsbc_super_bull_iis.py`。核對範圍以開發者凍結的螢光建議清單為準，作業人員獨立標記略過（2026-10-28 使用者決定，§7）。新版（自動提前到期）見 §11，已實作（workflow #606）
 - 本文件只寫和 [HSBC 核對規則](hsbc-check-rules.md)（FCN）不同或 Super Bull 特有的部分；Super Bull 共用的分流（§3.1）照 [BNP Super Bull 核對規則](bnp-super-bull-check-rules.md) §3.1，和 BNP、CA 相同的 Super Bull 規則（月數、順序、出場紅利、沒有配息、情境骨架）不重寫，只寫 HSBC 的出處與差異。沒提到的（審查標準、固定警語、受託機構名稱與負責人、發行機構名稱、信用評等、幣別、費率、最低金額、受理申購日、刊印日期、價格推算、連結標的公司介紹、開始受理贖回日寫法）照 HSBC FCN
 
 ## 1. 範圍
@@ -259,7 +259,7 @@ Super Bull 沒有配息表，提前贖回表只列決定日；共用日期表檢
 
 ### 11.5 投資人須知
 
-照 §3.8；第二 收益分配事項照投資人須知自己的版本比固定句（`iis.no_coupon`）：舊版 `收益分配事項：請見產品說明書第一章第11 項之說明。`、新版 `收益分配事項：本商品支付固定配息，有關配息及提前出場計算，請見產品說明書第一章第11 項之說明。`（2026-11-30 使用者決定當成新版固定寫法，§9）。
+照 §3.8；第二 收益分配事項照投資人須知自己的版本比固定句（`iis.no_coupon`）：舊版 `收益分配事項：請見產品說明書第一章第11 項之說明。`、新版 `收益分配事項：本商品支付固定配息，有關配息及提前出場計算，請見產品說明書第一章第11 項之說明。`（2026-11-30 使用者決定當成新版固定寫法，§9）。第二不是投資人須知那一版的固定句（寫成另一版的句子或其他句）時，辨識就判為不支援的範本版本（投資人須知範本規格 §4 條件 4，同舊版），不會進到這條規則判不一致。
 
 ### 11.6 探勘與試跑（2026-11-30）
 

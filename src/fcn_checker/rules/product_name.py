@@ -139,14 +139,20 @@ def check(ctx: Context) -> list[CheckResult]:
             )
             continue
         flags["memory"] = bool(mem.value)
-        expected = tpl.expected(lang, tpl.values(tenor=tenor.value, ccy_zh=cz.value, iso=iso, flags=flags))
-        same, tol = tpl.matches(lang, expected, pf.value)
+        # 樣板清單（同一商品不同範本版本的名稱，workflow #606）：任一相符就通過，都不符時預期值列出全部
+        expecteds = tpl.expected_all(lang, tpl.values(tenor=tenor.value, ccy_zh=cz.value, iso=iso, flags=flags))
+        verdicts = [(e, *tpl.matches(lang, e, pf.value)) for e in expecteds]
+        hits = [e for e, ok, _ in verdicts if ok]
+        tol = verdicts[0][2]
+        if len(expecteds) > 1:
+            tol += "；符合任一範本版本的樣板即可"
+        shown = hits[0].name if hits else " 或 ".join(e.name for e in expecteds)
         facts = "".join(text for group, text in _MESSAGE_FACTS if {f"{group}_zh", f"{group}_en"} & used)
         out.append(
             check.compare(
-                expected.name,
+                shown,
                 pf.value,
-                ok=same,
+                ok=bool(hits),
                 tolerance=tol,
                 message=f"依審查標準名稱樣板與說明書天期、幣別、是否記憶式{facts}組出",
             )
