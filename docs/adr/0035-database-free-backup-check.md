@@ -22,11 +22,12 @@
 使用者 2026-11-30 決定：
 
 - **做「備援核對」**：同一個套件、同一套核對規則，多一個不連資料庫的入口。不另開專案、不複製規則（[ADR 0005](0005-merge-checker-into-workflow.md)）。
-- **輸入是一份 Excel（備援檔），一天一份**：交易明細、當日 BBG_Data、起單建檔三個分頁，由作業人員把當天的資料貼上。信箱與發行機構評等另放兩個分頁，由人維護。
+- **輸入是一份 Excel（備援檔），一天一份**：交易明細、起單建檔，以及分成兩頁的股價（BBG_Data、今日日股開盤），由作業人員把當天的資料貼上。信箱與發行機構評等另放兩個分頁，由人維護。
+- **明日開盤價用「今日日股開盤」**：BBG_Data 在日股開盤前取價（[ADR 0008](0008-daily-prices-denomination-and-order-dates.md)），裡面沒有當天的開盤價。期初價格是「明日開盤價」的商品（[ADR 0011](0011-strike-date.md)）改從「今日日股開盤」那一頁取進場價，交易日隔天就能核對；其他商品照舊用 BBG_Data。
 - **功能只有五樣**：準備、核對、放回、寄信草稿、回填通用。每日匯入、人工維護、進度、出場清單、比價與分析都不做。
 - **備援核對不寫資料庫**，資料庫仍是唯一的正式紀錄。使用者回來後照平常流程補那幾天：每日匯入回補（[ADR 0015](0015-price-csv-backfill.md)）、匯入起單資料、拿同一批 PDF 再核對一次（回填並鎖住）、批次登記已寄出。這次重跑同時是備援結果的第二次驗證。
 
-做法方向（細節在實作規格定）：三個分頁讀成記憶體裡的商品條件，經同一個 `calculate`、`assess` 算出核對條件與風險等級，排成 `ConditionSource` 交給現有的核對；寄信草稿與回填通用改讀核對結果檔「回填後」與備援檔的信箱分頁。風險等級的 ETF 清單用設定檔的備用清單。
+做法方向（細節在實作規格定）：交易明細、起單建檔與兩頁股價讀成記憶體裡的商品條件，經同一個 `calculate`、`assess` 算出核對條件與風險等級，排成 `ConditionSource` 交給現有的核對；寄信草稿與回填通用改讀核對結果檔「回填後」與備援檔的信箱分頁。風險等級的 ETF 清單用設定檔的備用清單。
 
 ### 考慮過的替代方案
 
@@ -44,11 +45,12 @@
 - 使用者不在時，核對與寄送不中斷；核對規則仍只有一份。
 - 備援那幾天要做兩次（備援一次、使用者回來重跑一次）。重跑之前資料庫沒有那幾天的商品，進度、比價、出場清單與曝險都不含它們。
 - 信箱與評等分頁是人工副本，可能和資料庫不同步（新的 FC、評等調整）。ADR 0004「信箱在資料庫維護」不變；副本由誰、何時更新要在規格訂。
-- 備援檔只有當天的股價：期初定價是「明日開盤價」的商品（要再下一份股價）算不出價格，轉人工；上手隔幾天寄來修正版時，要用交易那天的備援檔重新核對。
+- 備援檔只有當天的股價：上手隔幾天寄來修正版時，要用交易那天的備援檔重新核對。「明日開盤價」的商品靠「今日日股開盤」當天就能算；那一頁要在日股開盤後取價，而且只有 Strike date 等於備援檔那一天時才有價格（交易日隔天日本休市的，要等到 Strike date 那天的備援檔）。
+- 明日開盤價的進場價來源和資料庫不同：資料庫等再下一份 BBG_Data 的「最新開盤價」，備援用當天的「今日日股開盤」。兩者應該是同一個價格，使用者回來重跑時會對出不一樣的。
 - 風險等級的波動率差一天：正式算法用取價日等於交易日那一份股價檔，備援檔只有隔天那一份。總分落在級距邊界時等級可能不同，以使用者回來重跑的資料庫結果為準。
 - 備援核對沒有鎖住、沒有「核對後條件又被改」的檢查、沒有步驟紀錄，核對結果也不進資料庫；留下的只有核對結果檔、放回清單、寄信草稿清單與本機核對紀錄。
 - 安裝器要能在沒有 PostgreSQL 的電腦安裝（目前遷移失敗就中止）。
-- 實作另開規格 Issue。待規格確定：備援檔的版面、入口的樣子、寄信草稿與回填通用讀哪個檔、信箱與評等分頁的格式與維護方式、回來重跑流程的驗證。
+- 實作另開規格 Issue。待規格確定：備援檔的版面（含「今日日股開盤」的欄位，以及明日開盤價看交易明細還是起單建檔的期初價格）、入口的樣子、寄信草稿與回填通用讀哪個檔、信箱與評等分頁的格式與維護方式、回來重跑流程的驗證。
 
 ## English
 
@@ -67,11 +69,12 @@ Current state (2026-11-30):
 Decided by the user on 2026-11-30:
 
 - **Build a "backup check"**: the same package and the same checking rules, with one more entry point that never connects to the database. No separate project and no copied rules ([ADR 0005](0005-merge-checker-into-workflow.md)).
-- **The input is one Excel workbook (the backup workbook) per day**: three sheets for trade rows, the day's BBG_Data, and the order sheet, pasted in by the operator. The mailbox and issuer ratings sit in two more sheets maintained by hand.
+- **The input is one Excel workbook (the backup workbook) per day**: trade rows, the order sheet, and prices split into two sheets (BBG_Data and 今日日股開盤, today's Japanese opening prices), pasted in by the operator. The mailbox and issuer ratings sit in two more sheets maintained by hand.
+- **明日開盤價 uses 今日日股開盤**: BBG_Data is pulled before the Japanese market opens ([ADR 0008](0008-daily-prices-denomination-and-order-dates.md)), so it lacks that day's open. A product whose initial pricing is 明日開盤價 ([ADR 0011](0011-strike-date.md)) takes its initial price from the 今日日股開盤 sheet instead and can be checked the day after the trade date; other products still use BBG_Data.
 - **Five functions only**: preparation, checking, returning, mail drafts, and the generic backfill. The daily import, manual maintenance, progress, the exit list, observation, and analysis are out of scope.
 - **The backup check writes nothing to the database**, which stays the only record of truth. After returning, the user catches up through the normal workflow: the daily-import backfill ([ADR 0015](0015-price-csv-backfill.md)), the order-sheet import, checking the same PDFs again (backfill and lock), and the batch 已寄出 mark. That rerun is also a second verification of the backup results.
 
-Approach (details belong to the implementation spec): the three sheets are read into in-memory product terms, the same `calculate` and `assess` produce check terms and risk levels, and the result is laid out as a `ConditionSource` for the existing check; mail drafts and the generic backfill read the result workbook's 「回填後」 sheet and the backup workbook's mailbox sheet instead. The risk level's ETF list comes from the settings file's fallback list.
+Approach (details belong to the implementation spec): the trade rows, the order sheet, and the two price sheets are read into in-memory product terms, the same `calculate` and `assess` produce check terms and risk levels, and the result is laid out as a `ConditionSource` for the existing check; mail drafts and the generic backfill read the result workbook's 「回填後」 sheet and the backup workbook's mailbox sheet instead. The risk level's ETF list comes from the settings file's fallback list.
 
 ### Alternatives considered
 
@@ -89,8 +92,9 @@ Approach (details belong to the implementation spec): the three sheets are read 
 - Checking and distribution continue while the user is away, and there is still one set of checking rules.
 - The backup days are done twice (once in backup, once in the user's rerun). Until the rerun the database lacks those products, so progress, observation, the exit list, and exposure do not include them.
 - The mailbox and ratings sheets are hand-kept copies and may drift from the database (new FCs, rating changes). ADR 0004's "the mailbox is maintained in the database" stands; who updates the copies and when is for the spec.
-- The backup workbook holds only that day's prices: a product priced at 明日開盤價 (which needs the following price file) gets no prices and goes to manual checking, and an issuer revision arriving days later must be rechecked with the trade day's backup workbook.
+- The backup workbook holds only that day's prices: an issuer revision arriving days later must be rechecked with the trade day's backup workbook. A 明日開盤價 product is calculated the same day from 今日日股開盤; that sheet must be pulled after the Japanese open and only has a price when the Strike date is the backup workbook's day (when Japan is closed the day after the trade date, the product waits for the Strike date's workbook).
+- The initial price of a 明日開盤價 product comes from a different source than in the database: the database waits for the following BBG_Data's 最新開盤價, while the backup uses the day's 今日日股開盤. They should be the same price, and the user's rerun shows any difference.
 - The risk level's volatility is one day off: the normal rule uses the price file dated on the trade date, while the backup workbook only has the next day's. A total score on a band boundary may give a different level; the database result of the user's rerun prevails.
 - The backup check has no lock, no "terms changed after checking" guard, no step records, and stores no check results in the database; what remains is the result workbook, the return list, the mail-draft list, and the local check record.
 - The installer must work on a computer without PostgreSQL (today a failed migration stops it).
-- Implementation needs its own spec Issue. For the spec to settle: the backup workbook's layout, what the entry point looks like, which file mail drafts and the generic backfill read, the format and upkeep of the mailbox and ratings sheets, and verifying the rerun after returning.
+- Implementation needs its own spec Issue. For the spec to settle: the backup workbook's layout (including the columns of 今日日股開盤 and whether 明日開盤價 is read from the trade rows' or the order sheet's 期初價格), what the entry point looks like, which file mail drafts and the generic backfill read, the format and upkeep of the mailbox and ratings sheets, and verifying the rerun after returning.
