@@ -25,6 +25,7 @@
 - **輸入是一份 Excel（備援檔），一天一份**：交易明細、起單建檔，以及分成兩頁的股價（BBG_Data、今日日股開盤），由作業人員把當天的資料貼上。信箱與發行機構評等另放兩個分頁，由人維護。
 - **明日開盤價用「今日日股開盤」**：BBG_Data 在日股開盤前取價（[ADR 0008](0008-daily-prices-denomination-and-order-dates.md)），裡面沒有當天的開盤價。起單建檔的期初價格是「明日開盤價」的商品（[ADR 0011](0011-strike-date.md)；交易明細也有期初價格欄，不看它）改從「今日日股開盤」那一頁取進場價，交易日隔天就能核對；其他商品照舊用 BBG_Data。
 - **功能只有五樣**：準備、核對、放回、寄信草稿、回填通用。每日匯入、人工維護、進度、出場清單、比價與分析都不做。
+- **備援核對放在公槽**：打包成不必安裝的執行檔資料夾，其他作業人員的電腦不用放專案、不用裝 Python 與 PostgreSQL；維護者更新時在自己的電腦重新打包、換掉公槽上的版本。原始碼與規則仍和正式的 FCN Workflow 同一份；正式的 FCN Workflow 照舊裝在本機。
 - **備援核對不寫資料庫**，資料庫仍是唯一的正式紀錄。使用者回來後照平常流程補那幾天：每日匯入回補（[ADR 0015](0015-price-csv-backfill.md)）、匯入起單資料、拿同一批 PDF 再核對一次（回填並鎖住）、批次登記已寄出。這次重跑同時是備援結果的第二次驗證。
 
 做法方向（細節在實作規格定）：交易明細、起單建檔與兩頁股價讀成記憶體裡的商品條件，經同一個 `calculate`、`assess` 算出核對條件與風險等級，排成 `ConditionSource` 交給現有的核對；寄信草稿與回填通用改讀核對結果檔「回填後」與備援檔的信箱分頁。風險等級的 ETF 清單用設定檔的備用清單。
@@ -36,6 +37,7 @@
 - **公司伺服器（ADR 0001 的目標）**：根本解法，仍待 IT。本決策不取代它；伺服器上線後，備援核對只在伺服器連不上時用。
 - **其他電腦各裝 PostgreSQL、還原備份**：安裝與維護重，資料分岔之後很難合併。
 - **只用現有的 Excel 條件來源，由人手做參考條件表**：不用寫程式，但四個價格、分公司配置與風險等級都要人算，容易錯。
+- **把整個專案資料夾（含 `.venv`）放公槽**：`.venv` 記著本機 Python 的絕對路徑，每台電腦都要裝同一個位置的 Python；視窗開著時程式檔被鎖住、沒辦法更新（#110）；`.local/` 與 `runtime/核對紀錄/` 會變成所有人共用。改成打包的執行檔，一個版本一個資料夾，每個人的設定與核對紀錄放自己的電腦。
 - **備援核對留一份紀錄，回來一鍵匯入資料庫**：使用者回來省事，但多一條寫進資料庫的路，要另做匯入與防重複。使用者選照平常流程重跑。
 - **備援那幾天不進資料庫**：資料庫會有缺口，那幾天的商品之後不比價。
 - **信箱與評等由主系統自動匯出成檔案**：不會和資料庫不同步，但使用者選放在備援檔、由人維護。
@@ -49,7 +51,9 @@
 - 明日開盤價的進場價來源和資料庫不同：資料庫等再下一份 BBG_Data 的「最新開盤價」，備援用當天的「今日日股開盤」。兩者應該是同一個價格，使用者回來重跑時會對出不一樣的。
 - 風險等級的波動率差一天：正式算法用取價日等於交易日那一份股價檔，備援檔只有隔天那一份。總分落在級距邊界時等級可能不同，以使用者回來重跑的資料庫結果為準。
 - 備援核對沒有鎖住、沒有「核對後條件又被改」的檢查、沒有步驟紀錄，核對結果也不進資料庫；留下的只有核對結果檔、放回清單、寄信草稿清單與本機核對紀錄。
-- 安裝器要能在沒有 PostgreSQL 的電腦安裝（目前遷移失敗就中止）。
+- 多一個打包與發佈的步驟（開發用的打包工具，只加進 `dev` 相依套件）：每次改版要重新打包到公槽，否則備援核對用的是舊規則；視窗要顯示打包的版本。
+- 公司電腦能不能執行公槽上的執行檔（防毒、公司政策）要先驗證（#612）；被擋下時改成公槽只放安裝來源、第一次執行時複製到本機。
+- `setup_panel.cmd` 不用改：其他作業人員不跑安裝器（它在沒有 PostgreSQL 時照舊中止）。
 - 實作依路線圖 #611 的子 Issue 逐步做。待規格確定：備援檔的版面（含「今日日股開盤」的欄位，等使用者提供整份範例）、入口的樣子、寄信草稿與回填通用讀哪個檔、信箱與評等分頁的格式與維護方式、回來重跑流程的驗證。
 
 ## English
@@ -72,6 +76,7 @@ Decided by the user on 2026-11-30:
 - **The input is one Excel workbook (the backup workbook) per day**: trade rows, the order sheet, and prices split into two sheets (BBG_Data and 今日日股開盤, today's Japanese opening prices), pasted in by the operator. The mailbox and issuer ratings sit in two more sheets maintained by hand.
 - **明日開盤價 uses 今日日股開盤**: BBG_Data is pulled before the Japanese market opens ([ADR 0008](0008-daily-prices-denomination-and-order-dates.md)), so it lacks that day's open. A product whose order-sheet 期初價格 is 明日開盤價 ([ADR 0011](0011-strike-date.md); the trade rows' 期初價格 column is not used) takes its initial price from the 今日日股開盤 sheet instead and can be checked the day after the trade date; other products still use BBG_Data.
 - **Five functions only**: preparation, checking, returning, mail drafts, and the generic backfill. The daily import, manual maintenance, progress, the exit list, observation, and analysis are out of scope.
+- **The backup check lives on the shared drive**: it is packaged as a no-install executable folder, so other operators' computers need neither the project nor Python nor PostgreSQL; to update, the maintainer repackages on their own computer and swaps the version on the shared drive. The source and the rules stay the same as the regular FCN Workflow, which is still installed locally.
 - **The backup check writes nothing to the database**, which stays the only record of truth. After returning, the user catches up through the normal workflow: the daily-import backfill ([ADR 0015](0015-price-csv-backfill.md)), the order-sheet import, checking the same PDFs again (backfill and lock), and the batch 已寄出 mark. That rerun is also a second verification of the backup results.
 
 Approach (details belong to the implementation spec): the trade rows, the order sheet, and the two price sheets are read into in-memory product terms, the same `calculate` and `assess` produce check terms and risk levels, and the result is laid out as a `ConditionSource` for the existing check; mail drafts and the generic backfill read the result workbook's 「回填後」 sheet and the backup workbook's mailbox sheet instead. The risk level's ETF list comes from the settings file's fallback list.
@@ -83,6 +88,7 @@ Approach (details belong to the implementation spec): the trade rows, the order 
 - **The company server (ADR 0001's target)**: the real fix, still waiting for IT. This decision does not replace it; once the server exists, the backup check is only for when the server is unreachable.
 - **PostgreSQL plus a restored backup on each other computer**: heavy to install and maintain, and diverged data is hard to merge.
 - **Only the existing Excel condition source with a hand-made reference workbook**: no code, but the four prices, branch allocation, and risk level would be calculated by hand and are easy to get wrong.
+- **Putting the whole project folder (with `.venv`) on the shared drive**: `.venv` stores the absolute path of a local Python, so every computer would need Python at the same location; program files are locked while a window is open, blocking updates (#110); and `.local/` and `runtime/核對紀錄/` would be shared by everyone. A packaged executable with one folder per version, and each person's settings and check records on their own computer, avoids all three.
 - **A backup record imported into the database in one step after returning**: less work for the user, but a second write path into the database with its own import and duplicate protection. The user chose to rerun the normal workflow.
 - **Leaving the backup days out of the database**: a gap in the database, and those products would never be observed.
 - **Mailbox and ratings exported automatically by the main system**: never out of sync with the database, but the user chose sheets in the backup workbook maintained by hand.
@@ -96,5 +102,7 @@ Approach (details belong to the implementation spec): the trade rows, the order 
 - The initial price of a 明日開盤價 product comes from a different source than in the database: the database waits for the following BBG_Data's 最新開盤價, while the backup uses the day's 今日日股開盤. They should be the same price, and the user's rerun shows any difference.
 - The risk level's volatility is one day off: the normal rule uses the price file dated on the trade date, while the backup workbook only has the next day's. A total score on a band boundary may give a different level; the database result of the user's rerun prevails.
 - The backup check has no lock, no "terms changed after checking" guard, no step records, and stores no check results in the database; what remains is the result workbook, the return list, the mail-draft list, and the local check record.
-- The installer must work on a computer without PostgreSQL (today a failed migration stops it).
+- There is one more packaging and release step (a development-only packaging tool in the `dev` dependencies): every change must be repackaged to the shared drive, or the backup check runs old rules; the window must show the packaged version.
+- Whether company computers may run an executable from the shared drive (antivirus, company policy) must be verified first (#612); if blocked, the shared drive holds only the install source and the first run copies it locally.
+- `setup_panel.cmd` needs no change: other operators do not run the installer (it still stops without PostgreSQL).
 - Implementation follows the child Issues of roadmap #611. For the spec to settle: the backup workbook's layout (including the columns of 今日日股開盤, pending the user's sample workbook), what the entry point looks like, which file mail drafts and the generic backfill read, the format and upkeep of the mailbox and ratings sheets, and verifying the rerun after returning.
