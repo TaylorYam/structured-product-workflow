@@ -5,7 +5,7 @@
 - 範本代號：`gs-zh-dacn-iis`
 - 商品種類：DACN（同商品說明書 [`gs-zh-dacn-pd`](gs-zh-dacn.md)）
 - 依據：2026-11-30 對 2 份真實樣本（GD1-IIS、GD2-IIS，與說明書 GD1、GD2 同商品）的探勘與開發者螢光標記（workflow #601）。**作業人員獨立標記不做**（同 DACN 第一、二波）
-- 狀態：規格（workflow #601）；實作另開 PR
+- 狀態：已實作（workflow #601）
 - 核對規則：[GS DACN 核對規則](../rules/gs-dacn-check-rules.md) §3.8
 
 > 本文件的數值範例都是虛構的。

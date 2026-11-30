@@ -3,7 +3,7 @@
 - 文件側：[GS DACN 範本規格](../templates/gs-zh-dacn.md)（`gs-zh-dacn-pd`）、[GS DACN 投資人須知範本規格](../templates/gs-zh-dacn-iis.md)（`gs-zh-dacn-iis`）
 - 下單側：參考條件表，見[參考條件表格式](../order-formats/reference-sheet.md)與 [GS DACN 下單資料格式](../order-formats/gs-dacn-reference.md)
 - 商品：DACN（workflow ADR 0030、#366、#367）；第三波開放 CA（workflow #600）→ GS（workflow #601）
-- 狀態：規格（workflow #601）。核對範圍以開發者凍結的螢光標記為準；**作業人員獨立標記不做（同 DACN 第一、二波，路線圖 #551）**（§7）
+- 狀態：已實作（workflow #601）。核對範圍以開發者凍結的螢光標記為準；**作業人員獨立標記不做（同 DACN 第一、二波，路線圖 #551）**（§7）
 - 本文件只寫和 [GS 核對規則](gs-check-rules.md)（FCN）不同或 DACN 特有的部分。沒提到的（審查標準、GS 版固定警語與次數、發行機構、商品種類 `股權連結結構型債券`、幣別、費率、最低申購與贖回、發行價格、開始受理贖回寫法、ISIN、標的代號與依代號配對、期初定價、價格推算、KO 每日／記憶式／KI 的內部一致、日期表、比價日、最低保證收益率、情境假設、情境 1 的 k、情境 4 第 1 檔價格、重複寫出的面額／100%／單位數／年期／幣別）照 GS FCN。共用的 DACN 規則（配息門檻、商品種類一致、沒有樣本的型態轉人工、保證期數 = Non-Call、情境用文件寫的 n/N 驗算）和第一、二波 DACN（[MS DACN](ms-dacn-check-rules.md) 等）相同
 
 ## 1. 範圍
@@ -50,7 +50,7 @@
 |---|---|
 | 配息門檻 % | §3.2：說明書值取第 14 項應計執行價格定義的 %，證據附 n 定義 |
 | 表頭 % | 第 15 項價格表 `應計執行價格(i)(初始參考價格(i)之X%)` 的 X = 第 14 項定義的 X（`doc.header_pct` 類，同 GS FCN 表頭 % = 定義 %） |
-| 各檔應計執行價格 | = 該檔初始參考價格 × 配息門檻 %，依位數四捨五入或無條件捨去都接受（同執行價格的推算核對，Issue #259）；讀不到 → 轉人工覆核 |
+| 各檔應計執行價格 | = 該檔初始參考價格 × 配息門檻 %，四捨五入（half-up）到 4 位（同各價格欄的推算 `derive.prices` 與其他家 DACN 的配息門檻價格；2 份樣本都相符）；讀不到 → 轉人工覆核 |
 
 ### 3.5 保證期數與 Non-Call
 
@@ -76,7 +76,7 @@
 | 檢查 | DACN |
 |---|---|
 | 情境假設、情境 1 的 k、情境 4 第 1 檔價格與 K % | 同 GS FCN |
-| 情境配息表（每個情境） | 用文件自己寫的 n、N 驗算，假設值本身不核（同 MS、CA DACN，workflow #578 的使用者決定）：<br>① 固定列 `= D X × C% / 12`、`= A X`：D、C 照 GS FCN 重複出處核（`scenario.params`）；A = D × C% ÷ 12 half-up 到 2 位。<br>② 區間累計列 `= D X × C% / 12 × n / N`、`= B X`：B = D × C% ÷ 12 × n ÷ N half-up 到 2 位（共用 `dacn.accrual_coupon`）；N 是 0 或讀不出這一列 → 轉人工覆核。<br>③ 總報酬率算式的配息總額 `+ S X)`：S = A × g + Σ（B × 該列期數）（各列已進位，直接相加；共用 `dacn.coupon_total`）。<br>規則 `doc.scenario_calculations`，每個情境的固定列、區間累計列、配息總額各一筆。 |
+| 情境配息表（每個情境） | 用文件自己寫的 n、N 驗算，假設值本身不核（同 MS、CA DACN，workflow #578 的使用者決定）：<br>① 固定列 `= D X × C% / 12`、`= A X`：D、C 照 GS FCN 重複出處核（`scenario.params`）；A = D × C% ÷ 12 half-up 到 2 位。<br>② 區間累計列 `= D X × C% / 12 × n / N`、`= B X`：B = D × C% ÷ 12 × n ÷ N half-up 到 2 位（共用 `dacn.accrual_coupon`，`per_year=12`：÷ 12 和 ÷ N 一起只除一次）；N 是 0 或讀不出這一列 → 轉人工覆核。<br>③ 總報酬率算式的配息總額 `+ S X)`：S = A × g + Σ（B × 該列期數）（各列已進位，直接相加；共用 `dacn.coupon_total`）。<br>規則 `doc.scenario_calculations`，每個情境的固定列、區間累計列、配息總額各一筆。 |
 | 平均年化報酬率 | 情境 1、2 = 年利率（容許差距同 GS FCN，`scenario.params`）；情境 3 不核（§2）；情境 4 同 GS FCN 不核 |
 | 期別 | §3.5 |
 
@@ -115,7 +115,7 @@
 | 名稱 | 2 份說明書與投資人須知都符合 §3.6 樣板 |
 | 家族標記 | 本機 238 份 GS 非 DACN 文件（FCN 說明書與投資人須知）全文（去空白）都沒有 `應計執行價格`、`區間累計配息`、`RangeAccrual`、`就t<=`；GS FCN 的 n 是 KO 前的天數，不比價格 |
 
-## 6. 試跑預期（實作 PR 的驗收）
+## 6. 試跑（實作 PR 的驗收）
 
 以私人雲端倉庫的 2 份樣本在本機跑完整核對；參考條件表：GD1 用商品總表整理（有 `配息門檻(%)` 欄；另做拿掉這欄、改錯兩種），GD2 用同商品說明書整理一份試跑用的表（只放本機）：
 
@@ -123,6 +123,8 @@
 - 除參考條件表沒有評等欄的信用評等（同 GS FCN）外全部通過；情境驗算全部通過。
 - 配息門檻沒有欄時和 K% 比、有欄時和欄比都通過；改錯時判不一致。
 - GS FCN 與其他上手既有測試、本機真實樣本結果不變。
+
+2026-11-30 試跑結果（四種參考條件表：有配息門檻欄、沒有欄、欄空白、GD1 改錯）：4 份都辨識成 GS DACN 範本；除信用評等外全部通過（新規則 `doc.accrual_strike`、`doc.coupon_periods`、`doc.scenario_guaranteed_periods`、`doc.scenario_calculations`、`iis.accrual_strike`、`iis.coupon_periods`、`iis.guaranteed_periods` 都有跑、都通過）；沒有欄或空白時和 K% 比並註明；改錯時`field.coupon_barrier_pct` 判不一致。本機 GS FCN 說明書與投資人須知用 main 與本 PR 各讀一次，讀出結果與辨識結果完全相同，DACN 範本一份都沒認走。
 
 ## 7. 核對範圍（開發者螢光標記，2026-11-30）
 
@@ -159,14 +161,14 @@
 
 每條新規則實作時要有合成反例，特別是「正式條款正確、但其他出處錯」：第 9 項 (b) 或第 14 項 (a)、(b) 的 g 和第 9 項 (a) 不同；保證期數 ≠ Non-Call；應計執行價格定義 % 和價格表表頭 % 不同；某一檔應計執行價格 ≠ 初始參考價格 × %；參考條件表配息門檻 ≠ 說明書（及欄空白、沒有欄）；情境固定列寫成 `1 - (g+1)`；情境 3 區間累計列終點 ≠ 天期；情境 2 最後一列 ≠ 文字寫的出場期；情境固定列算式多了 `× n / N`（→ 讀不到、轉人工）；情境 A、B、S 算錯（含只差進位：用 Decimal 構造 x.xx5，half-up 與捨去結果不同）；N 是 0（→ 轉人工）；情境配息表某列 `× C% / 12` 的 C 錯；改了 n/N 或情境 3 平均年化報酬率（→ 不判錯）；n 定義改成不比應計執行價格（→ 範本未知）；固定寫法任一段改寫、價格表沒有應計執行價格欄、情境沒有 `N/A` 列（→ 不支援的範本版本）；Product 是 FCN 但文件是 DACN（及反過來）；非美元、單一標的、非記憶式、KI 每日（→ 轉人工）；KI 每期（MKI）（→ 不支援樣態）；投資人須知 g 和說明書不同、兩處 g 不同、應計執行價格欄不同、收益分配事項寫法不同（→ 不支援的範本版本）；GS FCN 文件不被 DACN 範本認走。
 
-## 8. 實作方式（workflow #601，規劃）
+## 8. 實作方式（workflow #601）
 
 | 內容 | 位置 |
 |---|---|
-| 範本辨識與讀出 | `parsers/gs_dacn.py`：骨架條件共用 `parsers/gs.py`（名稱條件由呼叫端給，同 CA DACN／Stepdown 的做法），讀出照 `gs.read`；另讀配息門檻（第 14 項定義與價格表表頭）、各檔應計執行價格、四處 g、情境配息表；GS FCN 的情境配息金額算式讀法改成可接受固定列（沒有 `× n / N`）與 `N/A`，GS FCN 結果不變 |
-| 投資人須知 | `parsers/gs_dacn_iis.py`：照 `gs_iis.read`，名稱條件改 §3.6，另讀兩處 g 與應計執行價格欄 |
+| 範本辨識與讀出 | `parsers/gs_dacn.py`：骨架條件共用 `gs.detect`（名稱條件由呼叫端給 `name_problems`），讀出照 `gs.read(lines, gs.Variant)`：價格表多一欄 `應計執行價格`、情境配息金額算式的 `× n / N` 可有可無、期初定價那一句從第 14、15 項找、情境 3 的平均年化報酬率不交（GS FCN 用預設 `gs.FCN`，結果不變）；另讀配息門檻（第 14 項定義）、四處 g、情境配息表（`scenario_tables`）。價格表的 `執行價格` 欄頭會被 `應計執行價格` 包含，共用 `price_table.Column` 加 `exclude`（含這段字的欄頭不算這一欄），只在 GS DACN 的價格表宣告裡設（`gs_dacn.with_barrier`，GS FCN 的宣告不動）；現行版特徵「價格表有應計執行價格欄」看價格表範圍裡有沒有這欄的欄頭，欄在但表讀不出或欄頭沒有 % 由 `doc.accrual_strike` 轉人工覆核 |
+| 投資人須知 | `parsers/gs_dacn_iis.py`：照 `gs_iis.read(lines, table_spec)`，名稱條件由 `gs_iis.detect(lines, name_problems)` 給，另讀兩處 g（`guaranteed_periods`、`accrual_from_periods`）與應計執行價格欄頭 % |
 | 上手註冊 | `issuers.py` 登記 `GS_DACN`（`products=frozenset({DACN})`，上手代號同 `GS`），排在 GS FCN 前面 |
-| 規則 | `rules/gs_dacn.py`（§3.1 型態宣告、§3.4 表頭 % 與每檔價格、§3.5 保證期數與期別、§3.7 情境驗算，其餘沿用 `rules/gs.py`；`dacn.accrual_coupon`、`CouponLeg`／`coupon_total` 沿用）、`rules/gs_dacn_iis.py`（§3.8） |
+| 規則 | `rules/gs_dacn.py`（§3.1 型態宣告、§3.5 保證期數與期別、§3.7 情境驗算，其餘沿用 `rules/gs.py`；`dacn.accrual_coupon`、`CouponLeg`／`coupon_total` 沿用）；§3.4 表頭 % 與每檔價格用 DACN 共用的 `dacn.barrier_column`（從 Barclays DACN 抽出，兩家用 `dacn.BarrierColumn` 宣告用字）；`rules/gs_dacn_iis.py`（§3.8） |
 | 設定 | `[auto_check_products]` 的 `DACN` 加 `GS`（版本 +1）；審查標準加 `[issuer.gs.product_names.DACN]`（版本 +1） |
 | 測試 | 合成 PDF（`tests/checker/gs_synth.py` 加 DACN 版）；§7 的反例（`tests/checker/test_check_gs_dacn.py`）；本機真實樣本辨識與讀取測試（`tests/checker/test_real_gs_dacn.py`，`FCN_DACN_DIR` 指向本機樣本，不進 repo）；試跑（§6） |
 

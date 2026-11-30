@@ -8,6 +8,10 @@
 投資人須知（docs/checker/templates/gs-zh-iis.md）：`build_pdf` 旁邊另寫一份 `_IIS.pdf`（`iis=False` 時不寫），`edits` 兩份都套用；
 段落代號 `iis.cover`、`iis.warn`、`iis.org`（一. 相關機構）、`iis.summary`（二. 1. 商品簡介，價格表 `iis.table`）、
 `iis.coupon`（二. 2.）、`iis.redeem`（二. 3.、4.）、`iis.fees`（四.）、`iis.rest`（其他）。
+
+GS DACN（docs/checker/templates/gs-zh-dacn.md，workflow #601）用 `DacnSpec`：名稱改 DACN 樣板、第 9 項 (1) 與第 14 項寫
+`(a)就t <= g`／`(b)就t > g` 兩款、第 14 項多應計基準、n、N、應計執行價格定義與期初定價（從第 15 項搬過來）、價格表在初始參考
+價格右邊多一欄應計執行價格、第 17 項各情境改成配息表（固定列 `N/A`、區間累計列 `× n / N`）；投資人須知二. 2. 同 (a)、(b)。
 """
 
 from __future__ import annotations
@@ -32,12 +36,14 @@ from reference_synth import (
     Ratings,
     price,
     reference_row,
+    set_dacn,
     set_pricing,
     weekday_on_or_after,
     write_notes,
 )
 
 NAME = STANDARD["issuer"]["gs"]["product_name"]
+NAME_DACN = STANDARD["issuer"]["gs"]["product_names"]["DACN"]
 WARNING = STANDARD["issuer"]["gs"]["fixed_warning"]
 ISSUER = STANDARD["issuer"]["gs"]["issuer_name"]
 ISSUER_ZH = ISSUER.split("（")[0]
@@ -180,6 +186,79 @@ class Spec(ProductSpec):
         return f"{Decimal(x):,.0f}{' ' if space else ''}{self.currency_zh}"
 
 
+CENT = Decimal("0.01")
+
+
+@dataclass
+class DacnSpec(Spec):
+    """GS DACN 合成規格：預設美元、3 檔記憶式、KI 到期觀察、6 個月、保證期數 g = Non-Call = 2（和兩份真實樣本的組合不同）。
+
+    `barrier` 是應計執行價格 %（第 14 項定義、價格表、參考條件表「配息門檻(%)」；None → 同執行價）。第 17 項情境假設每期
+    N = `days` 天：情境 2 在第 `exit_period` 期（None → g + 1）出場、情境 2、3 的區間累計列 n = `accrual_days`、情境 4 的
+    n = `worst_days`。"""
+
+    product_code: str = "148199990006"
+    ki: str = "AM"
+    first_callable: int = 2
+    barrier: Decimal | None = None
+    days: int = 21
+    accrual_days: int = 12
+    worst_days: int = 0
+    exit_period: int | None = None
+    scenario1_accrual: bool = False  # 反例：情境 1 的配息表多一列區間累計列（第 g + 1 期）
+
+    @property
+    def g(self) -> int:
+        return self.first_callable
+
+    @property
+    def barrier_value(self) -> Decimal:
+        return self.strike if self.barrier is None else self.barrier
+
+    @property
+    def exit(self) -> int:
+        return self.g + 1 if self.exit_period is None else self.exit_period
+
+    @property
+    def name_zh(self) -> str:
+        memo = NAME_DACN["memory_zh"] if self.memory else ""
+        return NAME_DACN["zh"].format(tenor=self.tenor, ccy_zh=self.currency_zh, memory_zh=memo)
+
+    @property
+    def name_en(self) -> str:
+        memo = NAME_DACN["memory_en"] if self.memory else ""
+        ccy = NAME_DACN.get("ccy_aliases", {}).get(self.ccy, self.ccy)
+        return NAME_DACN["en"].format(tenor=self.tenor, ccy=ccy, memory_en=memo)
+
+    @property
+    def fixed_coupon(self) -> Decimal:
+        """固定列每期配息 = 面額 × 年利率 ÷ 12（四捨五入到分）。"""
+        return (Decimal(self.denom) * self.annual / 1200).quantize(CENT, ROUND_HALF_UP)
+
+    def accrual_coupon(self, n: int) -> Decimal:
+        """區間累計列每期配息 = 面額 × 年利率 ÷ 12 × n ÷ N（四捨五入到分）。"""
+        return (Decimal(self.denom) * self.annual / 1200 * n / self.days).quantize(CENT, ROUND_HALF_UP)
+
+    def rows(self, scenario: int) -> list[tuple[int, int, int | None]]:
+        """情境配息表各列 (起期, 迄期, n)：固定列 n 是 None。"""
+        fixed = [(1, self.g, None)]
+        if scenario == 1:
+            return [*fixed, (self.g + 1, self.g + 1, self.accrual_days)] if self.scenario1_accrual else fixed
+        if scenario == 2:
+            return [*fixed, (self.g + 1, self.exit, self.accrual_days)]
+        n = self.accrual_days if scenario == 3 else self.worst_days
+        return [*fixed, (self.g + 1, self.tenor, n)]
+
+    def total(self, scenario: int) -> Decimal:
+        return sum(
+            (
+                (self.fixed_coupon if n is None else self.accrual_coupon(n)) * (b - a + 1)
+                for a, b, n in self.rows(scenario)
+            ),
+            Decimal(0),
+        )
+
+
 LAYOUT = FlowLayout(
     right=545,
     keep_width=True,
@@ -257,9 +336,19 @@ def _cover(d: FlowDoc, s: Spec) -> None:
 def _article9(d: FlowDoc, s: Spec) -> None:
     """主要給付項目（Issue #317：重複寫出的面額、到期買回 %，非美元商品另有「以X支付配息金額及到期買回金額」）。"""
     par = s.money(s.denom, space=True)
+    formula = (
+        [
+            (100, f"(a) 就t <= {s.g}之觀察期間(t):"),
+            (118, f"每單位面額（{par}）× 配息率"),
+            (100, f"(b) 就t > {s.g}之觀察期間(t):"),
+            (118, f"每單位面額（{par}）× 配息率 × 應計基準"),
+        ]
+        if isinstance(s, DacnSpec)
+        else [(208, f"每單位面額（{par}）× 配息率 × 應計基準")]
+    )
     for x, t in (
         (86, "(1) 於各付息日依原計價幣別所應付之配息金額如下:"),
-        (208, f"每單位面額（{par}）× 配息率 × 應計基準"),
+        *formula,
         (86, "(2) 於到期日，則本商品之各單位應依下開段落計算之到期買回金額買回:"),
         (104, "(a) 如已發生最終提前出場事件:"),
         (242, f"每單位面額（{par}）× 100%；或"),
@@ -363,6 +452,20 @@ def _article15(d: FlowDoc, s: Spec) -> None:
     if s.ki != "none":
         d.text(86, i(f"「下限觸發價格(i)」:初始參考價格(i)之{s.ki_pct}%，詳見下方之連結標的價格表。"))
     d.text(86, i(f"「執行價格(i)」:初始參考價格(i)之{s.strike}%，詳見下方之連結標的價格表。"))
+    if not isinstance(s, DacnSpec):
+        _initial_pricing(d, s)
+    d.section = "art15.table"
+    d.w.line(105, "連結標的價格表", gap=16)
+    _price_table(d, s, tables_iis=False)
+    d.section = "art15"
+    first = "首個" if s.first_callable == 1 else f"首{s.first_callable}個"
+    d.text(86, f"(2) 最低保證收益率:{first}觀察期間年利率{s.annual}%。")
+    d.text(86, "(3) 參與率:不適用。")
+
+
+def _initial_pricing(d: FlowDoc, s: Spec) -> None:
+    """初始參考價格定義、期初定價與參考價格定義（FCN 在第 15 項、DACN 在第 14 項）。"""
+    i = s.i
     d.text(
         86, i("「初始參考價格(i)」就各連結標的(i)而言，指下方之連結標的價格表「初始參考價格(i)」標題欄下列出之價格。")
     )
@@ -384,13 +487,6 @@ def _article15(d: FlowDoc, s: Spec) -> None:
             }[s.pricing],
         )
     d.text(86, i("「參考價格(i)」就各連結標的(i)而言，指經相關參考交易所官方決定及公布之該連結標的收盤價格。"))
-    d.section = "art15.table"
-    d.w.line(105, "連結標的價格表", gap=16)
-    _price_table(d, s, tables_iis=False)
-    d.section = "art15"
-    first = "首個" if s.first_callable == 1 else f"首{s.first_callable}個"
-    d.text(86, f"(2) 最低保證收益率:{first}觀察期間年利率{s.annual}%。")
-    d.text(86, "(3) 參與率:不適用。")
 
 
 def _price_table(d: FlowDoc, s: Spec, *, tables_iis: bool) -> None:
@@ -399,7 +495,10 @@ def _price_table(d: FlowDoc, s: Spec, *, tables_iis: bool) -> None:
     i, ki = s.i, s.ki != "none"
     d.w.need(70 + 23 * s.count)  # 表格不跨頁
     cur = "" if not tables_iis else QUOTE[s.market]
-    x_name, x_code, x_ccy, x_init = 144, 232, 274, 315
+    dacn = isinstance(s, DacnSpec)
+    # DACN 在初始參考價格右邊多一欄應計執行價格（範本規格 §1），各欄往左擠
+    x_name, x_code, x_ccy, x_init = (130, 196, 236, 268) if dacn else (144, 232, 274, 315)
+    x_bar, x_k, x_ko, x_ki = (322, 376, 430, 484) if dacn else (0, 366, 429, 491)
 
     def row(cells: list[tuple[float, str]], gap: float) -> None:
         d.row(cells, gap=gap, size=7)
@@ -410,28 +509,31 @@ def _price_table(d: FlowDoc, s: Spec, *, tables_iis: bool) -> None:
             (x_name, i("連結標的股份發")),
             (x_code, "彭博代"),
             (x_init, "初始參考"),
-            (366, i("執行價格(i)")),
-            (429, "提前出場價"),
+            (x_k, i("執行價格(i)")),
+            (x_ko, "提前出場價"),
         ],
         [
             (104, i("的(i)")),
             (x_name, i("行人(i)")),
             (x_code, i("碼(i)")),
             (x_init, i("價格(i)")),
-            (366, "(初始參考價"),
-            (429, i("格(i)(初始")),
+            (x_k, "(初始參考價"),
+            (x_ko, i("格(i)(初始")),
         ],
-        [(366, i(f"格(i)之{s.strike}")), (429, i("參考價格(i)"))],
-        [(366, "%)"), (429, f"之{s.ko}%)")],
+        [(x_k, i(f"格(i)之{s.strike}")), (x_ko, i("參考價格(i)"))],
+        [(x_k, "%)"), (x_ko, f"之{s.ko}%)")],
     ]
+    if dacn:
+        for k, t in enumerate(("應計執行", i("價格(i)("), "初始參考", i(f"價格(i)之{s.barrier_value}%)"))):
+            heads[k].append((x_bar, t))
     if not tables_iis:
         heads[0].append((x_ccy, "參考幣"))
         heads[1].append((x_ccy, i("別(i)")))
     if ki:
-        heads[0].append((491, "下限觸發價"))
-        heads[1].append((491, i("格(i)(初始")))
-        heads[2].append((491, i("參考價格(i)")))
-        heads[3].append((491, f"之{s.ki_pct}%)"))
+        heads[0].append((x_ki, "下限觸發價"))
+        heads[1].append((x_ki, i("格(i)(初始")))
+        heads[2].append((x_ki, i("參考價格(i)")))
+        heads[3].append((x_ki, f"之{s.ki_pct}%)"))
     for k, cells in enumerate(heads):
         row(cells, 9 if k < 3 else 14)
     for n, u in enumerate(s.underlyings, 1):
@@ -442,10 +544,12 @@ def _price_table(d: FlowDoc, s: Spec, *, tables_iis: bool) -> None:
             cells.append((x_ccy, QUOTE[s.market]))
         cells.append((x_init, (initial[:-1] if s.split_initial else initial) + ("" if s.split_initial else cur)))
         texts = [f"{p:,.4f}{cur}" for p in prices]
+        if dacn:
+            cells.append((x_bar, f"{price(u.initial, s.barrier_value):,.4f}{cur}"))
         if s.merged_prices:
-            cells.append((366, " ".join(texts)))
+            cells.append((x_k, " ".join(texts)))
         else:
-            cells += list(zip((366, 429, 491), texts, strict=False))
+            cells += list(zip((x_k, x_ko, x_ki), texts, strict=False))
         row(cells, 9)
         rest = [(x_code, "Equity")]
         if s.split_initial:
@@ -531,6 +635,117 @@ def _article17(d: FlowDoc, s: Spec) -> None:
         d.text(86, t, 100)
 
 
+def _article14_dacn(d: FlowDoc, s: DacnSpec) -> None:
+    """第 14 項（範本規格 §1.1）：(a)、(b) 兩款、配息率、應計基準、n、N、應計執行價格定義，再接期初定價。"""
+    i, par = s.i, s.money(s.denom, space=True)
+    for x, t in (
+        (86, "本商品每單位於任一付息日應付之配息金額，應依相關觀察期間(t)按以下公式計算:"),
+        (100, f"(a) 就t <= {s.g}之觀察期間(t):"),
+        (118, f"每單位面額（{par}）× 配息率"),
+        (100, f"(b) 就t > {s.g}之觀察期間(t):"),
+        (118, f"每單位面額（{par}）× 配息率 × 應計基準"),
+        (86, "本文中:"),
+        (86, f"「配息率」就每個觀察期間而言，指年利率{s.annual}% / 12（約為{s.monthly}%）。"),
+        (86, "「應計基準」就觀察期間(t)而言，指n/N。"),
+        (
+            86,
+            i(
+                "「n」就一觀察期間(t)而言，指於該觀察期間(t)內，直至自動提前出場事件發生日（含）或相關觀察期間結束日（含）"
+                "（以較早發生者為準）為止，各連結標的(i)之參考價格(i)等於或高於其個別之應計執行價格(i)之共同預定交易日"
+                "（須扣除任何連結標的之任何中斷日）之日數。"
+            ),
+        ),
+        (
+            86,
+            "「N」就一觀察期間(t)而言，指於該觀察期間(t)內共同預定交易日（須扣除任何連結標的之任何中斷日）（各為「應計日」）"
+            "之日數（惟該觀察期間內自動提前出場事件發生日後之日曆日，由計算機構決定之）。",
+        ),
+        (
+            86,
+            i(
+                f"「應計執行價格(i)」:就各連結標的(i)而言，該連結標的初始參考價格(i)之{s.barrier_value}%，"
+                "詳見本章第15項連結標的價格表。"
+            ),
+        ),
+    ):
+        d.text(x, t, 100)
+    _initial_pricing(d, s)
+
+
+def _article17_dacn(d: FlowDoc, s: DacnSpec) -> None:
+    """第 17 項（範本規格 §1.3）：情境假設同 FCN；情境 1～4 各一張配息表（觀察期間、n、N、配息金額），接總報酬率算式。"""
+    u = s.underlyings[0]
+    one = "(1)" if s.basket else ""
+    final = (u.initial / 10).quantize(Q4, ROUND_HALF_UP)
+    ccy = QUOTE[s.market]
+    par, zh = s.money(s.denom, space=True), s.currency_zh
+    invest = s.denom * s.units
+
+    def row(cells: list[tuple[float, str]]) -> None:
+        d.row(cells, gap=12, size=9)
+
+    def table(k: int) -> None:
+        d.text(86, "每單位各觀察期間之配息金額如下:", 100)
+        row([(90, "觀察期間"), (160, "n"), (200, "N"), (250, "每單位各觀察期間之配息金額")])
+        for a, b, n in s.rows(k):
+            period = f"{a} - {b}" if b > a else str(a)
+            if n is None:
+                row([(90, period), (160, "N/A"), (200, "N/A"), (250, "每單位面額 × 配息率")])
+                row([(250, f"= {par} × {s.annual}% / 12")])
+                row([(250, f"= {s.fixed_coupon} {zh}")])
+            else:
+                row([(90, period), (160, str(n)), (200, str(s.days)), (250, "每單位面額 × 配息率 × 應計基準")])
+                row([(250, f"= {par} × {s.annual}% / 12 × {n} / {s.days}")])
+                row([(250, f"= {s.accrual_coupon(n)} {zh}")])
+
+    def returns(k: int, annualized: str) -> None:
+        cpn = s.total(k)
+        for t in (
+            "綜上所述，總報酬率為：",
+            "= [(自動提前買回金額 + 適用觀察期間之總配息金額) × 申購單位數 / 初始投資金額] - 1",
+            f"= [(每單位面額 × 100.00% + {cpn} {zh}) × {s.units} / {invest:,.2f} {zh}] - 1",
+            f"= [({par} + {cpn} {zh}) × {s.units} / {invest:,.2f} {zh}] - 1",
+            f"= 1.00000%（平均年化報酬率:{annualized}%）",
+        ):
+            d.text(86, t, 100)
+
+    annualized = f"{s.annual - Decimal('0.00004'):.5f}"
+    for t in (
+        "(1) 投資收益計算方法:請參見本章第14項及第15項。",
+        f"(3) 最大可能獲利、損失之情境分析解說以及其他狀況下之平均年化報酬率:下列情境分析係以到期買回之計算方法為基礎（假設期初本金金額為{s.money(invest)}）。",
+        "下列情境假設如下:",
+        f"(1) 各觀察期間(t)之共同預定交易日日數為{s.days}日；",
+        f"(2) 配息率:年利率{s.annual}%；及",
+        f"(3) 初始投資金額 每單位面額（{par}）× 最低申購單位數（{s.units}單位）= {s.money(invest, space=True)}",
+        "情境1:",
+        f"本情境假設自動提前出場事件已於第一個適用之提前出場觀察日（且落在第{s.first_callable}個觀察期間結束日）發生。",
+    ):
+        d.text(86, t, 100)
+    table(1)
+    returns(1, annualized)
+    d.text(86, "情境2:", 100)
+    d.text(86, f"本情境假設自動提前出場事件已於觀察期間({s.exit})內第5個適用之提前出場觀察日發生。", 100)
+    table(2)
+    returns(2, annualized)
+    d.text(86, "情境3:", 100)
+    d.text(86, "本情境假設未發生自動提前出場事件。", 100)
+    table(3)
+    returns(3, "7.65432")
+    d.text(86, "情境4:", 100)
+    table(4)
+    for t in (
+        "表現最差之連結標的：",
+        f"初始參考價格{one}: {u.initial:,.4f} {ccy}",
+        f"最終參考價格{one}: {final:,.4f} {ccy}（初始參考價格{one}之10.00%）",
+        f"執行價格{one}: {price(u.initial, s.strike):,.4f} {ccy}（初始參考價格{one}之{s.strike}%）",
+        "綜上所述，總報酬率為：",
+        f"= [(17 股 × {final:,.4f} {ccy} + 33.06 {zh} + {s.total(4)} {zh}) × {s.units} / {invest:,.2f} {zh}] – 1",
+        "= -70.71542%（平均年化報酬率:-70.71542%）",
+        "情境5:發行機構或保證機構無法履約",
+    ):
+        d.text(86, t, 100)
+
+
 def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = True) -> Path:
     """合成 GS 說明書 `<商品代號>_TS.pdf`；`edits` 依段落代號改字（兩份都套用）；`iis` 時旁邊另寫一份投資人須知。"""
     used: set[Edit] = set()
@@ -573,6 +788,8 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
             )
         elif n == 13:
             _article13(d, s)
+        elif n == 14 and isinstance(s, DacnSpec):
+            _article14_dacn(d, s)
         elif n == 14:
             d.text(86, "本商品每單位於任一付息日應付之配息金額，應依相關觀察期間(t)按以下公式計算:")
             d.text(199, f"每單位面額（{s.money(s.denom, space=True)}）× 配息率 × 應計基準")
@@ -581,6 +798,8 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
             _article15(d, s)
         elif n == 16:
             _article16(d, s)
+        elif n == 17 and isinstance(s, DacnSpec):
+            _article17_dacn(d, s)
         elif n == 17:
             _article17(d, s)
 
@@ -761,11 +980,24 @@ def build_iis_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), used: set[
         d.text(15, t, 29, gap=11)
     d.section = "coupon"
     w.line(15, "2. 收益分配事項:", gap=11)
-    d.text(
-        15,
-        f"於任一付息日應付之配息金額：每單位面額 × 配息率 × 應計基準。其中「配息率」就每個觀察期間而言，指年{li}率{s.annual}%/12（約為{s.monthly}%）。",
-        gap=11,
-    )
+    if isinstance(s, DacnSpec):
+        for t in (
+            "於任一付息日應付之配息金額，應依相關觀察期間(t)按以下公式計算:",
+            f"(a)就t <= {s.g}之觀察期間(t):每單位面額 × 配息率",
+            f"(b)就t > {s.g}之觀察期間(t):每單位面額 × 配息率 × 應計基準",
+            f"其中「配息率」就每個觀察期間而言，指年{li}率{s.annual}%/12（約為{s.monthly}%）。「應計基準」指n/N。"
+            "「n」就一觀察期間(t)而言，指於該觀察期間(t)內，直至自動提前出場事件發生之日（含）或相關觀察期間結束日（含）"
+            "（以較早發生者為準）為止，各連結標的之參考價格等於或高於其個別之應計執行價格之共同預定交易日"
+            "（須扣除任何連結標的之任何中斷日）之日數。「N」就一觀察期間(t)而言，指於該觀察期間(t)內共同預定交易日"
+            "（須扣除任何連結標的之任何中斷日）（各為「應計日」）之日數。",
+        ):
+            d.text(15, t, gap=11)
+    else:
+        d.text(
+            15,
+            f"於任一付息日應付之配息金額：每單位面額 × 配息率 × 應計基準。其中「配息率」就每個觀察期間而言，指年{li}率{s.annual}%/12（約為{s.monthly}%）。",
+            gap=11,
+        )
     d.section = "redeem"
     w.line(15, "3. 買回價金之計算:", gap=11)
     worst = "於評價日表現最差之連結標的最終參考價格" if s.basket else "最終參考價格"
@@ -869,9 +1101,12 @@ def row(spec: Spec, **overrides: Any) -> dict[str, Any]:
     """與 `spec` 一致的參考條件表列：期初定價依 `pricing`（VWAP 時進場價空白）。`overrides` 以 Excel 欄名覆寫。"""
     out = reference_row(spec)
     set_pricing(out, spec.pricing, spec.count)
+    if isinstance(spec, DacnSpec):
+        set_dacn(out, spec.strike, spec.barrier)
     out.update(overrides)
     return out
 
 
 CHECKS = SynthChecks(Spec, build_pdf, row)  # 單份核對殼（harness.SynthChecks）
+DACN_CHECKS = SynthChecks(DacnSpec, build_pdf, row)
 check, check_item, check_iis = CHECKS.check, CHECKS.check_item, CHECKS.check_iis

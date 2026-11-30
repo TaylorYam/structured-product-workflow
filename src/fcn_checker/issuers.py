@@ -33,6 +33,7 @@ from .parsers import (
     citi_iis,
     dbs_dacn_iis,
     dbs_iis,
+    gs_dacn_iis,
     gs_iis,
     hsbc_ben_iis,
     hsbc_iis,
@@ -65,6 +66,7 @@ from .parsers import citi as citi_parser
 from .parsers import dbs as dbs_parser
 from .parsers import dbs_dacn as dbs_dacn_parser
 from .parsers import gs as gs_parser
+from .parsers import gs_dacn as gs_dacn_parser
 from .parsers import hsbc as hsbc_parser
 from .parsers import hsbc_ben as hsbc_ben_parser
 from .parsers import hsbc_super_bull as hsbc_sb_parser
@@ -109,6 +111,8 @@ from .rules import dbs_dacn as dbs_dacn_rules
 from .rules import dbs_dacn_iis as dbs_dacn_iis_rules
 from .rules import dbs_iis as dbs_iis_rules
 from .rules import gs as gs_rules
+from .rules import gs_dacn as gs_dacn_rules
+from .rules import gs_dacn_iis as gs_dacn_iis_rules
 from .rules import gs_iis as gs_iis_rules
 from .rules import hsbc as hsbc_rules
 from .rules import hsbc_ben as hsbc_ben_rules
@@ -600,6 +604,28 @@ NOMURA_DACN = Template(
     products=frozenset({DACN}),
 )
 
+# GS DACN（workflow #601）：GS FCN 骨架，名稱與第 14 項 n 定義不同；排在 GS FCN 前面（由專到泛，#436）
+GS_DACN = Template(
+    code=gs_dacn_rules.ISSUER,
+    template_id=gs_dacn_parser.TEMPLATE_ID,
+    label="GS DACN 中文產品說明書",
+    parser_version=gs_dacn_parser.PARSER_VERSION,
+    not_covered=tuple(gs_dacn_rules.NOT_COVERED),
+    detect=gs_dacn_parser.detect,
+    read=gs_dacn_parser.read,
+    rules=gs_dacn_rules.run_all,
+    iis=IisTemplate(
+        template_id=gs_dacn_iis.TEMPLATE_ID,
+        label="GS DACN 中文投資人須知",
+        parser_version=gs_dacn_iis.PARSER_VERSION,
+        detect=gs_dacn_iis.detect,
+        read=gs_dacn_iis.read,
+        not_covered=(_IIS_SAMPLES,),
+        rules=gs_dacn_iis_rules.run_all,
+    ),
+    products=frozenset({DACN}),
+)
+
 GS = Template(
     code=gs_rules.ISSUER,
     template_id=gs_parser.TEMPLATE_ID,
@@ -904,7 +930,7 @@ REGISTRY: tuple[Issuer, ...] = (
     Issuer(CITI.code, (CITI,), reference_fields=citi_rules.REFERENCE_FIELDS, ratings=True),
     Issuer(JPM.code, (JPM,), reference_fields=jpm_rules.REFERENCE_FIELDS, ratings=True),
     Issuer(NOMURA.code, (NOMURA_DACN, NOMURA), ratings=True),
-    Issuer(GS.code, (GS,), reference_fields=gs_rules.REFERENCE_FIELDS, ratings=True),
+    Issuer(GS.code, (GS_DACN, GS), reference_fields=gs_rules.REFERENCE_FIELDS, ratings=True),
     Issuer(
         NATIXIS.code,
         (NATIXIS_STEPDOWN, NATIXIS_DACN, NATIXIS),

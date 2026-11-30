@@ -7,7 +7,7 @@
 # 本檔只放公開的條款文字與日期，不放客戶或交易資料。
 # 規則說明見 docs/checker/rules/review-standard.md。
 
-version = 48
+version = 49
 effective_date = 2026-11-30
 
 [distributor]
@@ -657,6 +657,18 @@ product_type = "股權連結結構型債券"
 # 名稱後的「（TDCC商品代號為…）」「(TDCC Product Code: …)」不屬於名稱；CNH 在英文名稱寫 CNY（ccy_aliases，同 SG）。
 zh = "{tenor}個月英商高盛國際公司{ccy_zh}計價固定配息{memory_zh}自動提前出場股權連結結構型商品（無擔保）（不保本）"
 en = "{tenor} Months {ccy} {memory_en}Autocallable Fixed Coupon Equity Linked Notes by Goldman Sachs International (Unsecured) (Non-principal protected)"
+memory_zh = "記憶式"
+memory_en = "Memory "
+ccy_aliases = { CNH = "CNY" }
+normalize_zh = ["brackets"]
+normalize_en = ["whitespace"]
+
+[issuer.gs.product_names.DACN]
+# GS DACN 商品名稱（2 份說明書與投資人須知，2026-11-30 規格，workflow #601）：和 [issuer.gs.product_name] 只差產品字樣
+# （「固定配息」改「區間累計配息」、「Fixed Coupon」改「Range Accrual」）；記憶式字樣、CNH 寫法與比對方式同 FCN。
+# 參考條件表 Product 是 DACN 時用這個樣板。
+zh = "{tenor}個月英商高盛國際公司{ccy_zh}計價區間累計配息{memory_zh}自動提前出場股權連結結構型商品（無擔保）（不保本）"
+en = "{tenor} Months {ccy} {memory_en}Autocallable Range Accrual Equity Linked Notes by Goldman Sachs International (Unsecured) (Non-principal protected)"
 memory_zh = "記憶式"
 memory_en = "Memory "
 ccy_aliases = { CNH = "CNY" }

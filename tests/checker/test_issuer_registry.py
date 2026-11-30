@@ -42,6 +42,7 @@ FAMILY_SPECS = {
     ],
     "DBS": [("dbs_synth", "Spec"), ("dbs_synth", "DacnSpec")],
     "UBS": [("ubs_synth", "Spec"), ("ubs_synth", "DacnSpec")],
+    "GS": [("gs_synth", "Spec"), ("gs_synth", "DacnSpec")],
 }
 
 
