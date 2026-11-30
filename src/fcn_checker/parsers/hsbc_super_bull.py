@@ -246,28 +246,42 @@ def detect(lines: Sequence[Line]) -> DetectionResult:
         return TextIndex(lns).text
 
     subs11 = doc.subitems(arts.get(11))
+    art11 = text(doc.span_lines(arts.get(11)))
     s1, s2 = (text(doc.span_lines(subs11.get(k))) for k in (1, 2))
-    features = (
-        (
-            v.opening is None or re.search(v.opening, text(doc.span_lines(arts.get(11)))) is not None,
-            "第 11 條開頭不是「本商品主要給付項目為商品到期贖回金額(或自動提前到期給付金額)」",
-        ),
-        (
-            re.search(v.ko_redemption, s1) is not None,
-            f"第 11 條(1) {v.payout}不是「每單位面額 × (100% + {v.term}配息)」",
-        ),
-        (re.search(v.table_head, s1) is not None, f"{v.table_name}不是{v.label}的四欄表頭"),
-        (re.search(v.maturity_formula, s2) is not None, f"第 11 條(2) 到期公式不是{v.label}寫法"),
-        (re.search(NO_COUPON_ART16, text(doc.span_lines(arts.get(16)))) is not None, "第 16 條不是「本商品不適用」"),
-        (
-            all(re.search(p, text(doc.span_lines(arts.get(17)))) for p in (MIN_RATE, PARTICIPATION)),
-            "第 17 條 (1)(2) 不是「本商品不適用」",
-        ),
-    )
-    missing = [f"名稱是{v.label}（{v.term}），但{message}" for ok, message in features if not ok]
-    if missing:
-        return DetectionResult(False, missing, evidence, unsupported=OLD_VERSION)
-    return DetectionResult(True, [], evidence)
+    art16, art17 = (text(doc.span_lines(arts.get(k))) for k in (16, 17))
+
+    def missing(x: Version) -> list[str]:
+        """`x` 版的條文特徵缺哪些（範本規格 §8 條件 4）。"""
+        features = (
+            (
+                x.opening is None or re.search(x.opening, art11) is not None,
+                "第 11 條開頭不是「本商品主要給付項目為商品到期贖回金額(或自動提前到期給付金額)」",
+            ),
+            (
+                re.search(x.ko_redemption, s1) is not None,
+                f"第 11 條(1) {x.payout}不是「每單位面額 × (100% + {x.term}配息)」",
+            ),
+            (re.search(x.table_head, s1) is not None, f"{x.table_name}不是{x.label}的四欄表頭"),
+            (re.search(x.maturity_formula, s2) is not None, f"第 11 條(2) 到期公式不是{x.label}寫法"),
+            (re.search(NO_COUPON_ART16, art16) is not None, "第 16 條不是「本商品不適用」"),
+            (all(re.search(p, art17) for p in (MIN_RATE, PARTICIPATION)), "第 17 條 (1)(2) 不是「本商品不適用」"),
+        )
+        return [message for ok, message in features if not ok]
+
+    other = NEW if v is OLD else OLD
+    # 另一版獨有的寫法出現在第 11 條 → 兩版混用（範本規格 §8）
+    foreign = [p for p in (other.opening, other.ko_redemption, other.table_head, other.ko_definition) if p]
+    mixed = any(re.search(p, art11) for p in foreign)
+    gaps = missing(v)
+    if not gaps and not mixed:
+        return DetectionResult(True, [], evidence)
+    if not missing(other):
+        problems = [f"名稱是{v.label}（{v.term}），條文卻是{other.label}（{other.term}）寫法"]
+    else:
+        problems = [f"名稱是{v.label}（{v.term}），但{message}" for message in gaps]
+        if mixed:
+            problems.append(f"名稱是{v.label}（{v.term}），第 11 條卻有{other.label}（{other.term}）寫法")
+    return DetectionResult(False, problems, evidence, unsupported=OLD_VERSION)
 
 
 # ---------------------------------------------------------------- 第 11 條

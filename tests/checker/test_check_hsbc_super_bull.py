@@ -18,7 +18,7 @@ from hsbc_synth import CHECKS, SB_PRODUCT, SbSpec, Spec, build_pdf, row
 from pdf_writer import Edit
 from reference_synth import as_headers, build_reference_sheet
 
-S0 = SbSpec()  # 3 檔、6 個月、第 3 個月決定一次、KO% = K% = 85、出場紅利 6%
+S0 = SbSpec()  # 4 檔、6 個月、第 3 個月決定一次、KO% = K% = 85、出場紅利 6%
 
 
 FAMILY = CHECKS.family(S0)  # 單份核對殼（harness.SynthChecks）：預設 S0
@@ -49,12 +49,12 @@ def swapped(r: dict, a: int, b: int) -> dict:
     [
         S0,
         SbSpec(
-            count=2, tenor=4, months=(2,), annual=Decimal("26.0000"), ko=Decimal("90.0000"), strike=Decimal("90.0000")
+            count=2, tenor=4, months=(2,), annual=Decimal("22.0000"), ko=Decimal("90.0000"), strike=Decimal("90.0000")
         ),
-        SbSpec(count=4, maxi=True),
+        SbSpec(count=2, maxi=True),
         SbSpec(months=(3,), tenor=12, shift=-4),
     ],
-    ids=["3UL", "4m-2UL", "4UL-maxi", "12m-early"],
+    ids=["4UL", "4m-2UL", "2UL-maxi", "12m-early"],
 )
 def test_supported_super_bull_pairs_pass_and_fill_compare_dates(tmp_path, spec):
     ts, iis = check_pair(tmp_path, spec)

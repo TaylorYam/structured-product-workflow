@@ -5,17 +5,19 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+import fitz
 import pytest
 
+from fcn_checker.extraction import extract_lines
 from fcn_checker.issuers import HSBC_SUPER_BULL
 from fcn_checker.schema import CheckStatus as S
 from harness import field_problems as problems
 from harness import flagged
 from harness import results as rule
-from hsbc_synth import CHECKS, SbSpec
+from hsbc_synth import CHECKS, SbSpec, build_pdf
 from pdf_writer import Edit
 
-N0 = SbSpec(version="new")  # 3 檔、6 個月、第 3 個月決定一次、KO% = K% = 85、出場紅利 6%
+N0 = SbSpec(version="new", count=3, annual=Decimal("7.5000"))  # 3 檔、6 個月、第 3 個月決定一次、KO% = K% = 85
 
 FAMILY = CHECKS.family(N0)
 check_pair, check = FAMILY.check_pair, FAMILY.check
@@ -30,7 +32,7 @@ check_pair, check = FAMILY.check_pair, FAMILY.check
             count=2,
             tenor=4,
             months=(2,),
-            annual=Decimal("26.0000"),
+            annual=Decimal("22.0000"),
             ko=Decimal("90.0000"),
             strike=Decimal("90.0000"),
         ),
@@ -66,13 +68,13 @@ def test_old_version_has_no_ko_definition_result(tmp_path):
     ("where", "old", "new", "rule_id"),
     [
         # 出場紅利其他出處（核對規則 §3.3、§11.2）
-        ("ts.art11.ko", "106.0000%", "106.5000%", "doc.exit_bonus"),
-        ("ts.art18", "自動提前到期配息：6.0000%", "自動提前到期配息：6.5000%", "doc.exit_bonus"),
-        ("ts.art18", "(100% + 6.0000%)", "(100% + 6.5000%)", "doc.exit_bonus"),
+        ("ts.art11.ko", "107.5000%", "108.0000%", "doc.exit_bonus"),
+        ("ts.art18", "自動提前到期配息：7.5000%", "自動提前到期配息：8.0000%", "doc.exit_bonus"),
+        ("ts.art18", "(100% + 7.5000%)", "(100% + 8.0000%)", "doc.exit_bonus"),
         # KO% 定義句和提前到期表不同（核對規則 §11.3）
         ("ts.art11", "自動提前到期價格為期初股價 × 85%", "自動提前到期價格為期初股價 × 86%", "doc.ko_definition"),
         # 情境重算
-        ("ts.art18", "= 美元10,600.00", "= 美元10,700.00", "doc.scenario_calculations"),
+        ("ts.art18", "= 美元10,750.00", "= 美元10,850.00", "doc.scenario_calculations"),
         ("ts.art18", "=美元15,294.12", "=美元15,394.12", "doc.scenario_calculations"),
     ],
 )
@@ -86,6 +88,19 @@ def test_new_version_header_pcts_are_read_by_column_name(tmp_path):
     spec = SbSpec(version="new", ko=Decimal("90.0000"))
     r = check(tmp_path, spec, edits=[Edit("(即期初股價的90%)", "(即期初股價的85%)", "ts.art12.table")])
     assert flagged(r, "doc.price_header_pct", S.MISMATCH), problems(r)
+
+
+def test_new_version_swapped_ko_and_strike_header_pcts_are_reported(tmp_path):
+    """新版 §12(1) KO 欄與執行價欄的表頭 % 對調（核對規則 §11.7）：兩欄都不一致。"""
+    spec = SbSpec(version="new", ko=Decimal("90.0000"))
+    swap = [
+        Edit("(即期初股價的90%)", "(即期初股價的X%)", "ts.art12.table"),
+        Edit("(即期初股價的85%)", "(即期初股價的90%)", "ts.art12.table"),
+        Edit("(即期初股價的X%)", "(即期初股價的85%)", "ts.art12.table"),
+    ]
+    r = check(tmp_path, spec, edits=swap)
+    bad = [x for x in rule(r, "doc.price_header_pct") if x.status == S.MISMATCH]
+    assert len(bad) == 2, problems(r)
 
 
 def _unsupported(item) -> None:
@@ -115,17 +130,45 @@ def test_other_new_version_wording_is_not_supported(tmp_path, edits):
     _unsupported(ts)
 
 
-def test_name_and_articles_of_different_versions_are_not_supported(tmp_path):
-    """新版名稱配舊版條文（兩版混用）→ 不支援的範本版本；投資人須知第二是舊版句也一樣。"""
-    name = Edit("自動提前到期股權連結", "自動提前贖回股權連結", "ts.cover")
-    ts, iis = check_pair(tmp_path / "ts", N0, edits=[name])
+@pytest.mark.parametrize(
+    ("spec", "edit", "said"),
+    [
+        (
+            N0,
+            Edit("自動提前到期股權連結", "自動提前贖回股權連結", "ts.cover"),
+            "名稱是舊版（自動提前贖回），條文卻是新版",
+        ),
+        (
+            SbSpec(),
+            Edit("自動提前贖回股權連結", "自動提前到期股權連結", "ts.cover"),
+            "名稱是新版（自動提前到期），條文卻是舊版",
+        ),
+        (
+            SbSpec(),
+            Edit("自動提前贖回配息為6.0000%", "自動提前贖回配息為6.0000% 自動提前到期價格為期初股價 × 85%", "ts.art11"),
+            "第 11 條卻有新版（自動提前到期）寫法",
+        ),
+    ],
+    ids=["old-name-new-articles", "new-name-old-articles", "old-with-new-ko-definition"],
+)
+def test_name_and_articles_of_different_versions_are_not_supported(tmp_path, spec, edit, said):
+    """名稱和條文不同版、或舊版第 11 條混進新版寫法（範本規格 §8）→ 不支援的範本版本；辨識結果指出兩版混用。"""
+    ts, _ = check_pair(tmp_path, spec, edits=[edit])
     _unsupported(ts)
-    old_iis = Edit(
-        "收益分配事項：本商品支付固定配息，有關配息及提前出場計算，請見產品說明書第一章第11 項之說明。",
-        "收益分配事項：請見產品說明書第一章第11 項之說明。",
-        "iis.p2",
-    )
-    _, iis = check_pair(tmp_path / "iis", N0, edits=[old_iis])
+    with fitz.open(build_pdf(tmp_path / "again.pdf", spec, edits=[edit], iis=False)) as doc:
+        failed = HSBC_SUPER_BULL.detect(extract_lines(doc)).failed
+    assert any(said in x for x in failed), failed
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    ["收益分配事項：請見產品說明書第一章第11 項之說明。", "收益分配事項：本商品支付固定配息。"],
+    ids=["old-sentence", "other-sentence"],
+)
+def test_new_investor_sheet_with_another_second_item_is_not_supported(tmp_path, sentence):
+    """新版投資人須知第二寫成舊版句或其他句 → 不支援的範本版本（投資人須知範本規格 §4 條件 4）。"""
+    new = "收益分配事項：本商品支付固定配息，有關配息及提前出場計算，請見產品說明書第一章第11 項之說明。"
+    _, iis = check_pair(tmp_path, N0, edits=[Edit(new, sentence, "iis.p2")])
     _unsupported(iis)
 
 

@@ -141,8 +141,9 @@ def check(ctx: Context) -> list[CheckResult]:
         flags["memory"] = bool(mem.value)
         # 樣板清單（同一商品不同範本版本的名稱，workflow #606）：任一相符就通過，都不符時預期值列出全部
         expecteds = tpl.expected_all(lang, tpl.values(tenor=tenor.value, ccy_zh=cz.value, iso=iso, flags=flags))
-        hits = [e for e in expecteds if tpl.matches(lang, e, pf.value)[0]]
-        _, tol = tpl.matches(lang, expecteds[0], pf.value)
+        verdicts = [(e, *tpl.matches(lang, e, pf.value)) for e in expecteds]
+        hits = [e for e, ok, _ in verdicts if ok]
+        tol = verdicts[0][2]
         if len(expecteds) > 1:
             tol += "；符合任一範本版本的樣板即可"
         shown = hits[0].name if hits else " 或 ".join(e.name for e in expecteds)

@@ -161,7 +161,7 @@ class SbSpec(Spec):
     """HSBC Super Bull 合成規格（docs/checker/templates/hsbc-zh-super-bull.md、hsbc-zh-super-bull-iis.md）：沒有配息，`annual`
     是自動提前贖回配息 x%（不年化，同參考條件表 `Coupon p.a. (%)`）；`months` 是提前贖回表各決定日距發行日的月數，
     決定日 = 發行日 + m 個月再加 `shift` 個日曆天，付款日 = 決定日後 5 天，最後評價日 = 發行日 + 天期，到期日 = 其後 5 天；
-    Non-Call = 第一個 m。預設照舊版樣本：非記憶式、無 KI、KO% = K% = 85、美元、3 檔、6 個月、第 3 個月決定一次。
+    Non-Call = 第一個 m。預設照舊版樣本：非記憶式、無 KI、KO% = K% = 85、美元、4 檔、6 個月、第 3 個月決定一次（組合不等於任何真實樣本）。
     情境以第 1 檔為最差標的：情境二期末股價 = 期初 × `best`%、情境三 = 期初 × `worse`%。`version` 是 `old`（自動提前贖回）
     或 `new`（自動提前到期，workflow #606；範本規格 §11）。"""
 
@@ -172,7 +172,7 @@ class SbSpec(Spec):
     memory: bool = False
     ko_obs: str = "P"
     ki: str = "none"
-    count: int = 3
+    count: int = 4
     first_callable: int = field(init=False)
     shift: int = 0
     maxi: bool = False  # 英文名稱前面多「Maxi 」（樣本 SB-HS01；不核對）
@@ -392,7 +392,7 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
         w.section = "art11"
         line("自動提前到期決定頻率: 自最初評價日開始(含當日)，每3 個月評價一次。")
         line(f"自動提前到期配息為{s.annual:.4f}%")
-        line("自動提前到期付款日: 如上表所示，惟依第 15 條營業日慣例調整。")
+        line("自動提前到期付款日:為自動提前到期決定日後第3 個貨幣營業日，(參本第一章第15(11)項之定義)。")
         sub(2)
         line("若本商品未曾發生自動提前到期事件，則於到期日依下列計算公式給付：")
         line("(1) 若最差表現之連結標的期末股價大於或等於執行價：以現金給付:")
@@ -441,12 +441,19 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
         k_, ul = s.k, s.underlyings[0]
         t, of = s.term, ("的" if s.new else "")
         line(f"商品天期為{n} 個月期")
-        line(f"每單位面額為{ccy} {cash} 元,發行價格為 100.0000%")
-        line(f"每單位期初投資金額 = {ccy} {cash} (={denom} × 100.0000%)")
-        line(f"期末匯率為1 {ccy} = {ccy} 1.00")
+        fx = "1" if s.new else "1.00"  # 新版假設的金額、%、匯率不寫小數（範本規格 §11.2）
+        if s.new:
+            line(f"每單位面額為{ccy} {denom} 元，發行價格為 100%")
+            line(f"每單位期初投資金額 ={ccy} {denom} (= {denom} × 100%)")
+        else:
+            line(f"每單位面額為{ccy} {cash} 元,發行價格為 100.0000%")
+            line(f"每單位期初投資金額 = {ccy} {cash} (={denom} × 100.0000%)")
+        line(f"期末匯率為1 {ccy} = {ccy} {fx}")
         line(f"自動提前到期配息：{s.annual:.4f}%" if s.new else f"自動提前贖回配息為{s.annual:.4f}%")
         table("art18.table", names=False)
         w.section = "art18"
+        if s.new:
+            line("*假設天期將因不同可供選擇之商品天期而異")
 
         def amount(x: Decimal) -> str:
             return f"{x:,.2f}"
@@ -497,15 +504,15 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
         line(f"1) 最差表現連結標的（{ul.name}）{of}期末股價為{ccy} {p3}，低於執行價{ccy} {k_}")
         line("2) 每單位面額最差表現連結標的實物給付計算方式為：")
         line("每單位面額 × 期末匯率 / 最差表現連結標的執行價")
-        line(f"= {ccy} {cash} × 1.00 / {ccy} {k_}")
+        line(f"= {ccy} {cash} × {fx} / {ccy} {k_}")
         line(f"= {s.shares} 股")
         line(f"將上述數字由小數點後無條件捨去即為交割股數，在此例中為{whole} 股")
         line(f"3) 每單位面額最差表現連結標的之零股數(即{fraction} 股)則以{ccy}支付(「剩餘金額」)，計算方式為：")
         line("最後評價日最差表現連結標的期末股價 × 零股數 / 期末匯率")
-        line(f"={ccy} {p3} × {fraction} / 1.00")
+        line(f"={ccy} {p3} × {fraction} / {fx}")
         line(f"={ccy} {amount(rest)}")
         line("4) 每單位面額到期贖回價值計算方式為:")
-        line(f"= ({ccy} {p3} × {whole} / 1.00) + {ccy} {amount(rest)}")
+        line(f"= ({ccy} {p3} × {whole} / {fx}) + {ccy} {amount(rest)}")
         line(f"= {ccy} {amount(value)} (四捨五入至小數點後第二位)")
         loss = pnl(value, "5) 每單位面額結算收益計算方式為: 每單位面額到期贖回價值-")
         annualized("6) ", loss / d * 100 * 12 / n, "為")
