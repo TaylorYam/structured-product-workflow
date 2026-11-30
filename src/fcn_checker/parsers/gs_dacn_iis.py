@@ -13,7 +13,7 @@ from dataclasses import replace
 
 from ..investor_sheet import IisSheet
 from ..schema import DetectionResult, Line
-from . import dacn, gs, gs_dacn, gs_iis, ms_dacn, price_table
+from . import dacn, gs, gs_dacn, gs_iis, price_table
 from .layout import TextIndex
 
 TEMPLATE_ID = "gs-zh-dacn-iis"
@@ -56,7 +56,7 @@ def detect(lines: Sequence[Line]) -> DetectionResult:
         failed.append(f"{WHERE}沒有比應計執行價格的「n」定義")
     if failed:
         return DetectionResult(False, failed, base.evidence, claimed=gs_dacn.has_mark(zh, text))
-    missing = ms_dacn.missing_wordings(text, WORDINGS, "")
+    missing = dacn.missing_wordings(text, WORDINGS, "")
     if not gs_dacn.has_barrier_column(gs_iis.price_region(gs_iis.body(lines))):
         missing.append(f"價格表沒有「{gs_dacn.BARRIER_HEAD}(i)(初始參考價格(i)之X%)」欄")
     if missing:

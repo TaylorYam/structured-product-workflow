@@ -46,6 +46,7 @@ IIS_FIELDS: dict[str, str] = {
     "guaranteed_periods": "int：配息公式保證全額配息的期數（SG、BNP DACN；須等於同商品說明書）",
     "accrual_ranges": "tuple[tuple[str, int, int], ...]：區間累積配息的期別範圍（出處、第一期、最後一期；SG DACN 配息公式第二行、"
     "n(i)、N(i)，須等於同商品說明書）",
+    "accrual_periods": "tuple[int, int]：區間累積配息的期別 (a, N)（CA DACN 收益分配事項 (a)；須等於同商品說明書第 9 項 (a)）",
     "coupon_per_period_pct": "Decimal：每期配息率 %，保留顯示位數（= 年利率 ÷ 12 四捨五入到 4 位；Nomura、BBVA P 型）",
     "underlying_names_en": "list[str]：標的英文名稱，依說明書順序（Nomura 商品簡介；= 說明書第一章第 8 項）",
     "redemption_start_text": "str：開始受理贖回日期的文字（Nomura；= 說明書第四章 1.(3)）",

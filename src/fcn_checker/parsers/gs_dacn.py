@@ -18,7 +18,7 @@ from typing import NamedTuple
 
 from ..schema import DetectionResult, Line, ParsedField
 from ..text import squash
-from . import dacn, gs, ms_dacn, price_table
+from . import dacn, gs, price_table
 from .common import dec, hits, one
 from .layout import Document, TextIndex
 
@@ -170,7 +170,7 @@ def version_problems(doc: Document, art14: TextIndex) -> list[str]:
     out = []
     if not re.search(FORMULA, _article(doc, 9).text):
         out.append("第 9 項 (1) 的 (a)、(b) 兩款寫法和現行版不同")
-    out += ms_dacn.missing_wordings(art14.text, WORDINGS, "")
+    out += dacn.missing_wordings(art14.text, WORDINGS, "")
     if not has_barrier_column(gs.price_region(doc.span_lines(doc.articles(1).get(15)))):
         out.append(f"第 15 項價格表沒有「{BARRIER_HEAD}(i)(初始參考價格(i)之X%)」欄")
     if "N/AN/A每單位面額×配息率=" not in _article(doc, 17).text:
