@@ -312,7 +312,7 @@ DELETE FROM mailbox.person WHERE name = 'Amy';  -- 她的別名會一起刪除
 1. 把整個 `dist\FCN備援試驗\` 資料夾複製到公槽（不要只複製 `.exe`，旁邊的 `_internal\` 也要）。
 2. 在另一位作業人員的電腦打開公槽上的資料夾，雙擊 `FCN備援試驗.exe`。那台電腦不用裝 Python、不用放專案。
 3. 視窗會自動做四件事，各自寫成功或失敗與秒數：開 Tk 視窗（從雙擊到視窗出現的秒數）、用 PyMuPDF 寫一份 PDF 再讀回、用 Microsoft Word 把一份 Word 轉成 PDF、在 Outlook 草稿匣建一封草稿（沒有收件人、不會寄出，標題寫「可直接刪除」）。不需要準備任何檔案；暫存檔做完就刪，不連資料庫。
-4. 按「複製結果」，把結果貼到 #612。某一件一直停在「執行中…」（例如 Word 或 Outlook 跳出詢問視窗）時也可以直接複製，那一列會寫「未完成（已執行 N 秒）」，還沒輪到的寫「未開始」。雙擊後沒反應或跳出防毒、公司政策的警告時，把畫面（或「沒反應」）記到 #612；被擋下時改評估公槽只放安裝來源、第一次執行時複製到本機。
+4. 按「複製結果」，把結果貼到 #612。某一件一直停在「執行中…」（例如 Word 或 Outlook 跳出詢問視窗）時也可以直接複製，那一列會寫「未完成（已執行 N 秒）」，還沒輪到的寫「未開始」。複製完到工作管理員結束卡住的 Word（`WINWORD.EXE`）或 Outlook（`OUTLOOK.EXE`），再關掉試驗視窗。雙擊後沒反應或跳出防毒、公司政策的警告時，把畫面（或「沒反應」）記到 #612；被擋下時改評估公槽只放安裝來源、第一次執行時複製到本機。
 5. 試完可以刪掉草稿匣裡那封試驗草稿。
 
 維護者打包後想自己確認：`dist\FCN備援試驗\FCN備援試驗.exe --report <結果檔>` 會跑完四件事、把結果寫進檔案並關閉視窗；最多等 180 秒（`--timeout` 可改），時間到就寫下當下的結果（卡住的寫「未完成」）。
@@ -637,7 +637,7 @@ Trial (on another computer):
 1. Copy the whole `dist\FCN備援試驗\` folder to the shared drive (not just the `.exe`; the `_internal\` folder beside it is needed too).
 2. On another operator's computer, open the folder on the shared drive and double-click `FCN備援試驗.exe`. That computer needs neither Python nor the project.
 3. The window does four things on its own and shows success or failure and seconds for each: opening the Tk window (seconds from the double-click until the window appears), writing a PDF with PyMuPDF and reading it back, converting a Word file to PDF with Microsoft Word, and creating a draft in the Outlook drafts folder (no recipients, never sent, its subject says it can be deleted). No files need to be prepared; temporary files are deleted afterwards, and nothing connects to the database.
-4. Press 「複製結果」 and paste the result into #612. If a check stays at 「執行中…」 (for example when Word or Outlook shows a prompt), copy anyway: that row reads 「未完成（已執行 N 秒）」 (unfinished, running for N seconds) and rows not reached yet read 「未開始」 (not started). If double-clicking does nothing, or an antivirus or company-policy warning appears, record the screen (or "nothing happened") in #612; if it is blocked, evaluate keeping only the install source on the shared drive and copying it locally on first run.
+4. Press 「複製結果」 and paste the result into #612. If a check stays at 「執行中…」 (for example when Word or Outlook shows a prompt), copy anyway: that row reads 「未完成（已執行 N 秒）」 (unfinished, running for N seconds) and rows not reached yet read 「未開始」 (not started). After copying, end the stuck Word (`WINWORD.EXE`) or Outlook (`OUTLOOK.EXE`) in Task Manager, then close the pilot window. If double-clicking does nothing, or an antivirus or company-policy warning appears, record the screen (or "nothing happened") in #612; if it is blocked, evaluate keeping only the install source on the shared drive and copying it locally on first run.
 5. Delete the pilot draft from the drafts folder afterwards.
 
 To check a package yourself after building: `dist\FCN備援試驗\FCN備援試驗.exe --report <result file>` runs the four checks, writes the result to the file, and closes the window; it waits at most 180 seconds (change with `--timeout`) and then writes whatever it has, with a stuck check marked 「未完成」.
