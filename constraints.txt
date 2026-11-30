@@ -18,3 +18,10 @@ pluggy==1.6.0
 pygments==2.19.1
 colorama==0.4.6
 ruff==0.16.8
+# 打包備援核對（scripts/build_backup.ps1）
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.10
+altgraph==0.17.5
+pefile==2024.8.26
+pywin32-ctypes==0.2.3
+setuptools==84.2.1
