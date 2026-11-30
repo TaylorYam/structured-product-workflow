@@ -41,9 +41,14 @@ def documents():
     return out
 
 
+def _sheets(documents):
+    assert all(sheet is not None for *_, sheet in documents), "有樣本沒有辨識成 GS DACN"
+    return documents
+
+
 def _pairs(documents):
     by_code: dict[str, dict[bool, object]] = {}
-    for code, iis, _, _, sheet in documents:
+    for code, iis, _, _, sheet in _sheets(documents):
         by_code.setdefault(code, {})[iis] = sheet
     return list(by_code.values())
 
@@ -86,6 +91,6 @@ def test_investor_sheets_match_their_term_sheets(documents):
 def test_dacn_fields_are_all_read(documents):
     """DACN 新讀的欄位（與搬到第 14 項的期初定價）全部讀得到。"""
     dacn_fields = {"coupon_guaranteed_periods", "coupon_barrier_pct", "scenario_tables", "guaranteed_places"}
-    for _, _, _, _, sheet in documents:
+    for _, _, _, _, sheet in _sheets(documents):
         unread = {name for name, pf in sheet.fields.items() if pf.status not in READ}
         assert not unread & (dacn_fields | {"guaranteed_periods", "accrual_from_periods", "initial_pricing"}), unread

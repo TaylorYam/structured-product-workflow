@@ -19,7 +19,7 @@ from typing import NamedTuple
 from ..schema import DetectionResult, Line, ParsedField
 from ..text import squash
 from . import dacn, gs, ms_dacn, price_table
-from .common import dec
+from .common import dec, hits, one
 from .layout import Document, TextIndex
 
 TEMPLATE_ID = "gs-zh-dacn-pd"
@@ -116,10 +116,6 @@ class ScenarioTable:
     lines: tuple[Line, ...]
     problem: str = ""
 
-    @property
-    def where(self) -> str:
-        return f"第一章第 17 項情境 {self.scenario} "
-
 
 # ---------------------------------------------------------------- 辨識
 
@@ -167,17 +163,17 @@ def version_problems(doc: Document, art14: TextIndex) -> list[str]:
     if not re.search(FORMULA, _article(doc, 9).text):
         out.append("第 9 項 (1) 的 (a)、(b) 兩款寫法和現行版不同")
     out += ms_dacn.missing_wordings(art14.text, WORDINGS, "")
-    if not has_barrier_column(gs.price_region(doc.span_lines(doc.articles(1).get(15))), PRICE_TABLE):
+    if not has_barrier_column(gs.price_region(doc.span_lines(doc.articles(1).get(15)))):
         out.append(f"第 15 項價格表沒有「{BARRIER_HEAD}(i)(初始參考價格(i)之X%)」欄")
     if "N/AN/A每單位面額×配息率=" not in _article(doc, 17).text:
         out.append("第 17 項情境配息表沒有 `N/A` 固定列")
     return out
 
 
-def has_barrier_column(region: Sequence[Line], spec: price_table.TableSpec) -> bool:
-    """價格表讀得出、而且有應計執行價格欄（欄頭有 %）。"""
-    table = price_table.read("underlying_table", region, spec)
-    return table.ok and "barrier" in table.value.pcts
+def has_barrier_column(region: Sequence[Line]) -> bool:
+    """價格表範圍裡有應計執行價格欄的欄頭（表頭一格拆成多行，只看開頭「應計執行」）。表讀不出或欄頭沒有 % 不在這裡判，
+    由規則 `doc.accrual_strike`／`iis.accrual_strike` 轉人工覆核（核對規則 §3.4）。"""
+    return BARRIER_HEAD[:4] in TextIndex(region).text
 
 
 # ---------------------------------------------------------------- 讀出
@@ -199,31 +195,33 @@ def read(lines: Sequence[Line]) -> gs.GsTermSheet:
     return replace(base, fields=f)
 
 
+def g_pair(ti: TextIndex, pattern: str, name: str, note: str) -> tuple[ParsedField, ParsedField]:
+    """`(a)就t <= g`、`(b)就t > g` 兩款的 g（`pattern` 第 1、2 組；說明書與投資人須知共用）；找不到或有多處時兩個都
+    讀不到（說明 `note`）。"""
+    hit = one(hits(ti, pattern, lambda m: m))
+    if hit is None:
+        missing = ParsedField.missing(name, note)
+        return missing, missing
+    m = hit.value
+    a, b = (ParsedField.present(name, int(m[k]), ti.lines_for(m.start(k), m.end(k))) for k in (1, 2))
+    return a, b
+
+
 def _guaranteed(ti: TextIndex, where: str) -> list[Place]:
-    """`(a)就t<=g`、`(b)就t>g` 兩處的 g（找不到或有多處時兩處都讀不到）。"""
-    hits = list(ti.finditer(FORMULA))
-    names = (f"{where} (a)", f"{where} (b)")
-    if len(hits) != 1:
-        note = f"{where}找不到或有多處「(a)就t <= g之觀察期間(t)…(b)就t > g之觀察期間(t)…」"
-        return [Place(n, ParsedField.missing("coupon_guaranteed_periods", note)) for n in names]
-    m = hits[0]
-    return [
-        Place(name, ParsedField.present("coupon_guaranteed_periods", int(m[k]), ti.lines_for(m.start(k), m.end(k))))
-        for k, name in ((1, names[0]), (2, names[1]))
-    ]
+    note = f"{where}找不到或有多處「(a)就t <= g之觀察期間(t)…(b)就t > g之觀察期間(t)…」"
+    a, b = g_pair(ti, FORMULA, "coupon_guaranteed_periods", note)
+    return [Place(f"{where} (a)", a), Place(f"{where} (b)", b)]
 
 
 def barrier(art14: TextIndex) -> ParsedField:
     """配息門檻 % = 第 14 項應計執行價格定義的 %（範本規格 §4.1）；證據附 n 定義。"""
-    hits = list(art14.finditer(BARRIER_DEF))
-    if len(hits) != 1:
+    hit = one(hits(art14, BARRIER_DEF, lambda m: Decimal(m[1])))
+    if hit is None:
         return ParsedField.missing(
             dacn.FIELD, "第一章第 14 項找不到或有多處「「應計執行價格(i)」:…初始參考價格(i)之X%」"
         )
-    m = hits[0]
-    n = art14.finditer(N_DEF)
-    definition = [ln for x in n for ln in art14.lines_for(x.start(), x.end())]
-    return ParsedField.present(dacn.FIELD, Decimal(m[1]), [*definition, *art14.lines_for(m.start(), m.end())])
+    definition = [ln for x in hits(art14, N_DEF, lambda m: m) for ln in x.lines]
+    return ParsedField.present(dacn.FIELD, hit.value, [*definition, *hit.lines])
 
 
 def scenario_tables(art17: list[Line]) -> tuple[ScenarioTable, ...]:

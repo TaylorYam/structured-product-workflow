@@ -12,8 +12,8 @@ from collections.abc import Sequence
 from dataclasses import replace
 
 from ..investor_sheet import IisSheet
-from ..schema import DetectionResult, Line, ParsedField
-from . import dacn, gs_dacn, gs_iis, ms_dacn, price_table
+from ..schema import DetectionResult, Line
+from . import dacn, gs, gs_dacn, gs_iis, ms_dacn, price_table
 from .layout import TextIndex
 
 TEMPLATE_ID = "gs-zh-dacn-iis"
@@ -33,7 +33,7 @@ N_DEF = (
 WORDINGS = (
     ("二. 2. 第 1 段", re.escape("於任一付息日應付之配息金額，應依相關觀察期間(t)按以下公式計算:")),
     ("二. 2. (a)、(b) 兩款", FIXED + ACCRUAL),
-    ("二. 2. 配息率", r"其中" + gs_dacn.gs.COUPON),
+    ("二. 2. 配息率", r"其中" + gs.COUPON),
     ("二. 2. 應計基準", re.escape("。「應計基準」指n/N。")),
     ("二. 2. n 定義", N_DEF),
     ("二. 2. N 定義", gs_dacn.BIG_N_DEF),
@@ -59,7 +59,7 @@ def detect(lines: Sequence[Line]) -> DetectionResult:
     if failed:
         return DetectionResult(False, failed, base.evidence, claimed=gs_dacn.has_mark(zh, text))
     missing = ms_dacn.missing_wordings(text, WORDINGS, "")
-    if not gs_dacn.has_barrier_column(gs_iis.price_region(gs_iis.body(lines)), PRICE_TABLE):
+    if not gs_dacn.has_barrier_column(gs_iis.price_region(gs_iis.body(lines))):
         missing.append(f"價格表沒有「{gs_dacn.BARRIER_HEAD}(i)(初始參考價格(i)之X%)」欄")
     if missing:
         return DetectionResult(False, missing, base.evidence, unsupported=f"{OLD_VERSION}：{'；'.join(missing)}")
@@ -71,15 +71,10 @@ def read(lines: Sequence[Line]) -> IisSheet:
     base = gs_iis.read(lines, PRICE_TABLE)
     ti = TextIndex(gs_iis.body(lines))
     fields = dict(base.fields)
-    hits = list(ti.finditer(FIXED + ACCRUAL))
-    if len(hits) == 1:
-        m = hits[0]
-        g = ParsedField.present("guaranteed_periods", int(m[1]), ti.lines_for(m.start(1), m.end(1)))
-        g2 = ParsedField.present("guaranteed_periods", int(m[2]), ti.lines_for(m.start(2), m.end(2)))
-    else:
-        note = f"{WHERE}找不到或有多處「(a)就t <= g…(b)就t > g…」"
-        g = g2 = ParsedField.missing("guaranteed_periods", note)
-    fields["guaranteed_periods"], fields["accrual_from_periods"] = g, g2
+    note = f"{WHERE}找不到或有多處「(a)就t <= g…(b)就t > g…」"
+    fields["guaranteed_periods"], fields["accrual_from_periods"] = gs_dacn.g_pair(
+        ti, FIXED + ACCRUAL, "guaranteed_periods", note
+    )
     table = price_table.read("underlying_table", gs_iis.price_region(ti.lines), PRICE_TABLE)
     fields[dacn.FIELD] = dacn.barrier_from_head(table, "barrier", "價格表應計執行價格欄頭讀不到 %")
     return replace(base, fields=fields, provided=base.provided | {dacn.FIELD})

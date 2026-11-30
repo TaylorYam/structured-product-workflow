@@ -8,13 +8,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from decimal import ROUND_HALF_UP, Decimal
 
 from ..parsers.gs_dacn import Row, ScenarioTable
 from ..schema import CheckResult, Evidence, Line, ParsedField
 from ..schema import CheckStatus as S
 from . import dacn, gs, kit
-from .kit import IssuerContext
+from .kit import Check, IssuerContext
 
 ISSUER = gs.ISSUER
 REFERENCE_FIELDS = gs.REFERENCE_FIELDS
@@ -59,11 +60,11 @@ CALC_RID = "doc.scenario_calculations"
 CENT = Decimal("0.01")
 
 
-def _ev(lines) -> list[Evidence]:
+def _ev(lines: Iterable[Line]) -> list[Evidence]:
     return [Evidence.of(x) for x in lines]
 
 
-def _row_lines(rows) -> list[Line]:
+def _row_lines(rows: Iterable[Row]) -> list[Line]:
     return [x for r in rows for x in r.lines]
 
 
@@ -121,19 +122,14 @@ def scenario_periods(ctx: IssuerContext) -> list[CheckResult]:
             )
         else:
             out.append(problem)
-        if t.scenario == 1:
-            continue
         accrual = [r for r in t.rows if not r.fixed]
-        end_name = "情境 2 文字寫的出場期" if t.scenario == 2 else "天期"
-        end = (
-            ParsedField.present("exit", t.exit_period, [])
-            if t.scenario == 2 and t.exit_period
-            else (
-                ParsedField.missing("exit", "情境 2 找不到「自動提前出場事件已於觀察期間(m)內」")
-                if t.scenario == 2
-                else tenor
+        if t.scenario == 1:  # 情境 1 在第 g 期出場，只有固定列
+            check = kit.doc_check(ctx, PERIODS_RID, "情境1_accrual_periods", "第一章第 17 項情境1區間累計列")
+            out.append(
+                check.compare(None, _span(accrual), ok=not accrual, evidence=ev, fail_message="情境 1 只有固定列")
             )
-        )
+            continue
+        end_name, end = ("情境 2 文字寫的出場期", _exit(t)) if t.scenario == 2 else ("天期", tenor)
         check = kit.doc_check(ctx, PERIODS_RID, f"{sc}_accrual_periods", f"第一章第 17 項{sc}區間累計列的期別", g, end)
         if (problem := check.blocked) is not None:
             out.append(problem)
@@ -150,6 +146,13 @@ def scenario_periods(ctx: IssuerContext) -> list[CheckResult]:
             )
         )
     return out
+
+
+def _exit(t: ScenarioTable) -> ParsedField:
+    """情境 2 文字寫的出場期 m（`自動提前出場事件已於觀察期間(m)內`）。"""
+    if t.exit_period is None:
+        return ParsedField.missing("exit", "情境 2 找不到「自動提前出場事件已於觀察期間(m)內」")
+    return ParsedField.present("exit", t.exit_period, [])
 
 
 def _span(rows: list[Row]) -> str | None:
@@ -190,8 +193,8 @@ def _fixed_issues(r: Row) -> list[str]:
 
 
 def _accrual_issues(r: Row) -> list[str]:
-    # 配息率 = 年利率 ÷ 12（月配息率）；共用算式吃月配息率 %，錯訊照文件寫年利率 ÷ 12
-    expected = dacn.accrual_coupon(r.denomination, r.rate / 12, r.n, r.total_days, CENT)
+    # 天數比的分母乘 12（= 年利率 ÷ 12）：只除一次，x.xx5 剛好在進位點時不會因先除 12 而失準
+    expected = dacn.accrual_coupon(r.denomination, r.rate, r.n, r.total_days * 12, CENT)
     if expected is None:
         return [f"第 {r.first}～{r.last} 期的 N 是 0，算不出"]
     if expected == r.amount:
@@ -200,7 +203,9 @@ def _accrual_issues(r: Row) -> list[str]:
     return [f"區間累計列 {r.amount} 應為 {formula} = {expected}（四捨五入到小數點以下 2 位）"]
 
 
-def _calc(ctx: IssuerContext, field: str, name: str, rows: list[Row], issues) -> CheckResult:
+def _calc(
+    ctx: IssuerContext, field: str, name: str, rows: list[Row], issues: Callable[[Row], list[str]]
+) -> CheckResult:
     check = kit.doc_check(ctx, CALC_RID, field, f"第一章第 17 項{name}")
     ev = _ev(_row_lines(rows))
     if not rows:
@@ -212,7 +217,7 @@ def _calc(ctx: IssuerContext, field: str, name: str, rows: list[Row], issues) ->
     return _verdict(check, found, ev)
 
 
-def _verdict(check, issues: list[str], evidence) -> CheckResult:
+def _verdict(check: Check, issues: list[str], evidence: list[Evidence]) -> CheckResult:
     return check.compare(
         None,
         None,

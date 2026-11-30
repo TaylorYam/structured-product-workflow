@@ -300,9 +300,8 @@ def read(lines: Sequence[Line], variant: Variant | None = None) -> GsTermSheet:
     fields["monthly_coupon_pct"] = capture_group(art14, COUPON, 2, "monthly_coupon_pct", Decimal)
 
     _article15(fields, article(15), variant.price_table)
-    if variant.pricing_articles != (15,):
-        pricing = [ln for n in variant.pricing_articles for ln in article(n)]
-        fields["initial_pricing"] = initial_pricing(TextIndex(pricing), pricing)
+    pricing = [ln for n in variant.pricing_articles for ln in article(n)]
+    fields["initial_pricing"] = initial_pricing(TextIndex(pricing), pricing)
     _article16(fields, article(16))
     _schedule(fields)
     scenario_coupon, strike_pct = _article17(fields, article(17))
@@ -314,17 +313,10 @@ def read(lines: Sequence[Line], variant: Variant | None = None) -> GsTermSheet:
     ch4_art = {n: doc.span_lines(ch4.get(n)) for n in (2, 5, 9)}
     ch3 = doc.chapter_lines(3)
     repeated, scenario_coupons, scenario_denoms = _repeated(article, ch4_art, ch3, variant.scenario_coupon)
-    annualized = [
-        m
-        for m in _scenario_mentions(
-            article(17),
-            SCENARIO_ANNUALIZED,
-            "平均年化報酬率",
-            Decimal,
-            [k for k in (1, 2, 3) if k not in variant.skip_annualized],
-        )
-        if not any(f"情境 {k} " in m.where for k in variant.skip_annualized)
-    ]
+    skip = variant.skip_annualized
+    annualized = _scenario_mentions(
+        article(17), SCENARIO_ANNUALIZED, "平均年化報酬率", Decimal, [k for k in (1, 2, 3) if k not in skip], skip=skip
+    )
     fields["scenario_params"] = standard_fields.occurrences(  # 共用情境規則（Issue #294）
         "scenario_params",
         [
@@ -443,12 +435,12 @@ def price_region(art15: Sequence[Line]) -> list[Line]:
 
 
 def _article15(fields: FieldsBuilder, art15: list[Line], spec: price_table.TableSpec) -> None:
-    """定義（執行價格／下限觸發價格之 %、初始參考價格）、KI 型態、連結標的價格表、最低保證收益率。"""
+    """定義（執行價格／下限觸發價格之 %）、KI 型態、連結標的價格表、最低保證收益率（期初定價由 `read` 依
+    `Variant.pricing_articles` 讀）。"""
     ti = TextIndex(art15)
     for key, label in (("strike_def_pct", "執行價格"), ("ki_def_pct", "下限觸發價格")):
         fields.put(key, art15, rf"「{label}{OPT_I}」[:：]初始參考價格{OPT_I}之" + PCT, Decimal)
     fields["ki_type"] = ki_type(ti, art15)
-    fields["initial_pricing"] = initial_pricing(ti, art15)
     table = price_table.read("underlying_table", price_region(art15), spec)
     fields["underlying_table"] = table
     _table_fields(fields, table)
@@ -726,13 +718,20 @@ def _scenarios(art17: list[Line]) -> tuple[TextIndex, list[int]]:
 
 
 def _scenario_mentions(
-    art17: list[Line], pattern: str, what: str, convert: Callable, scenarios: Sequence[int], group: int = 1
+    art17: list[Line],
+    pattern: str,
+    what: str,
+    convert: Callable,
+    scenarios: Sequence[int],
+    group: int = 1,
+    skip: Sequence[int] = (),
 ) -> list[Mention]:
     """情境裡每一處 `pattern`，位置寫出第幾個情境（同一情境多處時加「第 n 處」）；`scenarios` 裡的情境一處都沒有時，
-    該情境一個讀不到的出處。"""
+    該情境一個讀不到的出處。`skip` 裡的情境不交出（GS DACN 情境 3 的平均年化報酬率）。"""
     ti, starts = _scenarios(art17)
-    hits = list(ti.finditer(pattern))
-    found = [max((n for n in range(1, 6) if 0 <= starts[n] <= m.start()), default=0) for m in hits]
+    at = [(m, max((n for n in range(1, 6) if 0 <= starts[n] <= m.start()), default=0)) for m in ti.finditer(pattern)]
+    hits = [m for m, k in at if k not in skip]
+    found = [k for _, k in at if k not in skip]
     labels = [f"第一章第 17 項情境 {k} {what}" if k else f"第一章第 17 項情境假設{what}" for k in found]
     out = []
     for i, (m, label) in enumerate(zip(hits, labels, strict=True)):

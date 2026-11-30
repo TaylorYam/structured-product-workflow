@@ -124,7 +124,7 @@ def test_accrual_definition_against_another_price_is_not_dacn(tmp_path):
     ts, _ = check_pair(tmp_path, edits=[edit])
     detect = rule(ts.report, "template.detect")[0]
     assert detect.status == S.REVIEW_REQUIRED and detect.reason_code != "template_unsupported"
-    assert "n" in detect.message
+    assert "應計執行價格" in detect.message
 
 
 @pytest.mark.parametrize(
@@ -142,7 +142,7 @@ def test_product_must_match_the_template_family(tmp_path, spec, product, checks)
     ("spec", "words"),
     [
         (DacnSpec(currency_zh="日圓", market="JT"), "日圓計價"),
-        (DacnSpec(count=1), "單一標的"),
+        (DacnSpec(count=1), "單一標的、非記憶式"),  # GS 單一標的範本只有非記憶式句型
         (DacnSpec(ki="D"), "KI 每日"),
     ],
     ids=["JPY", "single", "KI-daily"],
@@ -230,6 +230,12 @@ def test_scenario_fixed_row_must_end_at_g(tmp_path):
     assert fields(ts.report, "doc.scenario_guaranteed_periods") == {f"情境{k}_guaranteed_periods" for k in (1, 2, 3, 4)}
 
 
+def test_scenario_1_has_only_the_fixed_row(tmp_path):
+    ts, _ = check_pair(tmp_path, DacnSpec(scenario1_accrual=True))
+    only(ts.report, "doc.coupon_periods")
+    assert fields(ts.report, "doc.coupon_periods") == {"情境1_accrual_periods"}
+
+
 def test_scenario_accrual_rows_must_end_at_tenor(tmp_path):
     ts, _ = check_pair(tmp_path, edits=[Edit("3 - 6", "3 - 5", "ts.art17")])
     assert fields(ts.report, "doc.coupon_periods") == {"情境3_accrual_periods", "情境4_accrual_periods"}
@@ -302,3 +308,12 @@ def test_scenario_rate_wrong(tmp_path):
 def test_assumed_days_and_scenario_3_annualized_are_not_checked(tmp_path):
     ts, _ = check_pair(tmp_path, DacnSpec(accrual_days=17), edits=[Edit("7.65432", "1.23456", "ts.art17")])
     assert ts.report.status == S.PASS, problems(ts.report)
+
+
+def test_accrual_strike_head_without_pct_needs_review(tmp_path):
+    """欄還在、只是欄頭讀不到 %：不是另一個範本版本，由 `doc.accrual_strike` 轉人工覆核（核對規則 §3.4）。"""
+    ts, _ = check_pair(
+        tmp_path, B70, headers=WITH_BARRIER, edits=[Edit("價格(i)之70.00%)", "價格(i))", "ts.art15.table")]
+    )
+    assert rule(ts.report, "template.detect")[0].status == S.PASS
+    assert flagged(ts.report, "doc.accrual_strike", S.REVIEW_REQUIRED), problems(ts.report)

@@ -205,6 +205,7 @@ class DacnSpec(Spec):
     accrual_days: int = 12
     worst_days: int = 0
     exit_period: int | None = None
+    scenario1_accrual: bool = False  # 反例：情境 1 的配息表多一列區間累計列（第 g + 1 期）
 
     @property
     def g(self) -> int:
@@ -242,7 +243,7 @@ class DacnSpec(Spec):
         """情境配息表各列 (起期, 迄期, n)：固定列 n 是 None。"""
         fixed = [(1, self.g, None)]
         if scenario == 1:
-            return fixed
+            return [*fixed, (self.g + 1, self.g + 1, self.accrual_days)] if self.scenario1_accrual else fixed
         if scenario == 2:
             return [*fixed, (self.g + 1, self.exit, self.accrual_days)]
         n = self.accrual_days if scenario == 3 else self.worst_days
