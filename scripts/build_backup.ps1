@@ -39,9 +39,25 @@ try {
     $work = Join-Path $repo 'build\pyinstaller'
     $stage = Join-Path $work 'stage'
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
-    New-Item -ItemType Directory -Path (Join-Path $stage 'config') -Force | Out-Null
-    # 設定檔只帶 Git 管理的 *.toml，不帶本機的 *.bak
-    Copy-Item -Path (Join-Path $repo 'config\*.toml') -Destination (Join-Path $stage 'config')
+    # 設定檔與資料檔只帶 Git 管理的檔案：不帶本機的 *.bak、沒進 Git 的設定檔、Excel 開著時的 ~$*.xlsx 暫存檔。
+    # 檔名有中文，git 輸出要用 UTF-8 讀，core.quotePath=false 才不會變成跳脫字元。
+    $bundled = @{ 'config' = 'config'; 'src/fcn_checker/assets' = 'fcn_checker\assets'; 'src/sp_workflow/assets' = 'sp_workflow\assets' }
+    $previousEncoding = [Console]::OutputEncoding
+    [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+    try {
+        foreach ($source in $bundled.Keys) {
+            $target = Join-Path $stage $bundled[$source]
+            New-Item -ItemType Directory -Path $target -Force | Out-Null
+            $files = @(& git -c core.quotePath=false ls-files -- $source)
+            if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw ('找不到 Git 管理的 ' + $source + '（打包要在 git clone 下來的專案資料夾執行）。') }
+            foreach ($file in $files) {
+                if ($source -eq 'config' -and -not $file.EndsWith('.toml')) { continue }
+                Copy-Item -LiteralPath (Join-Path $repo $file) -Destination $target
+            }
+        }
+    } finally {
+        [Console]::OutputEncoding = $previousEncoding
+    }
     $info = Join-Path $stage 'build_info.json'
     $json = @{ commit = $commit; built = (Get-Date -Format 'yyyy-MM-dd HH:mm') } | ConvertTo-Json -Compress
     [IO.File]::WriteAllText($info, $json, (New-Object Text.UTF8Encoding $false))
@@ -53,8 +69,8 @@ try {
         --paths (Join-Path $repo 'src') `
         --distpath $dist --workpath $work --specpath $work `
         --add-data ((Join-Path $stage 'config') + ';config') `
-        --add-data ((Join-Path $repo 'src\fcn_checker\assets') + ';fcn_checker\assets') `
-        --add-data ((Join-Path $repo 'src\sp_workflow\assets') + ';sp_workflow\assets') `
+        --add-data ((Join-Path $stage 'fcn_checker\assets') + ';fcn_checker\assets') `
+        --add-data ((Join-Path $stage 'sp_workflow\assets') + ';sp_workflow\assets') `
         --add-data ($info + ';.') `
         (Join-Path $repo $Entry)
     if ($LASTEXITCODE -ne 0) { throw 'PyInstaller 打包失敗。' }

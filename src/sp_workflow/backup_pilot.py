@@ -34,6 +34,8 @@ TK = "Tk 視窗"
 PDF = "PyMuPDF 讀 PDF"
 WORD = "Word 轉 PDF"
 OUTLOOK = "Outlook 草稿"
+ROWS = (TK, PDF, WORD, OUTLOOK)
+REPORT_TIMEOUT = 180.0  # --report 最多等幾秒（Word 或 Outlook 可能卡在詢問視窗）
 
 
 @dataclass(frozen=True)
@@ -139,12 +141,15 @@ def check_outlook(_: Path) -> str:
     import win32com.client
 
     pythoncom.CoInitialize()  # 在背景執行緒呼叫 COM
+    outlook = mail = None
     try:
-        mail = win32com.client.Dispatch("Outlook.Application").CreateItem(0)  # 0 = olMailItem
+        outlook = win32com.client.Dispatch("Outlook.Application")
+        mail = outlook.CreateItem(0)  # 0 = olMailItem
         mail.Subject = DRAFT_SUBJECT
         mail.Body = "這是備援核對打包試驗建的草稿，沒有收件人、不會寄出，確認後可以直接刪除。"
         mail.Save()
     finally:
+        del mail, outlook  # COM 物件要在 CoUninitialize 之前釋放
         pythoncom.CoUninitialize()
     return "已存到草稿匣（沒有收件人）"
 
@@ -153,12 +158,18 @@ CHECKS: tuple[tuple[str, Callable[[Path], str]], ...] = ((PDF, check_pdf), (WORD
 
 
 def run_checks(
-    checks: tuple[tuple[str, Callable[[Path], str]], ...], report: Callable[[Outcome], None]
+    checks: tuple[tuple[str, Callable[[Path], str]], ...],
+    report: Callable[[Outcome], None],
+    begin: Callable[[str], None] = lambda name: None,
 ) -> list[Outcome]:
-    """在暫存資料夾依序做每件事，每做完一件就回報；做完刪掉暫存資料夾。"""
+    """在暫存資料夾依序做每件事，開始時與做完時各回報一次；做完刪掉暫存資料夾。
+
+    Word 或 Outlook 跳出詢問視窗時這裡會停住、沒有逾時；開始的回報讓視窗知道哪一件卡住、卡了多久。
+    """
     outcomes = []
     with tempfile.TemporaryDirectory(prefix="fcn-backup-pilot-", ignore_cleanup_errors=True) as tmp:
         for name, check in checks:
+            begin(name)
             outcome = timed(name, lambda check=check: check(Path(tmp)))
             outcomes.append(outcome)
             report(outcome)
@@ -223,14 +234,21 @@ def seconds_since_process_start() -> float | None:
 class PilotWindow:
     """一列一件事；開啟後自動跑一次，可以再跑、可以複製結果貼到 Issue。"""
 
-    def __init__(self, root, on_done: Callable[[PilotWindow], None] | None = None) -> None:
+    def __init__(
+        self,
+        root,
+        on_done: Callable[[PilotWindow], None] | None = None,
+        clock: Callable[[], float] = time.perf_counter,
+    ) -> None:
         import tkinter as tk
         from tkinter import ttk
 
         self.root = root
         self.on_done = on_done  # 每次跑完呼叫（--report 用來寫檔並關閉視窗）
-        self.updates: queue.Queue[Outcome | None] = queue.Queue()
+        self.clock = clock
+        self.updates: queue.Queue[Outcome | tuple[str, float] | None] = queue.Queue()
         self.outcomes: dict[str, Outcome] = {}
+        self.started: dict[str, float] = {}  # 開始了、還沒做完的事 → 開始的時間
         self.running = False
         bundle = bundle_root()
         self.environment = [
@@ -249,7 +267,7 @@ class PilotWindow:
             row=0, column=0, columnspan=2, sticky="w"
         )
         self.labels: dict[str, tk.StringVar] = {}
-        for row, name in enumerate((TK, PDF, WORD, OUTLOOK), start=1):
+        for row, name in enumerate(ROWS, start=1):
             ttk.Label(frame, text=name, width=16).grid(row=row, column=0, sticky="w", pady=2)
             var = tk.StringVar(value="等待中…")
             ttk.Label(frame, textvariable=var, wraplength=560).grid(row=row, column=1, sticky="w", pady=2)
@@ -262,9 +280,13 @@ class PilotWindow:
         self.again = ttk.Button(buttons, text="再試一次", command=self.start)
         self.again.grid(row=0, column=0, padx=(0, 8))
         ttk.Button(buttons, text="複製結果", command=self.copy).grid(row=0, column=1)
+        # 子元件的 <Map> 也會傳到視窗的 binding，只看視窗本身第一次出現
+        root.bind("<Map>", lambda event: self.window_opened() if event.widget is root else None, add="+")
 
-    def show_window_opened(self) -> None:
-        """視窗畫出來之後記下 Tk 那一列：秒數是從程式啟動到現在。"""
+    def window_opened(self) -> None:
+        """視窗第一次出現在畫面上時記下 Tk 那一列：秒數是從程式啟動到現在。"""
+        if TK in self.outcomes:
+            return
         self.root.update_idletasks()
         elapsed = seconds_since_process_start()
         detail = "從雙擊到視窗出現" if elapsed is not None else "取不到程式啟動時間"
@@ -276,14 +298,15 @@ class PilotWindow:
         self.running = True
         self.again.state(["disabled"])
         for name, _ in CHECKS:
-            self.labels[name].set("執行中…")
+            self.labels[name].set("等待中…")
             self.outcomes.pop(name, None)
+            self.started.pop(name, None)
         threading.Thread(target=self._work, daemon=True).start()
         self.root.after(100, self._poll)
 
     def _work(self) -> None:
         try:
-            run_checks(CHECKS, self.updates.put)
+            run_checks(CHECKS, self.updates.put, lambda name: self.updates.put((name, self.clock())))
         finally:
             self.updates.put(None)
 
@@ -300,14 +323,31 @@ class PilotWindow:
                 if self.on_done is not None:
                     self.on_done(self)
                 return
-            self._show(item)
+            if isinstance(item, Outcome):
+                self._show(item)
+            else:
+                self._begin(*item)
+
+    def _begin(self, name: str, at: float) -> None:
+        self.started[name] = at
+        self.labels[name].set("執行中…")
 
     def _show(self, outcome: Outcome) -> None:
+        self.started.pop(outcome.name, None)
         self.outcomes[outcome.name] = outcome
         self.labels[outcome.name].set(outcome.status())
 
     def report(self) -> str:
-        lines = [o.line() for name in (TK, PDF, WORD, OUTLOOK) if (o := self.outcomes.get(name))]
+        """四列都列出來：做完的寫結果，卡住的寫已執行幾秒，還沒輪到的寫未開始。"""
+        now = self.clock()
+        lines = []
+        for name in ROWS:
+            if outcome := self.outcomes.get(name):
+                lines.append(outcome.line())
+            elif name in self.started:
+                lines.append(f"{name}　未完成（已執行 {now - self.started[name]:.1f} 秒）")
+            else:
+                lines.append(f"{name}　未開始")
         return "\n".join([TITLE, *lines, *self.environment])
 
     def copy(self) -> None:
@@ -316,9 +356,14 @@ class PilotWindow:
 
 
 def write_report_and_close(path: Path) -> Callable[[PilotWindow], None]:
-    """`--report <檔案>`：跑完把結果寫進檔案並關閉視窗，給維護者在打包後自己驗證用。"""
+    """`--report <檔案>`：跑完（或逾時）把當下的結果寫進檔案並關閉視窗，給維護者在打包後自己驗證用。"""
+    written = False
 
     def done(window: PilotWindow) -> None:
+        nonlocal written
+        if written:
+            return
+        written = True
         path.write_text(window.report() + "\n", encoding="utf-8")
         window.root.destroy()
 
@@ -331,10 +376,15 @@ def main(argv: list[str] | None = None) -> None:
 
     parser = argparse.ArgumentParser(description=TITLE)
     parser.add_argument("--report", type=Path, help="跑完把結果寫進這個檔案並關閉視窗")
+    parser.add_argument(
+        "--timeout", type=float, default=REPORT_TIMEOUT, help="--report 最多等幾秒；時間到就寫下當下的結果"
+    )
     args = parser.parse_args(argv)
     root = tk.Tk()
-    window = PilotWindow(root, write_report_and_close(args.report) if args.report else None)
-    root.after(0, window.show_window_opened)
+    finish = write_report_and_close(args.report) if args.report else None
+    window = PilotWindow(root, finish)
+    if finish is not None:  # Word 或 Outlook 卡在詢問視窗時，背景執行緒不會結束
+        root.after(int(args.timeout * 1000), lambda: finish(window))
     root.after(200, window.start)
     root.mainloop()
 

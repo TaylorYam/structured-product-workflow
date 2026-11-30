@@ -304,16 +304,18 @@ DELETE FROM mailbox.person WHERE name = 'Amy';  -- 她的別名會一起刪除
 1. `powershell -ExecutionPolicy Bypass -File scripts\build_backup.ps1`
 2. 指令在 `build\backup-venv` 建一個打包專用的虛擬環境（和正式安裝的 `.venv` 分開，FCN Workflow 開著也能打包），照 `constraints.txt` 裝好套件與 PyInstaller（只在 `dev` 相依套件），再用 PyInstaller 的資料夾模式把 Python、套件、`config/*.toml` 與兩個套件的 `assets/` 打包成 `dist\FCN備援試驗\`，最後寫出大小。`build\` 與 `dist\` 都不進 Git。
 3. 版本（commit、有沒有未 commit 的修改、打包時間）寫進打包資料夾，試驗視窗會顯示。加 `-Clean` 會重建打包用的虛擬環境。
+4. `config/` 與 `assets/` 只帶 Git 管理的檔案（`git ls-files`），本機的 `*.bak`、沒進 Git 的設定檔與 Excel 暫存檔 `~$*.xlsx` 不會帶進去，所以要在 git clone 下來的專案資料夾執行。
+5. 打包用的是 `py -3` 找到的 Python（沒有 `py` 時用 `python`），這個版本會整個打包進去，其他電腦不用另外裝。CI 會檢查 Python 3.11～3.15 在 Windows 都裝得到 PyInstaller 與它的相依套件；換 Python 版本後要加 `-Clean` 重建。
 
 試驗（拿到另一台電腦測）：
 
 1. 把整個 `dist\FCN備援試驗\` 資料夾複製到公槽（不要只複製 `.exe`，旁邊的 `_internal\` 也要）。
 2. 在另一位作業人員的電腦打開公槽上的資料夾，雙擊 `FCN備援試驗.exe`。那台電腦不用裝 Python、不用放專案。
 3. 視窗會自動做四件事，各自寫成功或失敗與秒數：開 Tk 視窗（從雙擊到視窗出現的秒數）、用 PyMuPDF 寫一份 PDF 再讀回、用 Microsoft Word 把一份 Word 轉成 PDF、在 Outlook 草稿匣建一封草稿（沒有收件人、不會寄出，標題寫「可直接刪除」）。不需要準備任何檔案；暫存檔做完就刪，不連資料庫。
-4. 按「複製結果」，把結果貼到 #612。雙擊後沒反應或跳出防毒、公司政策的警告時，把畫面（或「沒反應」）記到 #612；被擋下時改評估公槽只放安裝來源、第一次執行時複製到本機。
+4. 按「複製結果」，把結果貼到 #612。某一件一直停在「執行中…」（例如 Word 或 Outlook 跳出詢問視窗）時也可以直接複製，那一列會寫「未完成（已執行 N 秒）」，還沒輪到的寫「未開始」。雙擊後沒反應或跳出防毒、公司政策的警告時，把畫面（或「沒反應」）記到 #612；被擋下時改評估公槽只放安裝來源、第一次執行時複製到本機。
 5. 試完可以刪掉草稿匣裡那封試驗草稿。
 
-維護者打包後想自己確認：`dist\FCN備援試驗\FCN備援試驗.exe --report <結果檔>` 會跑完四件事、把結果寫進檔案並關閉視窗。
+維護者打包後想自己確認：`dist\FCN備援試驗\FCN備援試驗.exe --report <結果檔>` 會跑完四件事、把結果寫進檔案並關閉視窗；最多等 180 秒（`--timeout` 可改），時間到就寫下當下的結果（卡住的寫「未完成」）。
 
 測試（資料全部虛構；真實資料只在本機）：
 
@@ -627,16 +629,18 @@ Packaging (maintainer, in the project folder; needs Python 3.11 or later):
 1. `powershell -ExecutionPolicy Bypass -File scripts\build_backup.ps1`
 2. The script creates a packaging-only virtual environment in `build\backup-venv` (separate from the installed `.venv`, so packaging works while FCN Workflow is open), installs the packages and PyInstaller (a `dev` dependency only) from `constraints.txt`, and runs PyInstaller in folder mode to package Python, the packages, `config/*.toml`, and both packages' `assets/` into `dist\FCN備援試驗\`, then prints the size. `build\` and `dist\` stay out of Git.
 3. The version (commit, whether there are uncommitted changes, and the packaging time) is written into the package folder, and the pilot window shows it. `-Clean` rebuilds the packaging virtual environment.
+4. Only Git-tracked files from `config/` and `assets/` are bundled (`git ls-files`); local `*.bak` files, untracked settings files, and Excel's `~$*.xlsx` lock files are left out, so run it in a git clone of the project.
+5. Packaging uses the Python found by `py -3` (or `python` without `py`); that version is bundled whole, so other computers need no Python. CI checks that PyInstaller and its dependencies install on Windows for Python 3.11–3.15; after switching Python versions, rebuild with `-Clean`.
 
 Trial (on another computer):
 
 1. Copy the whole `dist\FCN備援試驗\` folder to the shared drive (not just the `.exe`; the `_internal\` folder beside it is needed too).
 2. On another operator's computer, open the folder on the shared drive and double-click `FCN備援試驗.exe`. That computer needs neither Python nor the project.
 3. The window does four things on its own and shows success or failure and seconds for each: opening the Tk window (seconds from the double-click until the window appears), writing a PDF with PyMuPDF and reading it back, converting a Word file to PDF with Microsoft Word, and creating a draft in the Outlook drafts folder (no recipients, never sent, its subject says it can be deleted). No files need to be prepared; temporary files are deleted afterwards, and nothing connects to the database.
-4. Press 「複製結果」 and paste the result into #612. If double-clicking does nothing, or an antivirus or company-policy warning appears, record the screen (or "nothing happened") in #612; if it is blocked, evaluate keeping only the install source on the shared drive and copying it locally on first run.
+4. Press 「複製結果」 and paste the result into #612. If a check stays at 「執行中…」 (for example when Word or Outlook shows a prompt), copy anyway: that row reads 「未完成（已執行 N 秒）」 (unfinished, running for N seconds) and rows not reached yet read 「未開始」 (not started). If double-clicking does nothing, or an antivirus or company-policy warning appears, record the screen (or "nothing happened") in #612; if it is blocked, evaluate keeping only the install source on the shared drive and copying it locally on first run.
 5. Delete the pilot draft from the drafts folder afterwards.
 
-To check a package yourself after building: `dist\FCN備援試驗\FCN備援試驗.exe --report <result file>` runs the four checks, writes the result to the file, and closes the window.
+To check a package yourself after building: `dist\FCN備援試驗\FCN備援試驗.exe --report <result file>` runs the four checks, writes the result to the file, and closes the window; it waits at most 180 seconds (change with `--timeout`) and then writes whatever it has, with a stuck check marked 「未完成」.
 
 Tests (synthetic data only; real data stays local):
 

@@ -39,14 +39,14 @@ def test_run_checks_reports_each_check_in_order_and_removes_the_temp_folder() ->
     def fail(folder: Path) -> str:
         raise RuntimeError("Outlook 沒開")
 
-    reported: list[Outcome] = []
-    outcomes = backup_pilot.run_checks((("甲", ok), ("乙", fail)), reported.append)
+    events: list[object] = []
+    outcomes = backup_pilot.run_checks((("甲", ok), ("乙", fail)), events.append, events.append)
 
     assert [(o.name, o.ok, o.detail) for o in outcomes] == [
         ("甲", True, "好"),
         ("乙", False, "RuntimeError: Outlook 沒開"),
     ]
-    assert reported == outcomes
+    assert events == ["甲", outcomes[0], "乙", outcomes[1]]
     assert not seen[0].exists()
 
 
@@ -80,21 +80,54 @@ def test_build_info_reads_the_packaged_version(tmp_path: Path) -> None:
 
 def test_bundled_files_counts_config_and_assets_from_source() -> None:
     configs = len(list((REPO / "config").glob("*.toml")))
-    assets = sum(1 for name in ("fcn_checker", "sp_workflow") for p in (REPO / "src" / name / "assets").iterdir())
+    assets = sum(
+        1 for name in ("fcn_checker", "sp_workflow") for p in (REPO / "src" / name / "assets").iterdir() if p.is_file()
+    )
 
     assert backup_pilot.bundled_files(REPO) == f"設定檔 {configs} 個、資料檔 {assets} 個"
 
 
-def test_report_lists_the_checks_in_order_with_the_environment(master) -> None:
-    window = backup_pilot.PilotWindow(master)
-    for name in (backup_pilot.OUTLOOK, backup_pilot.TK, backup_pilot.PDF):
-        window._show(Outcome(name, True, 1.0))
+def test_report_lists_every_row_including_a_stuck_check(master) -> None:
+    now = [100.0]
+    window = backup_pilot.PilotWindow(master, clock=lambda: now[0])
+    window._show(Outcome(backup_pilot.TK, True, 1.2, "從雙擊到視窗出現"))
+    window._begin(backup_pilot.PDF, 100.0)
+    window._show(Outcome(backup_pilot.PDF, True, 0.3))
+    window._begin(backup_pilot.WORD, 101.0)  # Word 跳出詢問視窗，一直沒做完
+    now[0] = 161.5
 
     lines = window.report().splitlines()
 
-    assert lines[0] == backup_pilot.TITLE
-    assert [line.split("　")[0] for line in lines[1:4]] == [backup_pilot.TK, backup_pilot.PDF, backup_pilot.OUTLOOK]
-    assert lines[4].startswith("版本：")
+    assert lines[:5] == [
+        backup_pilot.TITLE,
+        "Tk 視窗　成功　1.2 秒：從雙擊到視窗出現",
+        "PyMuPDF 讀 PDF　成功　0.3 秒",
+        "Word 轉 PDF　未完成（已執行 60.5 秒）",
+        "Outlook 草稿　未開始",
+    ]
+    assert lines[5].startswith("版本：")
+
+
+def test_report_file_is_written_once_and_closes_the_window(tmp_path: Path) -> None:
+    class Window:
+        def __init__(self) -> None:
+            self.closed = 0
+            self.root = self
+
+        def report(self) -> str:
+            return f"第 {self.closed + 1} 次"
+
+        def destroy(self) -> None:
+            self.closed += 1
+
+    window = Window()
+    finish = backup_pilot.write_report_and_close(tmp_path / "result.txt")
+
+    finish(window)  # 逾時先到
+    finish(window)  # 之後背景執行緒才做完
+
+    assert (tmp_path / "result.txt").read_text(encoding="utf-8") == "第 1 次\n"
+    assert window.closed == 1
 
 
 def test_build_script_bundles_config_and_assets_with_a_dev_only_packager() -> None:
@@ -105,6 +138,7 @@ def test_build_script_bundles_config_and_assets_with_a_dev_only_packager() -> No
     assert "--onedir" in script
     for bundled in ("';config'", "';fcn_checker\\assets'", "';sp_workflow\\assets'"):
         assert bundled in script
+    assert "git -c core.quotePath=false ls-files" in script  # 只帶 Git 管理的設定檔與資料檔
     assert "src\\sp_workflow\\backup_pilot.py" in script
     assert any(dep.startswith("pyinstaller") for dep in project["optional-dependencies"]["dev"])
     assert not any(dep.startswith("pyinstaller") for dep in project["dependencies"])

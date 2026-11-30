@@ -202,3 +202,16 @@ jobs:
             python -m pip install --dry-run --quiet --ignore-installed --only-binary=:all:               --implementation cp --platform win_amd64 --python-version "$version"               --target "$RUNNER_TEMP/target-$version" -c "$RUNNER_TEMP/constraints.txt"               pymupdf openpyxl pywin32 psycopg psycopg-binary tzdata
             echo "::endgroup::"
           done
+
+      # 維護者在 Windows 用 scripts/build_backup.ps1 打包備援核對（#612），打包工具也要有 Windows 的安裝檔。
+      - name: Resolve pinned packaging tools for each Python version
+        run: |
+          sed 's/;.*//' constraints.txt | grep -v '^#' > "$RUNNER_TEMP/constraints.txt"
+          for version in 3.11 3.12 3.13 3.14 3.15; do
+            echo "::group::Python $version"
+            python -m pip install --dry-run --quiet --ignore-installed --only-binary=:all: \
+              --implementation cp --platform win_amd64 --python-version "$version" \
+              --target "$RUNNER_TEMP/packaging-$version" -c "$RUNNER_TEMP/constraints.txt" \
+              pyinstaller pyinstaller-hooks-contrib altgraph pefile pywin32-ctypes setuptools packaging
+            echo "::endgroup::"
+          done
