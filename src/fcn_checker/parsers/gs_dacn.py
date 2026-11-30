@@ -58,7 +58,15 @@ WORDINGS = (
     ("第 14 項應計執行價格定義", BARRIER_DEF),
 )
 BARRIER_HEAD = "應計執行價格"
-PRICE_TABLE = replace(gs.PRICE_TABLE, columns=(*gs.PRICE_TABLE.columns, price_table.Column("barrier", BARRIER_HEAD)))
+
+
+def with_barrier(spec: price_table.TableSpec) -> price_table.TableSpec:
+    """GS FCN 價格表加應計執行價格欄；該欄表頭含 `執行價格`，執行價格欄要排除它（`Column.exclude`）。"""
+    columns = tuple(replace(c, exclude=BARRIER_HEAD) if c.key == "strike" else c for c in spec.columns)
+    return replace(spec, columns=(*columns, price_table.Column("barrier", BARRIER_HEAD)))
+
+
+PRICE_TABLE = with_barrier(gs.PRICE_TABLE)
 # 情境配息表（範本規格 §4.3）：固定列沒有 `× n / N`，區間累計列有
 SCENARIO_COUPON = rf"=({AMOUNT})({CCY})×{gs.PCT}/12(?:×\d+/\d+)?="
 VARIANT = gs.Variant(PRICE_TABLE, scenario_coupon=SCENARIO_COUPON, pricing_articles=(14, 15), skip_annualized=(3,))

@@ -76,7 +76,7 @@
 | 檢查 | DACN |
 |---|---|
 | 情境假設、情境 1 的 k、情境 4 第 1 檔價格與 K % | 同 GS FCN |
-| 情境配息表（每個情境） | 用文件自己寫的 n、N 驗算，假設值本身不核（同 MS、CA DACN，workflow #578 的使用者決定）：<br>① 固定列 `= D X × C% / 12`、`= A X`：D、C 照 GS FCN 重複出處核（`scenario.params`）；A = D × C% ÷ 12 half-up 到 2 位。<br>② 區間累計列 `= D X × C% / 12 × n / N`、`= B X`：B = D × C% ÷ 12 × n ÷ N half-up 到 2 位（共用 `dacn.accrual_coupon`）；N 是 0 或讀不出這一列 → 轉人工覆核。<br>③ 總報酬率算式的配息總額 `+ S X)`：S = A × g + Σ（B × 該列期數）（各列已進位，直接相加；共用 `dacn.coupon_total`）。<br>規則 `doc.scenario_calculations`，每個情境的固定列、區間累計列、配息總額各一筆。 |
+| 情境配息表（每個情境） | 用文件自己寫的 n、N 驗算，假設值本身不核（同 MS、CA DACN，workflow #578 的使用者決定）：<br>① 固定列 `= D X × C% / 12`、`= A X`：D、C 照 GS FCN 重複出處核（`scenario.params`）；A = D × C% ÷ 12 half-up 到 2 位。<br>② 區間累計列 `= D X × C% / 12 × n / N`、`= B X`：B = D × C% ÷ 12 × n ÷ N half-up 到 2 位（共用 `dacn.accrual_coupon`，`per_year=12`：÷ 12 和 ÷ N 一起只除一次）；N 是 0 或讀不出這一列 → 轉人工覆核。<br>③ 總報酬率算式的配息總額 `+ S X)`：S = A × g + Σ（B × 該列期數）（各列已進位，直接相加；共用 `dacn.coupon_total`）。<br>規則 `doc.scenario_calculations`，每個情境的固定列、區間累計列、配息總額各一筆。 |
 | 平均年化報酬率 | 情境 1、2 = 年利率（容許差距同 GS FCN，`scenario.params`）；情境 3 不核（§2）；情境 4 同 GS FCN 不核 |
 | 期別 | §3.5 |
 
@@ -165,7 +165,7 @@
 
 | 內容 | 位置 |
 |---|---|
-| 範本辨識與讀出 | `parsers/gs_dacn.py`：骨架條件共用 `gs.detect`（名稱條件由呼叫端給 `name_problems`），讀出照 `gs.read(lines, gs.Variant)`：價格表多一欄 `應計執行價格`、情境配息金額算式的 `× n / N` 可有可無、期初定價那一句從第 14、15 項找、情境 3 的平均年化報酬率不交（GS FCN 用預設 `gs.FCN`，結果不變）；另讀配息門檻（第 14 項定義）、四處 g、情境配息表（`scenario_tables`）。價格表的 `執行價格` 欄頭會被 `應計執行價格` 包含，共用 `price_table.Column` 加 `exclude`（含這段字的欄頭不算這一欄）；現行版特徵「價格表有應計執行價格欄」用讀出的表判斷 |
+| 範本辨識與讀出 | `parsers/gs_dacn.py`：骨架條件共用 `gs.detect`（名稱條件由呼叫端給 `name_problems`），讀出照 `gs.read(lines, gs.Variant)`：價格表多一欄 `應計執行價格`、情境配息金額算式的 `× n / N` 可有可無、期初定價那一句從第 14、15 項找、情境 3 的平均年化報酬率不交（GS FCN 用預設 `gs.FCN`，結果不變）；另讀配息門檻（第 14 項定義）、四處 g、情境配息表（`scenario_tables`）。價格表的 `執行價格` 欄頭會被 `應計執行價格` 包含，共用 `price_table.Column` 加 `exclude`（含這段字的欄頭不算這一欄），只在 GS DACN 的價格表宣告裡設（`gs_dacn.with_barrier`，GS FCN 的宣告不動）；現行版特徵「價格表有應計執行價格欄」看價格表範圍裡有沒有這欄的欄頭，欄在但表讀不出或欄頭沒有 % 由 `doc.accrual_strike` 轉人工覆核 |
 | 投資人須知 | `parsers/gs_dacn_iis.py`：照 `gs_iis.read(lines, table_spec)`，名稱條件由 `gs_iis.detect(lines, name_problems)` 給，另讀兩處 g（`guaranteed_periods`、`accrual_from_periods`）與應計執行價格欄頭 % |
 | 上手註冊 | `issuers.py` 登記 `GS_DACN`（`products=frozenset({DACN})`，上手代號同 `GS`），排在 GS FCN 前面 |
 | 規則 | `rules/gs_dacn.py`（§3.1 型態宣告、§3.5 保證期數與期別、§3.7 情境驗算，其餘沿用 `rules/gs.py`；`dacn.accrual_coupon`、`CouponLeg`／`coupon_total` 沿用）；§3.4 表頭 % 與每檔價格用 DACN 共用的 `dacn.barrier_column`（從 Barclays DACN 抽出，兩家用 `dacn.BarrierColumn` 宣告用字）；`rules/gs_dacn_iis.py`（§3.8） |

@@ -317,3 +317,34 @@ def test_accrual_strike_head_without_pct_needs_review(tmp_path):
     )
     assert rule(ts.report, "template.detect")[0].status == S.PASS
     assert flagged(ts.report, "doc.accrual_strike", S.REVIEW_REQUIRED), problems(ts.report)
+
+
+def test_basket_without_memory_needs_review(tmp_path):
+    """多標的但 KO 非記憶式（第 16 項改成單一標的的出場句、拿掉記憶提前出場事件定義）→ 沒有樣本的型態只列「非記憶式」。"""
+    spec = DacnSpec()
+    spec.memory = False  # 名稱也不寫記憶式
+    memory = "如於任一提前出場觀察日，各連結標的(i)至少發生過一次記憶提前出場事件(i)，則視為已發生「自動提前出場事件」"
+    single = "如於一提前出場觀察日之參考價格等於或高於提前出場價格，則視為已發生「自動提前出場事件」"
+    definition = "「記憶提前出場事件(i)」:就連結標的(i)而言，如該連結標的(i)於任一提前出場觀察日或評價日之參考價格(i)等於或高於其提前出場價格(i)，則該連結標的(i)應視為已發生記憶提前出場事件(i)。"  # noqa: E501
+    edits = [Edit(memory, single, "ts.art16"), Edit(definition, "", "ts.art16")]
+    ts, _ = check_pair(tmp_path, spec, edits=edits)
+    variant = rule(ts.report, "doc.template_variant")[0]
+    assert variant.status == S.REVIEW_REQUIRED and "非記憶式" in variant.message, variant
+    assert "單一標的" not in variant.message
+
+
+def test_reference_without_barrier_column_compares_with_strike(tmp_path):
+    """參考條件表沒有配息門檻欄 → 和 K(%) 比；應計執行價格 70% ≠ K 65% → 不一致。"""
+    ts, _ = check_pair(tmp_path, B70)
+    assert flagged(ts.report, "field.coupon_barrier_pct", S.MISMATCH), problems(ts.report)
+    assert "K(%)" in rule(ts.report, "field.coupon_barrier_pct")[0].message
+
+
+def test_scenario_fixed_row_rate_wrong(tmp_path):
+    """只改固定列的年利率：先全部改成 12.50%，再把區間累計列（後面接 `× n / N`）改回來。"""
+    edits = [
+        Edit(f"× {D0.annual}% / 12", "× 12.50% / 12", "ts.art17"),
+        Edit("× 12.50% / 12 × ", f"× {D0.annual}% / 12 × ", "ts.art17"),
+    ]
+    ts, _ = check_pair(tmp_path, edits=edits)
+    assert flagged(ts.report, "scenario.params", S.MISMATCH), problems(ts.report)

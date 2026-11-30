@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP
 
 from ..parsers.gs_dacn import Row, ScenarioTable
 from ..schema import CheckResult, Evidence, Line, ParsedField
@@ -47,17 +47,16 @@ SAMPLED = dacn.Sampled(
     ),
 )
 BARRIER = dacn.BarrierColumn(
-    "doc.accrual_strike",
-    "第 15 項價格表",
-    "應計執行價格",
-    "第 14 項「應計執行價格」定義",
-    "初始參考價格",
-    "underlying_table",
+    rid="doc.accrual_strike",
+    table="第 15 項價格表",
+    column="應計執行價格",
+    definition="第 14 項「應計執行價格」定義",
+    initial="初始參考價格",
+    table_field="underlying_table",
 )
 GUARANTEED = "coupon_guaranteed_periods"
 PERIODS_RID = "doc.coupon_periods"
 CALC_RID = "doc.scenario_calculations"
-CENT = Decimal("0.01")
 
 
 def _ev(lines: Iterable[Line]) -> list[Evidence]:
@@ -91,7 +90,9 @@ def _unreadable(ctx: IssuerContext, rid: str, field: str, name: str, table: Scen
         if table.lines
         else ParsedField.missing(field, table.problem)
     )
-    return kit.doc_check(ctx, rid, field, name, pf).blocked
+    blocked = kit.doc_check(ctx, rid, field, name, pf).blocked
+    assert blocked is not None  # 讀不到或無效的欄位一定擋下
+    return blocked
 
 
 def scenario_periods(ctx: IssuerContext) -> list[CheckResult]:
@@ -186,21 +187,16 @@ def scenario_calculations(ctx: IssuerContext) -> list[CheckResult]:
 
 
 def _fixed_issues(r: Row) -> list[str]:
-    expected = (r.denomination * r.rate / 100 / 12).quantize(CENT, ROUND_HALF_UP)
+    expected = (r.denomination * r.rate / 1200).quantize(kit.Q2, ROUND_HALF_UP)
     if expected == r.amount:
         return []
     return [f"固定列 {r.amount} 應為 {r.denomination} × {r.rate}% ÷ 12 = {expected}（四捨五入到小數點以下 2 位）"]
 
 
 def _accrual_issues(r: Row) -> list[str]:
-    # 天數比的分母乘 12（= 年利率 ÷ 12）：只除一次，x.xx5 剛好在進位點時不會因先除 12 而失準
-    expected = dacn.accrual_coupon(r.denomination, r.rate, r.n, r.total_days * 12, CENT)
-    if expected is None:
-        return [f"第 {r.first}～{r.last} 期的 N 是 0，算不出"]
-    if expected == r.amount:
-        return []
-    formula = f"{r.denomination} × {r.rate}% ÷ 12 × ({r.n} ÷ {r.total_days})"
-    return [f"區間累計列 {r.amount} 應為 {formula} = {expected}（四捨五入到小數點以下 2 位）"]
+    return dacn.accrual_coupon_issues(
+        "區間累計列", r.amount, r.denomination, r.rate, r.n, r.total_days, kit.Q2, per_year=12
+    )
 
 
 def _calc(

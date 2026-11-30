@@ -66,7 +66,11 @@ CALC_CASES = (
 
 
 BARRIER = dacn.BarrierColumn(
-    "doc.coupon_barrier", "第 15 條價格表", "配息門檻", "第 14 條「配息門檻」定義句", "最初價格"
+    rid="doc.coupon_barrier",
+    table="第 15 條價格表",
+    column="配息門檻",
+    definition="第 14 條「配息門檻」定義句",
+    initial="最初價格",
 )
 
 

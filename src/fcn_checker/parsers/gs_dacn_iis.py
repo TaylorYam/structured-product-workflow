@@ -19,9 +19,7 @@ from .layout import TextIndex
 TEMPLATE_ID = "gs-zh-dacn-iis"
 PARSER_VERSION = "1"
 OLD_VERSION = "GS DACN 投資人須知的寫法和現行版不同"
-PRICE_TABLE = replace(
-    gs_iis.PRICE_TABLE, columns=(*gs_iis.PRICE_TABLE.columns, price_table.Column("barrier", gs_dacn.BARRIER_HEAD))
-)
+PRICE_TABLE = gs_dacn.with_barrier(gs_iis.PRICE_TABLE)
 FIXED = r"\(a\)就t<=(\d+)之觀察期間\(t\)[:：]每單位面額×配息率"
 ACCRUAL = r"\(b\)就t>(\d+)之觀察期間\(t\)[:：]每單位面額×配息率×應計基準"
 N_DEF = (

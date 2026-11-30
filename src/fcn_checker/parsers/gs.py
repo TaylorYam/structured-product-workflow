@@ -111,7 +111,7 @@ PRICE_TABLE = price_table.TableSpec(
     where="第一章第 15 項價格表",
     initial="初始參考價格",
     columns=(
-        price_table.Column("strike", "執行價格", exclude="應計執行價格"),  # DACN 多一欄應計執行價格（workflow #601）
+        price_table.Column("strike", "執行價格"),
         price_table.Column("ko", "提前出場價格"),
         price_table.Column("ki", "下限觸發價格", required=False),
     ),
@@ -255,9 +255,8 @@ class Variant:
 FCN = Variant(PRICE_TABLE)
 
 
-def read(lines: Sequence[Line], variant: Variant | None = None) -> GsTermSheet:
+def read(lines: Sequence[Line], variant: Variant = FCN) -> GsTermSheet:
     """讀出標準欄位與 GS 規則需要的專屬資料（範本辨識另由 `detect` 負責，不在這裡重做）。"""
-    variant = variant or FCN
     doc = document(lines)
     arts = doc.articles(1)
     cover = doc.before_chapter1()
@@ -313,9 +312,8 @@ def read(lines: Sequence[Line], variant: Variant | None = None) -> GsTermSheet:
     ch4_art = {n: doc.span_lines(ch4.get(n)) for n in (2, 5, 9)}
     ch3 = doc.chapter_lines(3)
     repeated, scenario_coupons, scenario_denoms = _repeated(article, ch4_art, ch3, variant.scenario_coupon)
-    skip = variant.skip_annualized
     annualized = _scenario_mentions(
-        article(17), SCENARIO_ANNUALIZED, "平均年化報酬率", Decimal, [k for k in (1, 2, 3) if k not in skip], skip=skip
+        article(17), SCENARIO_ANNUALIZED, "平均年化報酬率", Decimal, (1, 2, 3), skip=variant.skip_annualized
     )
     fields["scenario_params"] = standard_fields.occurrences(  # 共用情境規則（Issue #294）
         "scenario_params",
@@ -727,7 +725,7 @@ def _scenario_mentions(
     skip: Sequence[int] = (),
 ) -> list[Mention]:
     """情境裡每一處 `pattern`，位置寫出第幾個情境（同一情境多處時加「第 n 處」）；`scenarios` 裡的情境一處都沒有時，
-    該情境一個讀不到的出處。`skip` 裡的情境不交出（GS DACN 情境 3 的平均年化報酬率）。"""
+    該情境一個讀不到的出處。`skip` 裡的情境不交出、也不算讀不到（GS DACN 情境 3 的平均年化報酬率）。"""
     ti, starts = _scenarios(art17)
     at = [(m, max((n for n in range(1, 6) if 0 <= starts[n] <= m.start()), default=0)) for m in ti.finditer(pattern)]
     hits = [m for m, k in at if k not in skip]
@@ -738,7 +736,8 @@ def _scenario_mentions(
         many = labels.count(label) > 1
         where = f"{label}（第 {labels[: i + 1].count(label)} 處）" if many else label
         out.append(_mention(where, convert(m[group]), ti, m))
-    out += [Mention.missing(f"第一章第 17 項情境 {k} {what}", art17[:1]) for k in scenarios if k not in found]
+    absent = [k for k in scenarios if k not in found and k not in skip]
+    out += [Mention.missing(f"第一章第 17 項情境 {k} {what}", art17[:1]) for k in absent]
     return out
 
 
