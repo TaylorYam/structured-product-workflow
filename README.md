@@ -295,6 +295,28 @@ DELETE FROM mailbox.person WHERE name = 'Amy';  -- 她的別名會一起刪除
 
 使用紀錄（[#479](https://github.com/TaylorYam/structured-product-workflow/issues/479)）：面板還是雛形，為了做減法，視窗會在本機記下每天按了哪些按鈕、選單項目、切到哪一頁、雙擊了哪個表格，以及看得到的所有按鈕清單，存在 `.local/usage/YYYY-MM-DD.jsonl`（不進 Git，寫不進去就略過）。只記介面上的名稱，不記商品、客戶或檔案內容（視窗標題等文字裡的 TDCC 寫入前遮掉）；鍵盤觸發的按鈕不記。紀錄給維護的人看，沒有畫面：`python -m sp_workflow.usage_log .local/usage` 列出每個按鈕、選單項目、分頁與能雙擊的表格每天用了幾次，沒用過的排最前面（重開的對話框、重建的欄位算同一個；文字裡的筆數不同，例如「人工放行 3 份…」與「人工放行 5 份…」，也算同一個）。
 
+### 備援核對打包（試驗）
+
+備援核對（[ADR 0035](docs/adr/0035-database-free-backup-check.md)、路線圖 [#611](https://github.com/TaylorYam/structured-product-workflow/issues/611)）要打包成不必安裝的執行檔資料夾放在公槽。第一步（[#612](https://github.com/TaylorYam/structured-product-workflow/issues/612)）先打包一個試驗視窗，確認公司電腦能從公槽執行；備援入口完成後（#615）才換成真正的備援核對。
+
+打包（維護者，在專案資料夾；需要 Python 3.11 以上）：
+
+1. `powershell -ExecutionPolicy Bypass -File scripts\build_backup.ps1`
+2. 指令在 `build\backup-venv` 建一個打包專用的虛擬環境（和正式安裝的 `.venv` 分開，FCN Workflow 開著也能打包），照 `constraints.txt` 裝好套件與 PyInstaller（只在 `dev` 相依套件），再用 PyInstaller 的資料夾模式把 Python、套件、`config/*.toml` 與兩個套件的 `assets/` 打包成 `dist\FCN備援試驗\`，最後寫出大小。`build\` 與 `dist\` 都不進 Git。
+3. 版本（commit、有沒有未 commit 的修改、打包時間）寫進打包資料夾，試驗視窗會顯示。加 `-Clean` 會重建打包用的虛擬環境。
+4. `config/` 與 `assets/` 只帶 Git 管理的檔案（`git ls-files`），本機的 `*.bak`、沒進 Git 的設定檔與 Excel 暫存檔 `~$*.xlsx` 不會帶進去，所以要在 git clone 下來的專案資料夾執行。
+5. 打包用的是 `py -3` 找到的 Python（沒有 `py` 時用 `python`），這個版本會整個打包進去，其他電腦不用另外裝。CI 會檢查 Python 3.11～3.15 在 Windows 都裝得到 PyInstaller 與它的相依套件；換 Python 版本後要加 `-Clean` 重建。
+
+試驗（拿到另一台電腦測）：
+
+1. 把整個 `dist\FCN備援試驗\` 資料夾複製到公槽（不要只複製 `.exe`，旁邊的 `_internal\` 也要）。
+2. 在另一位作業人員的電腦打開公槽上的資料夾，雙擊 `FCN備援試驗.exe`。那台電腦不用裝 Python、不用放專案。
+3. 視窗會自動做四件事，各自寫成功或失敗與秒數：開 Tk 視窗（從雙擊到視窗出現的秒數）、用 PyMuPDF 寫一份 PDF 再讀回、用 Microsoft Word 把一份 Word 轉成 PDF、在 Outlook 草稿匣建一封草稿（沒有收件人、不會寄出，標題寫「可直接刪除」）。不需要準備任何檔案；暫存檔做完就刪，不連資料庫。
+4. 按「複製結果」，把結果貼到 #612。某一件一直停在「執行中…」（例如 Word 或 Outlook 跳出詢問視窗）時也可以直接複製，那一列會寫「未完成（已執行 N 秒）」，還沒輪到的寫「未開始」。複製完到工作管理員結束卡住的 Word（`WINWORD.EXE`）或 Outlook（`OUTLOOK.EXE`），再關掉試驗視窗。雙擊後沒反應或跳出防毒、公司政策的警告時，把畫面（或「沒反應」）記到 #612；被擋下時改評估公槽只放安裝來源、第一次執行時複製到本機。
+5. 試完可以刪掉草稿匣裡那封試驗草稿。
+
+維護者打包後想自己確認：`dist\FCN備援試驗\FCN備援試驗.exe --report <結果檔>` 會跑完四件事、把結果寫進檔案並關閉視窗；最多等 180 秒（`--timeout` 可改），時間到就寫下當下的結果（卡住的寫「未完成」）。
+
 測試（資料全部虛構；真實資料只在本機）：
 
 - `pytest -q` 一次跑完流程與核對（`tests/checker/`）兩組測試。真的 Word 轉檔測試只在本機有 Word 時執行，CI 自動略過。
@@ -597,6 +619,28 @@ Hotspot scan ([#362](https://github.com/TaylorYam/structured-product-workflow/is
 Market brief ([#467](https://github.com/TaylorYam/structured-product-workflow/issues/467), [#469](https://github.com/TaylorYam/structured-product-workflow/issues/469), [#471](https://github.com/TaylorYam/structured-product-workflow/issues/471), [#473](https://github.com/TaylorYam/structured-product-workflow/issues/473)): for a management overview after a US sell-off, choose 「盤勢速報…」 in the 「分析」 menu. It covers every product on book and alive, uses the latest closes in the close table, and converts face amounts to USD by product currency with the latest `XXXUSD` rate (currencies without a rate are flagged in the status line and left out of the amounts). The window lists underlyings by linked face amount, preselects the top 5 for heat maps, and lets the user search and Ctrl-click to add or remove. It looks only at the strike, not KI: a product's status is its worst underlying's distance from the strike, MKI products are judged by the strike too, and settled or uncalculable products are not judged. The exported Excel has sheets for the overview (ELN products classified by their worst underlying's distance from the strike; three rows — above K by more than 10%, within 10% of K, and below K at the bottom — with count, amount, and share of all on-book amounts), the top 10 underlyings by linked amount (last close, split-adjusted 1-, 2-, and 3-month price performance (when the date N months back has no close, it looks back up to 14 days and otherwise leaves the cell blank), linked products, and products where that underlying itself is below K), hotspots (every judged product by its worst underlying's distance to the strike — above +10%, +10% to 0, 0 to -10%, -10% to -20%, -20% to -30%, below -30% — × time to final valuation — within 1 month, 1–3, 3–6, and 6–12 months, with anything beyond 180 days in the last column — so the total matches the overview; cells read "amount (count)" with the M USD unit noted in the title), and one strike × final valuation date heat map per chosen underlying (rows are strike levels expressed as market prices, converted to today's price basis for splits; columns are final valuation dates by month; with a thick line at the last close; rows above the line have strikes above the close). Each sheet has its title in A1 and one table from A3, with no merged cells, no conditional formatting, and gridlines off, so each table pastes into PPT as one slide; the workbook default font is Microsoft JhengHei and cells use Calibri, so Chinese shows in Microsoft JhengHei and Latin text and digits in Calibri. It shows current status only, with no estimated amounts; the default file name is `盤勢速報_YYYYMMDD_HHMM.xlsx`.
 
 Usage log ([#479](https://github.com/TaylorYam/structured-product-workflow/issues/479)): the panel is still a prototype, so to find what can be removed the window records locally which buttons and menu items were pressed each day, which tabs were opened, which tables were double-clicked, and the list of all visible buttons, in `.local/usage/YYYY-MM-DD.jsonl` (kept out of Git; write failures are ignored). It records interface names only, never product, client, or file contents (a TDCC in a window title or other text is masked before writing); buttons triggered from the keyboard are not recorded. The log is for the maintainer and has no screen: `python -m sp_workflow.usage_log .local/usage` lists how many times each button, menu item, tab, and double-clickable table was used per day, never-used ones first (a reopened dialog or rebuilt field counts as the same one, and so does text that differs only in a count, such as 「人工放行 3 份…」 and 「人工放行 5 份…」).
+
+### Backup check packaging (pilot)
+
+The backup check ([ADR 0035](docs/adr/0035-database-free-backup-check.md), roadmap [#611](https://github.com/TaylorYam/structured-product-workflow/issues/611)) will be packaged as a no-install executable folder on the shared drive. Step one ([#612](https://github.com/TaylorYam/structured-product-workflow/issues/612)) packages a pilot window to confirm that company computers can run it from the shared drive; once the backup entry point exists (#615) the real backup check replaces it.
+
+Packaging (maintainer, in the project folder; needs Python 3.11 or later):
+
+1. `powershell -ExecutionPolicy Bypass -File scripts\build_backup.ps1`
+2. The script creates a packaging-only virtual environment in `build\backup-venv` (separate from the installed `.venv`, so packaging works while FCN Workflow is open), installs the packages and PyInstaller (a `dev` dependency only) from `constraints.txt`, and runs PyInstaller in folder mode to package Python, the packages, `config/*.toml`, and both packages' `assets/` into `dist\FCN備援試驗\`, then prints the size. `build\` and `dist\` stay out of Git.
+3. The version (commit, whether there are uncommitted changes, and the packaging time) is written into the package folder, and the pilot window shows it. `-Clean` rebuilds the packaging virtual environment.
+4. Only Git-tracked files from `config/` and `assets/` are bundled (`git ls-files`); local `*.bak` files, untracked settings files, and Excel's `~$*.xlsx` lock files are left out, so run it in a git clone of the project.
+5. Packaging uses the Python found by `py -3` (or `python` without `py`); that version is bundled whole, so other computers need no Python. CI checks that PyInstaller and its dependencies install on Windows for Python 3.11–3.15; after switching Python versions, rebuild with `-Clean`.
+
+Trial (on another computer):
+
+1. Copy the whole `dist\FCN備援試驗\` folder to the shared drive (not just the `.exe`; the `_internal\` folder beside it is needed too).
+2. On another operator's computer, open the folder on the shared drive and double-click `FCN備援試驗.exe`. That computer needs neither Python nor the project.
+3. The window does four things on its own and shows success or failure and seconds for each: opening the Tk window (seconds from the double-click until the window appears), writing a PDF with PyMuPDF and reading it back, converting a Word file to PDF with Microsoft Word, and creating a draft in the Outlook drafts folder (no recipients, never sent, its subject says it can be deleted). No files need to be prepared; temporary files are deleted afterwards, and nothing connects to the database.
+4. Press 「複製結果」 and paste the result into #612. If a check stays at 「執行中…」 (for example when Word or Outlook shows a prompt), copy anyway: that row reads 「未完成（已執行 N 秒）」 (unfinished, running for N seconds) and rows not reached yet read 「未開始」 (not started). After copying, end the stuck Word (`WINWORD.EXE`) or Outlook (`OUTLOOK.EXE`) in Task Manager, then close the pilot window. If double-clicking does nothing, or an antivirus or company-policy warning appears, record the screen (or "nothing happened") in #612; if it is blocked, evaluate keeping only the install source on the shared drive and copying it locally on first run.
+5. Delete the pilot draft from the drafts folder afterwards.
+
+To check a package yourself after building: `dist\FCN備援試驗\FCN備援試驗.exe --report <result file>` runs the four checks, writes the result to the file, and closes the window; it waits at most 180 seconds (change with `--timeout`) and then writes whatever it has, with a stuck check marked 「未完成」.
 
 Tests (synthetic data only; real data stays local):
 
