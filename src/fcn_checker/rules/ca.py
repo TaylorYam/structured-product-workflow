@@ -81,19 +81,21 @@ def coupon(ctx: IssuerContext) -> list[CheckResult]:
             fail_message="第 9 項配息表的配息率須等於第 16 項年化配息率 ÷ 12 四捨五入到 4 位",
         )
     ]
-    rate = f("guaranteed_coupon_pct")
-    out.append(
+    return [*out, *coupon_mentions(ctx)]
+
+
+def coupon_mentions(ctx: IssuerContext) -> list[CheckResult]:
+    """第 15 項 (4) 最低保證配息率、第 9 項 (a) 投資人請注意的月配息率 = 配息表配息率（CA DACN 共用）。"""
+    f = ctx.ts.f
+    monthly, rate, note = f("monthly_coupon_pct"), f("guaranteed_coupon_pct"), f("coupon_note_pct")
+    return [
         kit.doc_check(
             ctx, "doc.coupon_mentions", "guaranteed_coupon_pct", "第 15 項 (4) 最低保證配息率", monthly, rate
-        ).compare(monthly.value, rate.value, fail_message="最低保證配息率須等於配息表的配息率")
-    )
-    note = f("coupon_note_pct")
-    out.append(
+        ).compare(monthly.value, rate.value, fail_message="最低保證配息率須等於配息表的配息率"),
         kit.doc_check(
             ctx, "doc.coupon_mentions", "coupon_note_pct", "第 9 項 (a) 投資人請注意的月配息率", monthly, note
-        ).compare(monthly.value, note.value, fail_message="舉例的月配息率須等於配息表的配息率（Issue #319）")
-    )
-    return out
+        ).compare(monthly.value, note.value, fail_message="舉例的月配息率須等於配息表的配息率（Issue #319）"),
+    ]
 
 
 # ---------------------------------------------------------------- 說明書內部交叉驗證（核對規則 §3.5）

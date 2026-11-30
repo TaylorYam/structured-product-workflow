@@ -7,7 +7,7 @@
 - 商品家族：區間計息（DACN）：第 1～g 期固定配息，第 g+1 期起依「所有連結標的之收盤價等於或高於其配息觸發價」的預定交易日比例配息（`x (n/N)`）；KO 每日、記憶式
 - 發行機構、總代理人、保證機構：同 [`ca-zh-pd`](ca-zh-product-description.md)
 - 依據：2026-11-30 對 3 份真實樣本（CD1～CD3，說明書與投資人須知成對，私人雲端倉庫）的探勘與開發者螢光標記（workflow #600）。**作業人員獨立標記不做**（同 DACN 第一、二波，路線圖 #551）；核對範圍以開發者凍結的標記為準，見 [CA DACN 核對規則](../rules/ca-dacn-check-rules.md) §7
-- 狀態：規格（workflow #600）；實作另開 PR
+- 狀態：已實作（workflow #600）
 - 核對規則：[CA DACN 核對規則](../rules/ca-dacn-check-rules.md)；投資人須知：[`ca-zh-dacn-iis`](ca-zh-dacn-iis.md)；參考條件表：[CA DACN 下單資料格式](../order-formats/ca-dacn-reference.md)
 
 > 真實樣本、擷取文字與比對輸出只放在被 Git 忽略的資料夾；本文件的數值範例都是虛構的。CD1～CD3 與真實商品代號的對照只存在本機（`data/tmp/dacn_wave3/ca/sample_map.txt`）。

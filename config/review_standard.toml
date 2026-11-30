@@ -7,8 +7,8 @@
 # 本檔只放公開的條款文字與日期，不放客戶或交易資料。
 # 規則說明見 docs/checker/rules/review-standard.md。
 
-version = 47
-effective_date = 2026-11-13
+version = 48
+effective_date = 2026-11-30
 
 [distributor]
 # 受託或銷售機構審查通過之日期（說明書封面 p1）：歷次日期都保留，由舊到新。
@@ -743,6 +743,17 @@ en = "Crédit Agricole CIB Financial Solutions {ccy} {tenor}-Month Fixed Coupon 
 memory_zh = ""
 memory_en = ""
 express_en = "Express "  # 沒有 Non-Call（FCN_Express）時英文名稱多「Express」，中文相同（workflow #305，2 份樣本）
+normalize_zh = ["brackets"]
+normalize_en = ["whitespace"]
+
+[issuer.ca.product_names.DACN]
+# CA DACN 商品名稱（3 份說明書推得，2026-11-30 規格，workflow #600）：和 [issuer.ca.product_name] 只差產品字樣（「固定配息」改
+# 「區間計息」、「Fixed Coupon」改「Range Accrual」）；只依天期、幣別，佔位符與比對方式同 FCN（Non-Call 1，沒有 Express）。
+# 參考條件表 Product 是 DACN 時用這個樣板。
+zh = "Crédit Agricole CIB Financial Solutions {tenor} 個月{ccy_zh}計價區間計息自動提前出場結構型商品(無擔保) (不保本)"
+en = "Crédit Agricole CIB Financial Solutions {ccy} {tenor}-Month Range Accrual Autocall Note (Unsecured)(Non-principal protected)"
+memory_zh = ""
+memory_en = ""
 normalize_zh = ["brackets"]
 normalize_en = ["whitespace"]
 

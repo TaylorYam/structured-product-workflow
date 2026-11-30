@@ -56,16 +56,7 @@ def wordings(j_range: str) -> tuple[tuple[str, str], ...]:
 WORDINGS = wordings(r"j係為\d+至\d+的數字，代表第\d+至\d+個配息觀察期間")
 
 
-def missing_wordings(text: str, specs: Sequence[tuple[str, str]], where: str) -> list[str]:
-    """`specs` 依序找不到的固定寫法（錯訊）。"""
-    out, at = [], 0
-    for label, pattern in specs:
-        m = re.compile(pattern).search(text, at)
-        if m is None:
-            out.append(f"{where}{label}的寫法和現行版不同")
-        else:
-            at = m.end()
-    return out
+missing_wordings = dacn.missing_wordings  # 依序找不到的固定寫法（各家 DACN 共用，parsers/dacn.py）
 
 
 def is_accrual(text: str) -> bool:

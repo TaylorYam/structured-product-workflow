@@ -27,6 +27,7 @@ from .parsers import (
     bnp_iis,
     bnp_super_bull_iis,
     ca_ben_iis,
+    ca_dacn_iis,
     ca_iis,
     ca_super_bull_iis,
     citi_iis,
@@ -57,6 +58,7 @@ from .parsers import bnp_dacn as bnp_dacn_parser
 from .parsers import bnp_super_bull as bnp_sb_parser
 from .parsers import ca as ca_parser
 from .parsers import ca_ben as ca_ben_parser
+from .parsers import ca_dacn as ca_dacn_parser
 from .parsers import ca_stepdown as ca_stepdown_parser
 from .parsers import ca_super_bull as ca_sb_parser
 from .parsers import citi as citi_parser
@@ -94,6 +96,8 @@ from .rules import bnp_super_bull_iis as bnp_sb_iis_rules
 from .rules import ca as ca_rules
 from .rules import ca_ben as ca_ben_rules
 from .rules import ca_ben_iis as ca_ben_iis_rules
+from .rules import ca_dacn as ca_dacn_rules
+from .rules import ca_dacn_iis as ca_dacn_iis_rules
 from .rules import ca_iis as ca_iis_rules
 from .rules import ca_stepdown as ca_stepdown_rules
 from .rules import ca_super_bull as ca_sb_rules
@@ -704,6 +708,29 @@ CA = Template(
     ),
 )
 
+# CA DACN（workflow #600）：名稱「區間計息」，依第 9 項 (a) 區間累積配息 x(n/N) 與比配息觸發價的 n 定義辨識，排在
+# Stepdown、BEN、Super Bull、FCN 前面
+CA_DACN = Template(
+    code=ca_dacn_rules.ISSUER,
+    template_id=ca_dacn_parser.TEMPLATE_ID,
+    label="CA DACN 中文產品說明書",
+    parser_version=ca_dacn_parser.PARSER_VERSION,
+    not_covered=tuple(ca_dacn_rules.NOT_COVERED),
+    detect=ca_dacn_parser.detect,
+    read=ca_dacn_parser.read,
+    rules=ca_dacn_rules.run_all,
+    iis=IisTemplate(
+        template_id=ca_dacn_iis.TEMPLATE_ID,
+        label="CA DACN 中文投資人須知",
+        parser_version=ca_dacn_iis.PARSER_VERSION,
+        detect=ca_dacn_iis.detect,
+        read=ca_dacn_iis.read,
+        not_covered=(_IIS_SAMPLES,),
+        rules=ca_dacn_iis_rules.run_all,
+    ),
+    products=frozenset({DACN}),
+)
+
 # CA FCN_Stepdown（#546）：名稱、骨架同 CA FCN，第 9 項 (1)(b) 有每期 KO 表。不掛投資人須知範本：投資人須知沒有可靠的
 # Stepdown 寫法，由 CA FCN 的 `ca-zh-iis` 認（掛同一個範本會讓每份 CA FCN 投資人須知都先掛在本範本底下）
 CA_STEPDOWN = Template(
@@ -886,10 +913,11 @@ REGISTRY: tuple[Issuer, ...] = (
     ),
     Issuer(
         CA.code,
-        (CA_STEPDOWN, CA_BEN, CA_SUPER_BULL, CA),
-        reference_fields=ca_rules.REFERENCE_FIELDS,
+        (CA_DACN, CA_STEPDOWN, CA_BEN, CA_SUPER_BULL, CA),
+        # 只有 DACN 規則讀表上年利率（說明書沒有年利率，workflow #600）；CA FCN 規則不讀
+        reference_fields=ca_dacn_rules.REFERENCE_FIELDS,
         ratings=True,
-        # 只對沒有 Non-Call 的 FCN 有作用；Stepdown、Super Bull、BEN 的 Non-Call ≥ 1，原樣交回
+        # 只對沒有 Non-Call 的 FCN 有作用；DACN、Stepdown、Super Bull、BEN 的 Non-Call ≥ 1，原樣交回
         with_calendar=ca_parser.with_calendar,
     ),
     Issuer(BBVA.code, (BBVA,), reference_fields=bbva_rules.REFERENCE_FIELDS, ratings=True),
