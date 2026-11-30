@@ -72,7 +72,7 @@
   - 中文：`香港上海滙豐銀行{天期}個月{幣別中文}計價{記憶式}自動提前到期固定配息股權連結（無保證機構無擔保）（不保本）結構型商品（以下簡稱「本商品」）`
   - 英文：`{Maxi }{Daily }{Memory }Autocallable Fixed Coupon Notes (Non Guaranteed, Unsecured)`；`Maxi ` 標的數 ≥ 2、`Daily ` 提前出場每日觀察、`Memory ` 記憶式。
   - 英文名稱在 PDF 換行處常黏字，比對時忽略所有空白（`normalize_en = ["whitespace"]`）；中文括號全半形不計。
-- **Super Bull 商品名稱樣板**（`issuer.hsbc.product_names."Super Bull"`，workflow #314；參考條件表 Product 是 Super Bull 時用這個樣板，其他照 `issuer.hsbc.product_name`）：中文 `香港上海滙豐銀行{天期}個月{幣別中文}計價自動提前贖回股權連結（無保證機構無擔保）（不保本）結構型商品（以下簡稱「本商品」）`（沒有 `固定配息`），英文 `SuperBull Notes (Non Guaranteed, Unsecured)`；英文名稱前面多的字（例：`Maxi `）不核對（看不出規則，#314 使用者確認；英文樣板開頭寫 `*`：英文只比結尾，錯訊容差註明「名稱前面多的字不核對」）；比對方式同 FCN。其他審查標準和 HSBC FCN 相同（[HSBC Super Bull 核對規則](hsbc-super-bull-check-rules.md) §3.6）。
+- **Super Bull 商品名稱樣板**（`issuer.hsbc.product_names."Super Bull"`，workflow #314；參考條件表 Product 是 Super Bull 時用這個樣板，其他照 `issuer.hsbc.product_name`）：中文 `香港上海滙豐銀行{天期}個月{幣別中文}計價自動提前贖回股權連結（無保證機構無擔保）（不保本）結構型商品（以下簡稱「本商品」）`（沒有 `固定配息`；新版範本把「自動提前贖回」改成「自動提前到期」，中文樣板寫成兩個的清單、任一相符就通過，workflow #606），英文 `SuperBull Notes (Non Guaranteed, Unsecured)`；英文名稱前面多的字（例：`Maxi `）不核對（看不出規則，#314 使用者確認；英文樣板開頭寫 `*`：英文只比結尾，錯訊容差註明「名稱前面多的字不核對」）；比對方式同 FCN。其他審查標準和 HSBC FCN 相同（[HSBC Super Bull 核對規則](hsbc-super-bull-check-rules.md) §3.6）。
 - **BEN 商品名稱樣板**（`issuer.hsbc.product_names.BEN`，workflow #375 規格、實作另開；參考條件表 Product 是 BEN 時用這個樣板）：HSBC BEN 有兩種型態，依範本辨識出的型態選樣板（[HSBC BEN 核對規則](hsbc-ben-check-rules.md) §3.6）。作業人員獨立標記先略過，2026-10-30 使用者決定。
   - Maxi：中文 `香港上海滙豐銀行{天期}個月{幣別中文}計價紅利表現股權連結（無保證機構無擔保）（不保本）結構型商品（以下簡稱「本商品」）`，英文 `Bonus Enhanced Notes (Non Guaranteed, Unsecured)`；英文名稱前面的 `Maxi ` 不核對（比照 Super Bull，英文樣板開頭寫 `*`）。
   - Digital：中文 `香港上海滙豐銀行{天期}個月{幣別中文}計價紅利配息股權連結（無保證機構無擔保）（不保本）結構型商品（以下簡稱「本商品」）`，英文 `Reverse Convertible with Digital Coupon Notes (Non Guaranteed, Unsecured)`。
@@ -110,6 +110,7 @@
 |---|---|---|
 | 樣板開頭 `*` | 名稱前面多的字不核對，只比結尾；容差說明加「名稱前面多的字不核對」 | `ignore_prefix_en = true` |
 | 樣板結尾 `[…]` | 這一段可有可無；容差說明加「結尾的「…」可有可無」 | `optional_suffix_en = "…"` |
+| 樣板清單 `zh = ["…", "…"]` | 同一商品有幾種範本版本的名稱（HSBC Super Bull 新舊版，workflow #606）：任一個相符就通過；都不符時錯訊列出全部預期名稱。每個樣板各自照本表語法檢查 | — |
 | `normalize_zh = ["brackets"]` | 中文全形／半形括號不計（中文一律忽略空白）；不寫也是這個預設 | `normalize_brackets = true` |
 | `normalize_en = ["whitespace"]` | 英文忽略所有空白與換行；不寫時連續空白視為一個 | `ignore_whitespace_en = true` |
 
