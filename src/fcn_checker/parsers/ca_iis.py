@@ -11,7 +11,7 @@ FCN_Stepdown 的投資人須知也用本範本（沒有可靠的 Stepdown 寫法
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from decimal import Decimal
 
 from .. import standard_fields
@@ -96,24 +96,43 @@ def body(lines: Sequence[Line]) -> list[Line]:
     return [ln for ln in compat_normalized(lines) if not NOISE.fullmatch(ln.text.strip())]
 
 
-def detect(lines: Sequence[Line]) -> DetectionResult:
+def names(text: str) -> tuple[str, str]:
+    """第 1 頁（去空白的全文）的中英文名稱；找不到時為空字串。"""
+    m = re.search(r"^中文投資人須知(.+?)\(ISIN：[A-Z0-9]+\)\(下稱「商品」或「本商品」\)(.+?)\(ISIN：", text)
+    return (m[1], m[2]) if m else ("", "")
+
+
+def fcn_name_problems(zh: str, en: str) -> list[str]:
+    """FCN（含 FCN_Express、FCN_Stepdown）投資人須知的名稱條件（範本規格 §6 條件 2）。"""
+    issuer = squash(ca.ISSUER)
+    return [
+        message
+        for ok, message in (
+            (
+                zh.startswith(issuer) and ca.NAME_ZH_MARK in zh,
+                f"中文名稱不是以「{ca.ISSUER}」開頭或沒有「{ca.NAME_ZH_MARK}」",
+            ),
+            (
+                en.startswith(issuer) and ca.name_en_known(en),
+                f"英文名稱不是以「{ca.ISSUER}」開頭或沒有「{'」或「'.join(ca.NAME_EN_MARKS)}」",
+            ),
+        )
+        if not ok
+    ]
+
+
+def detect(
+    lines: Sequence[Line], name_problems: Callable[[str, str], list[str]] = fcn_name_problems
+) -> DetectionResult:
+    """範本辨識（範本規格 §6）；名稱條件由 `name_problems`（中英文名稱 → 錯訊）決定，預設 FCN（CA DACN 另給，
+    parsers/ca_dacn_iis.py）。"""
     lines = body(lines)
     text = TextIndex(lines).text
     head = squash(lines[0].text) if lines else ""
     issuer = squash(ca.ISSUER)
-    m = re.search(r"^中文投資人須知(.+?)\(ISIN：[A-Z0-9]+\)\(下稱「商品」或「本商品」\)(.+?)\(ISIN：", text)
-    zh, en = (m[1], m[2]) if m else ("", "")
-    failed = []
+    failed = [] if head == "中文投資人須知" else ["第一行不是「中文投資人須知」"]
+    failed += name_problems(*names(text))
     for ok, message in (
-        (head == "中文投資人須知", "第一行不是「中文投資人須知」"),
-        (
-            zh.startswith(issuer) and ca.NAME_ZH_MARK in zh,
-            f"中文名稱不是以「{ca.ISSUER}」開頭或沒有「{ca.NAME_ZH_MARK}」",
-        ),
-        (
-            en.startswith(issuer) and ca.name_en_known(en),
-            f"英文名稱不是以「{ca.ISSUER}」開頭或沒有「{'」或「'.join(ca.NAME_EN_MARKS)}」",
-        ),
         ("(種類：" in text and "(TDCC商品代號：" in text, "找不到「(種類：…)(TDCC 商品代號：…)」"),
         (
             f"一、相關機構事業概況1.發行機構：{issuer}" in text and "3.總代理人：" in text,
