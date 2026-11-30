@@ -1,0 +1,96 @@
+# 0035: 不需資料庫的備援核對／Database-Free Backup Check
+
+- 狀態／Status: Accepted（方向；尚未實作／direction only; not implemented）
+- 日期／Date: 2026-11-30
+- 追蹤／Tracking: #608
+- 補充／Completes: [ADR 0001](0001-postgresql-workflow-storage.md)（公司伺服器上線前的備援）、[ADR 0013](0013-check-from-database.md)（資料庫是正式紀錄）／ADR 0001 (a fallback until the company server exists) and ADR 0013 (the database is the record of truth)
+
+## 繁體中文
+
+### 背景
+
+資料庫目前只在使用者（維護者）的電腦上，[ADR 0001](0001-postgresql-workflow-storage.md) 的公司伺服器還沒有。每日匯入、起單資料、核對的資料庫來源、寄信草稿與回填通用都要連它。使用者請假或無法到公司時，其他作業人員的電腦沒有資料庫，`setup_panel.cmd` 在沒有 PostgreSQL 時也會中止，所以當天的 TS／IIS 核對與寄送做不了。
+
+盤點現況（2026-11-30）：
+
+- 本來就不需要資料庫：「3 準備」「5 放回」（沒有連線設定時照做、不留步驟紀錄），以及核對選 Excel 參考條件表（`fcn-batch <參考條件表.xlsx>`）。
+- 計算本身不碰資料庫：核對條件 `check_terms.calculate`、風險等級 `risk_level.assess`、讀每日更新 `daily_import.read_daily`、讀起單建檔 `order_terms.collect_orders`。核對的條件來源已是型別化的 `fcn_checker.condition_source.ConditionSource`（[ADR 0013](0013-check-from-database.md) 的 #445 補充）。
+- 只存在資料庫：信箱（[ADR 0004](0004-mailbox-maintained-in-database.md)）、發行機構評等（#237）、可連結標的白名單（設定檔有備用 ETF 清單）、核對寫回的回填值（寄信草稿與回填通用讀它）。
+
+### 決策
+
+使用者 2026-11-30 決定：
+
+- **做「備援核對」**：同一個套件、同一套核對規則，多一個不連資料庫的入口。不另開專案、不複製規則（[ADR 0005](0005-merge-checker-into-workflow.md)）。
+- **輸入是一份 Excel（備援檔），一天一份**：交易明細、當日 BBG_Data、起單建檔三個分頁，由作業人員把當天的資料貼上。信箱與發行機構評等另放兩個分頁，由人維護。
+- **功能只有五樣**：準備、核對、放回、寄信草稿、回填通用。每日匯入、人工維護、進度、出場清單、比價與分析都不做。
+- **備援核對不寫資料庫**，資料庫仍是唯一的正式紀錄。使用者回來後照平常流程補那幾天：每日匯入回補（[ADR 0015](0015-price-csv-backfill.md)）、匯入起單資料、拿同一批 PDF 再核對一次（回填並鎖住）、批次登記已寄出。這次重跑同時是備援結果的第二次驗證。
+
+做法方向（細節在實作規格定）：三個分頁讀成記憶體裡的商品條件，經同一個 `calculate`、`assess` 算出核對條件與風險等級，排成 `ConditionSource` 交給現有的核對；寄信草稿與回填通用改讀核對結果檔「回填後」與備援檔的信箱分頁。風險等級的 ETF 清單用設定檔的備用清單。
+
+### 考慮過的替代方案
+
+- **另開獨立專案，或複製一份核對程式**：規則變成兩份，上手改版要改兩處，走回 ADR 0005 之前。
+- **讓其他作業人員的電腦連使用者電腦的 PostgreSQL**：不用寫新功能、九個分頁都能用、資料不會分岔；但那台電腦要開著，公司網路與防火牆也要允許。使用者選不依賴那台電腦。
+- **公司伺服器（ADR 0001 的目標）**：根本解法，仍待 IT。本決策不取代它；伺服器上線後，備援核對只在伺服器連不上時用。
+- **其他電腦各裝 PostgreSQL、還原備份**：安裝與維護重，資料分岔之後很難合併。
+- **只用現有的 Excel 條件來源，由人手做參考條件表**：不用寫程式，但四個價格、分公司配置與風險等級都要人算，容易錯。
+- **備援核對留一份紀錄，回來一鍵匯入資料庫**：使用者回來省事，但多一條寫進資料庫的路，要另做匯入與防重複。使用者選照平常流程重跑。
+- **備援那幾天不進資料庫**：資料庫會有缺口，那幾天的商品之後不比價。
+- **信箱與評等由主系統自動匯出成檔案**：不會和資料庫不同步，但使用者選放在備援檔、由人維護。
+
+### 後果
+
+- 使用者不在時，核對與寄送不中斷；核對規則仍只有一份。
+- 備援那幾天要做兩次（備援一次、使用者回來重跑一次）。重跑之前資料庫沒有那幾天的商品，進度、比價、出場清單與曝險都不含它們。
+- 信箱與評等分頁是人工副本，可能和資料庫不同步（新的 FC、評等調整）。ADR 0004「信箱在資料庫維護」不變；副本由誰、何時更新要在規格訂。
+- 備援檔只有當天的股價：期初定價是「明日開盤價」的商品（要再下一份股價）算不出價格，轉人工；上手隔幾天寄來修正版時，要用交易那天的備援檔重新核對。
+- 風險等級的波動率差一天：正式算法用取價日等於交易日那一份股價檔，備援檔只有隔天那一份。總分落在級距邊界時等級可能不同，以使用者回來重跑的資料庫結果為準。
+- 備援核對沒有鎖住、沒有「核對後條件又被改」的檢查、沒有步驟紀錄，核對結果也不進資料庫；留下的只有核對結果檔、放回清單、寄信草稿清單與本機核對紀錄。
+- 安裝器要能在沒有 PostgreSQL 的電腦安裝（目前遷移失敗就中止）。
+- 實作另開規格 Issue。待規格確定：備援檔的版面、入口的樣子、寄信草稿與回填通用讀哪個檔、信箱與評等分頁的格式與維護方式、回來重跑流程的驗證。
+
+## English
+
+### Context
+
+The database lives only on the user's (maintainer's) computer; the company server of [ADR 0001](0001-postgresql-workflow-storage.md) does not exist yet. The daily import, the order sheet, the check's database source, mail drafts, and the generic backfill all connect to it. When the user is on leave or cannot reach the office, the other operators' computers have no database, and `setup_panel.cmd` also stops without PostgreSQL, so that day's TS/IIS checking and distribution cannot be done.
+
+Current state (2026-11-30):
+
+- Already database-free: "3 準備" and "5 放回" (they run without connection settings and leave no step records), and checking against an Excel reference workbook (`fcn-batch <reference.xlsx>`).
+- The calculations themselves do not touch the database: check terms `check_terms.calculate`, the risk level `risk_level.assess`, reading the daily update `daily_import.read_daily`, and reading the order sheet `order_terms.collect_orders`. The check's condition source is already the typed `fcn_checker.condition_source.ConditionSource` (the #445 addendum of [ADR 0013](0013-check-from-database.md)).
+- Only in the database: the mailbox ([ADR 0004](0004-mailbox-maintained-in-database.md)), issuer credit ratings (#237), the linkable-underlying whitelist (the settings file has a fallback ETF list), and the values the check writes back (read by mail drafts and the generic backfill).
+
+### Decision
+
+Decided by the user on 2026-11-30:
+
+- **Build a "backup check"**: the same package and the same checking rules, with one more entry point that never connects to the database. No separate project and no copied rules ([ADR 0005](0005-merge-checker-into-workflow.md)).
+- **The input is one Excel workbook (the backup workbook) per day**: three sheets for trade rows, the day's BBG_Data, and the order sheet, pasted in by the operator. The mailbox and issuer ratings sit in two more sheets maintained by hand.
+- **Five functions only**: preparation, checking, returning, mail drafts, and the generic backfill. The daily import, manual maintenance, progress, the exit list, observation, and analysis are out of scope.
+- **The backup check writes nothing to the database**, which stays the only record of truth. After returning, the user catches up through the normal workflow: the daily-import backfill ([ADR 0015](0015-price-csv-backfill.md)), the order-sheet import, checking the same PDFs again (backfill and lock), and the batch 已寄出 mark. That rerun is also a second verification of the backup results.
+
+Approach (details belong to the implementation spec): the three sheets are read into in-memory product terms, the same `calculate` and `assess` produce check terms and risk levels, and the result is laid out as a `ConditionSource` for the existing check; mail drafts and the generic backfill read the result workbook's 「回填後」 sheet and the backup workbook's mailbox sheet instead. The risk level's ETF list comes from the settings file's fallback list.
+
+### Alternatives considered
+
+- **A separate project, or a copy of the checker**: two rule sets, every issuer template change made twice, back to the state before ADR 0005.
+- **Letting other operators' computers connect to PostgreSQL on the user's computer**: no new feature, all nine tabs work, and data never diverges, but that computer must stay on and the company network and firewall must allow it. The user chose not to depend on that computer.
+- **The company server (ADR 0001's target)**: the real fix, still waiting for IT. This decision does not replace it; once the server exists, the backup check is only for when the server is unreachable.
+- **PostgreSQL plus a restored backup on each other computer**: heavy to install and maintain, and diverged data is hard to merge.
+- **Only the existing Excel condition source with a hand-made reference workbook**: no code, but the four prices, branch allocation, and risk level would be calculated by hand and are easy to get wrong.
+- **A backup record imported into the database in one step after returning**: less work for the user, but a second write path into the database with its own import and duplicate protection. The user chose to rerun the normal workflow.
+- **Leaving the backup days out of the database**: a gap in the database, and those products would never be observed.
+- **Mailbox and ratings exported automatically by the main system**: never out of sync with the database, but the user chose sheets in the backup workbook maintained by hand.
+
+### Consequences
+
+- Checking and distribution continue while the user is away, and there is still one set of checking rules.
+- The backup days are done twice (once in backup, once in the user's rerun). Until the rerun the database lacks those products, so progress, observation, the exit list, and exposure do not include them.
+- The mailbox and ratings sheets are hand-kept copies and may drift from the database (new FCs, rating changes). ADR 0004's "the mailbox is maintained in the database" stands; who updates the copies and when is for the spec.
+- The backup workbook holds only that day's prices: a product priced at 明日開盤價 (which needs the following price file) gets no prices and goes to manual checking, and an issuer revision arriving days later must be rechecked with the trade day's backup workbook.
+- The risk level's volatility is one day off: the normal rule uses the price file dated on the trade date, while the backup workbook only has the next day's. A total score on a band boundary may give a different level; the database result of the user's rerun prevails.
+- The backup check has no lock, no "terms changed after checking" guard, no step records, and stores no check results in the database; what remains is the result workbook, the return list, the mail-draft list, and the local check record.
+- The installer must work on a computer without PostgreSQL (today a failed migration stops it).
+- Implementation needs its own spec Issue. For the spec to settle: the backup workbook's layout, what the entry point looks like, which file mail drafts and the generic backfill read, the format and upkeep of the mailbox and ratings sheets, and verifying the rerun after returning.
