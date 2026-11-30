@@ -3,7 +3,7 @@
 - 文件側：[CA DACN 範本規格](../templates/ca-zh-dacn.md)（`ca-zh-dacn-pd`）、[CA DACN 投資人須知範本規格](../templates/ca-zh-dacn-iis.md)（`ca-zh-dacn-iis`）
 - 下單側：參考條件表，見[參考條件表格式](../order-formats/reference-sheet.md)與 [CA DACN 下單資料格式](../order-formats/ca-dacn-reference.md)
 - 商品：DACN（workflow ADR 0030、#366、#367）；第三波開放 CA（workflow #600）→ GS（workflow #601）
-- 狀態：規格（workflow #600）。核對範圍以開發者凍結的螢光標記為準；**作業人員獨立標記不做（同 DACN 第一、二波，路線圖 #551）**（§7）
+- 狀態：已實作（workflow #600）。核對範圍以開發者凍結的螢光標記為準；**作業人員獨立標記不做（同 DACN 第一、二波，路線圖 #551）**（§7）
 - 本文件只寫和 [CA 核對規則](ca-check-rules.md)（FCN）不同或 DACN 特有的部分。沒提到的（審查標準、CA 版固定警語與次數、受託機構與第三章 6.(4) 特例、發行機構、保證機構評等、商品種類、幣別、費率、最低金額、發行價格、開始受理贖回寫法、名稱一致、ISIN 三處、標的代號、價格推算、KO／記憶式／KI 的內部一致、配息表與 KO 每日的日期關係、比價日、情境標題、基本假設天期與面額、情境價格表、情境一、贖回 % 與幣別的重複出處、較差情境不重算的項目）照 CA FCN KO 每日型。共用的 DACN 規則（配息門檻、商品種類一致、沒有樣本的型態轉人工、保證期數 = Non-Call、情境用文件寫的 n/M 驗算）和第一、二波 DACN（[MS DACN](ms-dacn-check-rules.md) 等）相同
 
 ## 1. 範圍
@@ -63,7 +63,7 @@
 | 保證期數 = Non-Call | 第 9 項 (a) `固定配息金額：於配息期(1)`（只寫第 1 期 → g = 1）= 第 9 項 (b) `自動提前出場觀察日：自第k 個配息期結束日` 推得的 Non-Call（DACN 共用 `doc.guaranteed_periods`）；其他寫法沒有樣本 → 讀不到、轉人工覆核 |
 | 區間累積期別範圍 | 第 9 項 (a) `區間累積配息金額：於配息期(a~N)` 的 a = g + 1、N = 天期（`doc.coupon_periods`，DACN 另一筆；同 MS DACN `j 係為a 至N`） |
 | 第 15 項 (4) | `第一個月` → 月數 = Non-Call（同 CA FCN） |
-| 第 16 項基本假設 | `第1 個配息期：固定配息` 的期數 = g、`第a~N 個配息期：區間累積配息` 的 a~N = 第 9 項 (a)（`doc.scenario_guaranteed_periods`、`doc.coupon_periods`） |
+| 第 16 項基本假設 | `第1 個配息期：固定配息` 的期數 = g、`第a~N 個配息期：區間累積配息` 的 a~N = 第 9 項 (a)（`doc.scenario_guaranteed_periods`、`doc.coupon_periods`；實作和第 9 項 (a) 一樣直接比 g + 1 到天期，第 9 項 (a) 寫錯時只判第 9 項那一筆，不連帶判第 16 項） |
 | 第 16 項情境二、三 | `第 1 個月固定配息金額` 的 1 = g（每個情境一筆，`doc.scenario_guaranteed_periods`）；`第 a~N 個月區間累積配息金額` 的 a = g + 1、N = 天期（取代 CA FCN 情境二、三 `第 1~n 個月` 的 n = 天期，共用 `scenario.params` 的配息月數）；寫法不同或找不到 → 讀不到、轉人工覆核 |
 | 投資人須知 | §3.8 |
 
@@ -166,11 +166,11 @@
 
 標記外、刻意不核對的段落見 §2。每條新規則實作時要有合成反例，特別是「正式條款正確、但其他出處錯」：配息表配息率 ≠ 年利率 ÷ 12；第 16 項基本假設固定配息或區間累積配息的 X 不同；情境二、三區間累積配息行 `×X%` 的 X 不同；`於配息期(1)` 改成 `(1~2)`（→ 讀不到、轉人工）；Non-Call 2 但只保證 1 期；第 9 項 (a) 區間累積期別的起點 ≠ g + 1 或終點 ≠ 天期；第 16 項基本假設或情境的期別和第 9 項不同；`第 1 個月固定配息金額` 改成 `第 1~2 個月`；n 定義改成不比配息觸發價（→ 範本未知）；六段固定寫法任一段改寫、價格表表頭沒有 `/配息觸發價`、第 16 項配息率改回 FCN 寫法（→ 不支援的範本版本）；參考條件表配息門檻 ≠ 執行價 %；配息門檻欄存在但空白（→ 和 K% 比）；表上沒有配息門檻欄；Product 是 FCN 但文件是 DACN（及反過來）；交易日早於 2026-06-01 但寫法相同（→ 照常核對）；非美元、單一標的、非記憶式、KO 每期觀察、KI 每日、KI 每期（MKI）（→ 轉人工）；名稱寫成 `固定配息`；情境二、三：A 算錯、Y 算錯、B 算錯（含只差進位：用 Decimal 構造真正的進位點 x.xx5，half-up 與捨去結果不同）、B ≠ 面額 × Y、算式的面額寫錯、M 是 0、讀不出區間累積配息行（→ 轉人工）、累積配息算錯，改了 n/M 或平均年化報酬率（→ 不判錯）；情境一平均年化報酬率 ≠ 年利率；投資人須知 g 或期別範圍和說明書不同、收益分配事項寫法不同（→ 不支援的範本版本）、中文名稱寫 `固定配息`（→ 名稱判不一致，不是範本未知）；CA FCN KO 每日型文件不被 DACN 範本認走。
 
-## 8. 實作方式（workflow #600，規劃）
+## 8. 實作方式（workflow #600）
 
 | 內容 | 位置 |
 |---|---|
-| 範本辨識與讀出 | `parsers/ca_dacn.py`：骨架條件共用 `parsers/ca.py`（名稱條件由呼叫端給，同 `ca_stepdown.py` 的做法），讀出照 `ca.read`；另讀配息門檻（`執行價/配息觸發價` 表頭 %，證據附 n 定義）、保證期數 g、區間累積期別範圍、第 16 項基本假設配息率、情境二、三的固定配息行、區間累積配息行與累積配息；`coupon_pa_pct` 改成 `absent`；情境價格表起點改錨點（`ca.Variant` 加欄位或 DACN 自己的 `_article16`），CA FCN 結果不變 |
+| 範本辨識與讀出 | `parsers/ca_dacn.py`：骨架條件共用 `parsers/ca.py`（名稱條件由呼叫端給，同 `ca_stepdown.py` 的做法），讀出照 `ca.read`；另讀配息門檻（`執行價/配息觸發價` 表頭 %，證據附 n 定義）、保證期數 g、區間累積期別範圍、第 16 項基本假設配息率、情境二、三的固定配息行、區間累積配息行與累積配息；`coupon_pa_pct` 改成 `absent`；第 16 項情境的寫法差異由 `ca.Variant.scenarios`（`ca.ScenarioWording`：價格表起點、有沒有年化配息率、第 2 期起的配息行）帶入 `ca._article16`，CA FCN 用預設值、結果不變；六段固定寫法的比對 `missing_wordings` 移到 `parsers/dacn.py` 與 MS DACN 共用 |
 | 投資人須知 | `parsers/ca_dacn_iis.py`：照 `ca_iis.read`，名稱條件改 §3（英文 `Range Accrual`），另讀 g 與期別範圍 |
 | 上手註冊 | `issuers.py` 登記 `CA_DACN`（`products=frozenset({DACN})`，上手代號同 `CA`），排在 `CA_STEPDOWN` 前面；CA 的 `Issuer` 加 `reference_fields=("coupon_pa_pct",)`（只有 DACN 規則讀；CA FCN 規則不變） |
 | 規則 | `rules/ca_dacn.py`（§3.1 型態宣告、§3.3 月配息率改比參考條件表、§3.5 保證期數與期別、§3.7 情境二、三驗算，其餘沿用 `rules/ca.py`；`dacn.accrual_coupon`、`CouponLeg`／`coupon_total` 沿用，不另寫）、`rules/ca_dacn_iis.py`（§3.8，`dacn.iis_guaranteed_periods` 與期別範圍） |

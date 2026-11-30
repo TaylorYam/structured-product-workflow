@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 
 from ..schema import Evidence, FieldStatus, Line, ParsedField
@@ -45,3 +46,15 @@ def barrier_from_head(
     if pct is None:
         return ParsedField.invalid(FIELD, lines, no_pct)
     return ParsedField(FIELD, FieldStatus.PRESENT, pct, [*map(Evidence.of, definition), *map(Evidence.of, lines)])
+
+
+def missing_wordings(text: str, specs: Sequence[tuple[str, str]], where: str) -> list[str]:
+    """`specs`（（說明, pattern），依序）在 `text` 裡依序找不到的固定寫法（錯訊；MS、CA DACN 的現行版特徵）。"""
+    out, at = [], 0
+    for label, pattern in specs:
+        m = re.compile(pattern).search(text, at)
+        if m is None:
+            out.append(f"{where}{label}的寫法和現行版不同")
+        else:
+            at = m.end()
+    return out

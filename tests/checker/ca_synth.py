@@ -14,6 +14,11 @@ tests/checker/test_iis_ca.py 直接以擷取後的行測正規化。
 FCN_Stepdown（`StepdownSpec`，docs/checker/templates/ca-zh-stepdown.md，workflow #546）：`step` 有值時第 9 項與情境價格表沒有
 KO 欄，第 9 項 (1)(b) 自動提前出場事件後接每期 KO 表（段落代號 `ts.art9.kotable`；第 i 列 = 第 i 期，KO% 每期降 `step`）與
 觀察期定義句；`wording` 決定記憶式兩句的寫法（說明書與投資人須知相同）。
+
+DACN（`DacnSpec`，docs/checker/templates/ca-zh-dacn.md，workflow #600）：名稱「區間計息」／Range Accrual；第 9 項 (a) 換成
+固定配息、區間累積配息與 n、N 定義六段（段落代號 `ts.art9`），價格表執行價欄表頭寫 `執行價/配息觸發價`；第 16 項基本假設
+配息率寫固定／區間累積兩段（`ts.art16`）、情境二、三拆成固定配息行、區間累積配息行與累積配息（段落代號 `ts.art16.二`、
+`ts.art16.三`）；投資人須知收益分配事項 (a) 同說明書六段再接配息率與換算年利率（`iis.coupon`）。
 """
 
 from __future__ import annotations
@@ -29,6 +34,7 @@ from fcn_checker.parsers.super_bull import add_months
 from harness import STANDARD, SynthChecks, iis_path
 from pdf_writer import FONT, Edit, FlowDoc, FlowLayout, require_used, text_width
 from reference_synth import (
+    DACN_PRODUCT,
     FITCH,
     MOODYS,
     NO_RATINGS,
@@ -40,6 +46,7 @@ from reference_synth import (
     Ratings,
     price,
     reference_row,
+    set_dacn,
     set_pricing,
     weekday_on_or_after,
     write_notes,
@@ -50,6 +57,7 @@ SB_NAME = STANDARD["issuer"]["ca"]["product_names"]["Super Bull"]
 SB_PRODUCT = "Super Bull"
 BEN_PRODUCT = "BEN"
 BEN_NAME = STANDARD["issuer"]["ca"]["product_names"][BEN_PRODUCT]
+DACN_NAME = STANDARD["issuer"]["ca"]["product_names"][DACN_PRODUCT]
 WARNING = STANDARD["issuer"]["ca"]["fixed_warning"]
 WARNING_CH1 = STANDARD["issuer"]["ca"]["fixed_warning_variants"][0]
 ISSUER = STANDARD["issuer"]["ca"]["issuer_name"]
@@ -198,6 +206,72 @@ class StepdownSpec(Spec):
         if self.ko_pcts is not None:
             return self.ko_pcts[period - 1]
         return self.ko - (self.step or 0) * (period - 1)
+
+
+@dataclass
+class DacnSpec(Spec):
+    """CA DACN 合成規格（workflow #600）：預設是樣本的型態（KO 每日＋記憶式、Non-Call 1 = 保證 1 期、多標的、執行價 = 配息
+    觸發價）。`guaranteed` 是第 9 項 (a) 與投資人須知「固定配息金額：於配息期(…)」的期別寫法；`accrual` 是第 9 項 (a)
+    區間累積期別 (a, N)（None → 保證期數 + 1 到天期）、`iis_accrual` 是投資人須知的（None → 同說明書）；`days` 是情境二的
+    n/M（情境三固定 0/M）。`barrier` 是參考條件表「配息門檻(%)」（None → 同執行價；表頭沒有這欄時不會寫出）。"""
+
+    product_code: str = "086199990006"
+    guaranteed: str = "1"
+    accrual: tuple[int, int] | None = None
+    iis_accrual: tuple[int, int] | None = None
+    days: tuple[int, int] = (10, 20)
+    barrier: Decimal | None = None
+
+    @property
+    def name_zh(self) -> str:
+        return DACN_NAME["zh"].format(tenor=self.tenor, ccy_zh=self.currency_zh)
+
+    @property
+    def name_en(self) -> str:
+        return DACN_NAME["en"].format(tenor=self.tenor, ccy=self.ccy)
+
+    @property
+    def accrual_range(self) -> tuple[int, int]:
+        return self.accrual or (2, self.tenor)
+
+    @property
+    def fixed_amount(self) -> Decimal:
+        """固定配息 A = 面額 × 月配息率（2 位）。"""
+        return (Decimal(self.denom) * self.monthly / 100).quantize(Q2, ROUND_HALF_UP)
+
+    def accrual_pct(self, n: int, m: int) -> Decimal:
+        """情境區間累積配息行的 Y = X × n ÷ M（4 位）。"""
+        return (self.monthly * n / m).quantize(Q4, ROUND_HALF_UP)
+
+    def accrual_amount(self, n: int, m: int) -> Decimal:
+        """情境區間累積配息行的 B = 面額 × X% × n ÷ M（2 位）。"""
+        return (Decimal(self.denom) * self.monthly / 100 * n / m).quantize(Q2, ROUND_HALF_UP)
+
+    @property
+    def accrued(self) -> Decimal:
+        """情境二的 B。"""
+        return self.accrual_amount(*self.days)
+
+
+DACN_N = (
+    "n：於配息期(i)的區間累積配息觀察期間，所有連結標的之收盤價等於或高於其配息觸發價且未發生「中斷日」之預定交易日總數"
+)
+DACN_AFTER_KO = "若發生自動提前出場事件，則該配息金額僅計算至該自動提前出場觀察日，其後無任何配息金額給付。"
+DACN_BIG_N = "N：於配息期(i)，配息期(i-1)結束日期（不含）至配息期(i)結束日(含) ，未發生「中斷日」之預定交易日總數"
+
+
+def _dacn_coupon(d: FlowDoc, s: DacnSpec, x: float, accrual: tuple[int, int]) -> None:
+    """第 9 項 (a)、投資人須知二、2.(a) 的六段（範本規格 §1.1）。"""
+    a, n = accrual
+    for t in (
+        "(a) 「配息金額」：於各配息期(i):",
+        f"固定配息金額：於配息期({s.guaranteed})，每單位（張）商品面額x「配息率」；",
+        f"區間累積配息金額：於配息期({a}~{n})，每單位（張）商品面額x「配息率」x (n/N)",
+        DACN_N,
+        DACN_AFTER_KO,
+        DACN_BIG_N,
+    ):
+        d.text(x, t)
 
 
 KO_PERIOD_DEF = (
@@ -411,7 +485,7 @@ HEAD_X = {"name": 130, "initial": 250, "strike": 340, "ki": 420, "ko": 500}  # �
 
 def _price_table(d: FlowDoc, s: Spec, *, index: bool) -> None:
     """價格表：表頭三行（欄名、「(期初訂價之」、「X% )」），欄序 K → KI → KO；每檔一列，價格後接報價幣別字。"""
-    cols = [("strike", "執行價", s.strike)]
+    cols = [("strike", "執行價/配息觸發價" if isinstance(s, DacnSpec) else "執行價", s.strike)]
     if s.ki != "none":
         cols.append(("ki", "下限價", s.ki_pct))
     draw_ko_column = s.step is None or getattr(s, "art9_ko_column", False)  # Stepdown 沒有 KO 欄（workflow #546）
@@ -465,8 +539,14 @@ def _price_table(d: FlowDoc, s: Spec, *, index: bool) -> None:
 def _article9(d: FlowDoc, s: Spec) -> None:
     d.text(36, "(1) 本商品主要給付項目為「自動提前出場贖回金額」或「到期贖回金額」及「配息金額」。")
     d.text(36, "計算方式：")
-    d.text(36, "(a) 「配息金額」：於各配息期(i)：每單位（張）商品面額x「配息率」；")
-    if s.ko_obs == "D" and s.express:  # 第一期出場配整期息，之後按天數攤（真實樣本的換行位置）
+    if isinstance(s, DacnSpec):
+        _dacn_coupon(d, s, 36, s.accrual_range)
+        d.text(36, "其中，首次配息期自發行日(含)開始")
+    else:
+        d.text(36, "(a) 「配息金額」：於各配息期(i)：每單位（張）商品面額x「配息率」；")
+    if isinstance(s, DacnSpec):
+        pass
+    elif s.ko_obs == "D" and s.express:  # 第一期出場配整期息，之後按天數攤（真實樣本的換行位置）
         d.text(36, "若於第一個配息期結束日前發生自動提前出場事件：每單位（張）商品面額x「配息率」x 乘數，乘")
         d.text(36, "數：1；")
         d.text(
@@ -683,6 +763,77 @@ def _article16(d: FlowDoc, s: Spec) -> None:
     )
     d.text(36, f"整數股數＝142 股，畸零股數＝0.217 股，剩餘金額＝50.00 x 0.217＝10.85 {s.quote}")
     d.text(36, "• 總報酬率 ＝-39.90% (平均年化報酬率:-79.81%)")  # 虧損情境不核對
+    d.text(36, "*在必要時，依期末匯率轉換為計價貨幣。")
+    d.text(36, "※ 請注意：情境分析之結果不保證未來績效，亦不代表連結標的未來表現。")
+
+
+def _article16_dacn(d: FlowDoc, s: DacnSpec) -> None:
+    """DACN 第 16 項（範本規格 §4.3）：基本假設配息率兩段（沒有年化配息率）、情境一同 FCN、情境二、三拆成固定配息行、
+    區間累積配息行與累積配息。"""
+    a, n = s.accrual_range
+    m = s.monthly
+    for t in (
+        "(1)投資收益計算方法：請參見上述第一章第9 項。",
+        "(3)以情境分析解說最大可能獲利、損失及其他狀況之年化平均報酬率：",
+        "基本假設",
+        f"天期：{s.tenor} 個月",
+        f"每單位面額：{s.money(s.denom)}",
+        f"初始投資金額：{s.money(s.denom)}",
+        f"配息率：第1 個配息期：固定配息{m}%；第{a}~{n} 個配息期：區間累積配息{m}% x (n/N)，其中，n 指於配息期(i)的"
+        "區間累積配息觀察期間，所有連結標的之收盤價等於或高於其配息觸發價且未發生「中斷日」之預定交易日總數，N 指於配息期"
+        "(i)，配息期(i-1)結束日期（不含）至配息期(i)結束日(含) ，未發生「中斷日」之預定交易日總數",
+    ):
+        d.text(36, t)
+    d.section = "art16.table"
+    _price_table(d, s, index=False)
+    d.section = "art16"
+    denom, ccy, fixed = f"{s.denom:,}", s.currency_zh, s.fixed_amount
+    d.text(36, "情境分析一：較佳情況")
+    d.text(36, "假設於第1 個自動提前出場觀察日發生自動提前出場事件。")
+    d.text(36, f"• 第 1 個月配息金額 ＝每單位面額 × {m}%＝{denom} × {m}%＝{fixed:,} {ccy}")
+    d.text(36, f"• 累積配息金額 ＝{fixed:,} {ccy}")
+    d.text(36, f"• 自動提前出場贖回金額＝每單位面額 × 100% ＝{denom} × 100% ＝{denom} {ccy}")
+    d.text(
+        36,
+        f"• 總報酬率 ＝[(自動提前出場贖回金額+累積配息金額) / 總投資金額] - 100% ＝{m}%（平均年化報酬率：{s.annual}%）",
+    )
+    for k, (days, total) in (("二", s.days), ("三", (0, s.days[1]))):
+        d.section = f"art16.{k}"
+        accrual = s.accrual_amount(days, total) if total else Decimal("0.00")
+        y = s.accrual_pct(days, total) if total else Decimal("0.0000")
+        cumulative = fixed + accrual * (s.tenor - 1)
+        if k == "二":
+            d.text(36, "情境分析二：一般情況")
+            d.text(
+                36,
+                "假設不曾發生任何自動提前出場事件，僅一半的區間累積配息觀察日，所有連結標的之收盤價等於或高於其配息觸發價，"
+                "於到期日以現金結算收益。",
+            )
+        else:
+            d.text(36, "情境分析三：較差情況")
+            d.text(
+                36,
+                "假設不曾發生任何自動提前出場事件，全部區間累積配息觀察日，所有連結標的之收盤價皆未等於或高於其配息觸發價，"
+                f"假設於期末訂價日表現最差的連結標的為{s.underlyings[0].name}，收盤價為50.00 {s.quote}，低於其執行價。"
+                f"投資人將會收到最差表現之連結標的單位數，及以{ccy}支付剩餘金額（如有）。",
+            )
+        d.text(36, f"• 第 1 個月固定配息金額 ＝每單位面額 × {m}%＝{denom} × {m}%＝{fixed:,} {ccy}")
+        d.text(
+            36,
+            f"• 第 {a}~{n} 個月區間累積配息金額 ＝每單位面額 × {m}%×({days}/{total})＝{denom} × {y}%＝ {accrual:,} {ccy}",
+        )
+        d.text(36, f"• 累積配息金額 ＝{cumulative:,} {ccy}")
+        if k == "二":
+            d.text(36, f"• 到期贖回金額＝每單位面額 × 100% ＝{denom} × 100% ＝{denom} {ccy}")
+            d.text(36, "• 總報酬率 ＝[(到期贖回金額+累積配息金額) / 總投資金額] - 1 ＝2.63%（平均年化報酬率：5.25%）")
+        else:
+            d.text(
+                36,
+                f"• 到期給付最差表現之連結標的單位數為：每單位面額/表現最差連結標的的執行價* = {denom} / 70.3150 = 142.217 股",
+            )
+            d.text(36, f"整數股數＝142 股，畸零股數＝0.217 股，剩餘金額＝50.00 x 0.217＝10.85 {s.quote}")
+            d.text(36, "= -28.40% (平均年化報酬率:-56.80%)")  # 虧損情境不核對
+    d.section = "art16"
     d.text(36, "*在必要時，依期末匯率轉換為計價貨幣。")
     d.text(36, "※ 請注意：情境分析之結果不保證未來績效，亦不代表連結標的未來表現。")
 
@@ -932,7 +1083,12 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
                 d.text(36, f"(4)最低保證配息率：{guaranteed}配息 {s.monthly}%。")
         elif n == 16:
             d.article(n, title)
-            (_article16_ben if isinstance(s, BenSpec) else _article16_sb if isinstance(s, SbSpec) else _article16)(d, s)
+            if isinstance(s, DacnSpec):
+                _article16_dacn(d, s)
+            else:
+                (_article16_ben if isinstance(s, BenSpec) else _article16_sb if isinstance(s, SbSpec) else _article16)(
+                    d, s
+                )
         else:
             d.article(n, title)
 
@@ -1201,8 +1357,11 @@ def build_iis_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), used: set[
 
 
 def _iis_payments(d: FlowDoc, s: Spec) -> None:
-    """投資人須知二、2. 收益分配事項（FCN）。"""
-    d.text(30, "(a) 「配息金額」：於各配息期(i)：每單位（張）商品面額x「配息率」；")
+    """投資人須知二、2. 收益分配事項（FCN；DACN 的 (a) 是說明書第 9 項 (a) 的六段）。"""
+    if isinstance(s, DacnSpec):
+        _dacn_coupon(d, s, 30, s.iis_accrual or s.accrual_range)
+    else:
+        d.text(30, "(a) 「配息金額」：於各配息期(i)：每單位（張）商品面額x「配息率」；")
     d.text(30, f"配息率{s.monthly}%，換算年利率為{s.annual}%")
     d.text(30, "(b) 「自動提前出場贖回金額」：自動提前出場觀察日時持有之商品單位（張）數x 每單位（張）商品面額x100%")
     d.text(30, memory_event(s))
@@ -1276,6 +1435,8 @@ def row(spec: Spec, **overrides: Any) -> dict[str, Any]:
         out["參與率(%)"] = float(spec.participation)
     elif isinstance(spec, SbSpec):
         out["Product"] = SB_PRODUCT
+    elif isinstance(spec, DacnSpec):
+        set_dacn(out, spec.strike, spec.barrier)
     elif spec.step is not None:  # Stepdown：KO(%) 與 KO 價是第 1 期（reference_row 已照 `ko` 算）
         out.update({"Product": STEPDOWN_PRODUCT, "KO降幅(%)": float(spec.step)})
     out.update(overrides)
@@ -1284,4 +1445,5 @@ def row(spec: Spec, **overrides: Any) -> dict[str, Any]:
 
 CHECKS = SynthChecks(Spec, build_pdf, row)  # 單份核對殼（harness.SynthChecks）
 STEPDOWN_CHECKS = SynthChecks(StepdownSpec, build_pdf, row, STEPDOWN_HEADERS)
+DACN_CHECKS = SynthChecks(DacnSpec, build_pdf, row)
 check, check_item, check_iis, check_pair = CHECKS.check, CHECKS.check_item, CHECKS.check_iis, CHECKS.check_pair

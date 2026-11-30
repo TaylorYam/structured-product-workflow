@@ -129,12 +129,26 @@ SCENARIO_TABLE = replace(PRICE_TABLE, where="第 16 項情境價格表")
 
 
 @dataclass(frozen=True)
+class ScenarioWording:
+    """第 16 項情境分析的寫法（FCN 為預設；CA DACN 的基本假設沒有年化配息率、情境二、三拆成固定與區間累積兩行，
+    parsers/ca_dacn.py）。"""
+
+    table_start: str = "(年化配息率為"  # 情境價格表在這段字所在的行之後（去空白比對）
+    annual: bool = True  # 基本假設寫「配息率：x%(年化配息率為y%)」（年利率的來源）
+    later_coupon: str = ""  # 情境二、三的配息金額行（各組同 `SCENARIO_COUPON`；空字串 → `SCENARIO_COUPON`）
+    later_months: bool = True  # 情境二、三「第 1~n 個月」的 n 交給共用情境規則（= 天期）
+    annualized: tuple[int, ...] = (1, 2)  # 平均年化報酬率 = 年利率的情境（沒有 Non-Call 時情境一不列入）
+
+
+@dataclass(frozen=True)
 class Variant:
-    """同上手其他商品家族說明書（例：parsers/ca_stepdown.py）沿用本讀法時不同的地方：第 9 項與第 16 項價格表的欄、
-    記憶式第二句收哪些寫法。和 `ca_variants.Variant`（Super Bull、BEN 第 16 項的寫法）是不同的東西。"""
+    """同上手其他商品家族說明書（例：parsers/ca_stepdown.py、ca_dacn.py）沿用本讀法時不同的地方：第 9 項與第 16 項價格表
+    的欄、記憶式第二句收哪些寫法、第 16 項情境的寫法。和 `ca_variants.Variant`（Super Bull、BEN 第 16 項的寫法）是不同的
+    東西。"""
 
     table: price_table.TableSpec
     memory_same: tuple[str, ...] = (MEMORY_SAME,)
+    scenarios: ScenarioWording = ScenarioWording()
 
     @property
     def scenario_table(self) -> price_table.TableSpec:
@@ -158,31 +172,48 @@ def name_en_known(name: str) -> bool:
     return any(squash(mark) in name for mark in NAME_EN_MARKS)
 
 
-def detect(lines: Sequence[Line]) -> DetectionResult:
-    """範本辨識（範本規格 §8）：全部條件成立才是 CA 說明書。"""
+def cover_names(cover_text: str) -> tuple[str | None, str | None]:
+    """封面（去空白）的中英文名稱；找不到時為 None。"""
+    zh = re.search(r"●商品中文名稱：(.+?)\(ISIN：", cover_text)
+    en = re.search(r"●商品英文名稱：(.+?)\(ISIN：", cover_text)
+    return (zh[1] if zh else None), (en[1] if en else None)
+
+
+def fcn_name_problems(zh: str | None, en: str | None) -> list[str]:
+    """FCN（含 FCN_Express、FCN_Stepdown）的名稱條件（範本規格 §8 條件 2、3）。"""
+    issuer = squash(ISSUER)
+    return [
+        message
+        for ok, message in (
+            (
+                zh is not None and zh.startswith(issuer) and NAME_ZH_MARK in zh,
+                f"封面商品中文名稱不是以「{ISSUER}」開頭或沒有「{NAME_ZH_MARK}」",
+            ),
+            (
+                en is not None and en.startswith(issuer) and name_en_known(en),
+                f"封面商品英文名稱不是以「{ISSUER}」開頭或沒有「{'」或「'.join(NAME_EN_MARKS)}」",
+            ),
+        )
+        if not ok
+    ]
+
+
+def detect(
+    lines: Sequence[Line], name_problems: Callable[[str | None, str | None], list[str]] = fcn_name_problems
+) -> DetectionResult:
+    """範本辨識（範本規格 §8）：全部條件成立才是 CA 說明書；名稱條件由 `name_problems`（封面中英文名稱 → 錯訊）決定，
+    預設 FCN（CA DACN 另給，parsers/ca_dacn.py）。"""
     doc = document(lines)
     cover = doc.before_chapter1()
     ti = TextIndex(cover)
     head = [squash(x.text) for x in cover[:2]]
-    zh = re.search(r"●商品中文名稱：(.+?)\(ISIN：", ti.text)
-    en = re.search(r"●商品英文名稱：(.+?)\(ISIN：", ti.text)
-    issuer = squash(ISSUER)
     arts = doc.articles(1)
     rest = TextIndex(doc.lines[doc.chapters[6].start :]).text if 6 in doc.chapters else ""
     failed = []
+    if not (len(head) == 2 and head[0] == "中文產品說明書" and head[1].startswith("●TDCC商品代號：")):
+        failed.append("前兩行不是「中文產品說明書」「● TDCC 商品代號：…」")
+    failed += name_problems(*cover_names(ti.text))
     for test, message in (
-        (
-            len(head) == 2 and head[0] == "中文產品說明書" and head[1].startswith("●TDCC商品代號："),
-            "前兩行不是「中文產品說明書」「● TDCC 商品代號：…」",
-        ),
-        (
-            zh is not None and zh[1].startswith(issuer) and NAME_ZH_MARK in zh[1],
-            f"封面商品中文名稱不是以「{ISSUER}」開頭或沒有「{NAME_ZH_MARK}」",
-        ),
-        (
-            en is not None and en[1].startswith(issuer) and name_en_known(en[1]),
-            f"封面商品英文名稱不是以「{ISSUER}」開頭或沒有「{'」或「'.join(NAME_EN_MARKS)}」",
-        ),
         (
             all(
                 x in ti.text
@@ -251,7 +282,7 @@ def read(lines: Sequence[Line], variant: Variant = FCN) -> CaTermSheet:
     fields.update(guaranteed_coupon(article(15)))
     table_fields(fields)
     _schedule(fields)
-    _article16(fields, article(16), variant.scenario_table)
+    _article16(fields, article(16), variant)
 
     _chapter2(fields, doc)
     _chapter4(fields, doc)
@@ -642,8 +673,10 @@ def with_calendar(ts: CaTermSheet, calendar: TradingCalendar) -> CaTermSheet:
 # ---------------------------------------------------------------- 第 16 項情境分析
 
 
-def _article16(fields: dict[str, ParsedField], art16: list[Line], scenario_spec: price_table.TableSpec) -> None:
-    """基本假設（天期、面額、配息率與年化配息率）、情境價格表、情境一配息月數（範本規格 §4.9）。"""
+def _article16(fields: dict[str, ParsedField], art16: list[Line], variant: Variant) -> None:
+    """基本假設（天期、面額、配息率與年化配息率）、情境價格表、情境一配息月數（範本規格 §4.9）；寫法依 `variant.scenarios`
+    （DACN 基本假設沒有年化配息率：年利率交 absent、基本假設的配息率由 parsers/ca_dacn.py 另讀）。"""
+    wording, scenario_spec = variant.scenarios, variant.scenario_table
     ti = TextIndex(art16)
     tenor = capture("scenario_tenor", ti, r"基本假設天期：(\d+)個月", int, whole_match=True)
     denom = rf"每單位面額：([\d,]+)({CCY})初始投資金額"
@@ -652,10 +685,13 @@ def _article16(fields: dict[str, ParsedField], art16: list[Line], scenario_spec:
     invest = rf"初始投資金額：([\d,]+)({CCY})配息率"
     fields["scenario_investment_currency"] = capture_group(art16, invest, 2, "scenario_investment_currency")
     coupon = r"配息率：" + PCT + r"\(年化配息率為" + PCT + r"\)"
-    monthly = capture_group(art16, coupon, 1, "scenario_monthly_pct", Decimal)
-    fields["coupon_pa_pct"] = capture_group(art16, coupon, 2, "coupon_pa_pct", Decimal)
+    if wording.annual:
+        monthly = capture_group(art16, coupon, 1, "scenario_monthly_pct", Decimal)
+        fields["coupon_pa_pct"] = capture_group(art16, coupon, 2, "coupon_pa_pct", Decimal)
+    else:
+        fields["coupon_pa_pct"] = standard_fields.absent("coupon_pa_pct", "年利率（第 16 項基本假設沒有年化配息率）")
     scenario_table = price_table.read(
-        "scenario_table", table_region(art16, "(年化配息率為", "情境分析一"), scenario_spec
+        "scenario_table", table_region(art16, wording.table_start, "情境分析一"), scenario_spec
     )
     fields["scenario_reprint_table"] = price_table.at("scenario_reprint_table", scenario_table, scenario_spec)
     # 情境三的執行價不核對（未涵蓋清單 doc.scenario_calculations）
@@ -663,9 +699,10 @@ def _article16(fields: dict[str, ParsedField], art16: list[Line], scenario_spec:
     assumed = [
         ScenarioParam("scenario_tenor", "第 16 項基本假設", tenor),
         ScenarioParam("scenario_denomination", "第 16 項基本假設", denomination),
-        ScenarioParam("scenario_monthly_coupon", "第 16 項基本假設", monthly),
     ]
-    _scenarios(fields, ti, assumed)
+    if wording.annual:
+        assumed.append(ScenarioParam("scenario_monthly_coupon", "第 16 項基本假設", monthly))
+    _scenarios(fields, ti, assumed, wording)
     found = list(
         ti.finditer(
             r"情境分析一：較佳情況假設於第1個自動提前出場觀察日發生自動提前出場事件。[•‧](第1(?:~(\d+))?個月)?配息金額"
@@ -701,7 +738,9 @@ SCENARIO_REDEMPTIONS = (
 )
 
 
-def _scenarios(fields: dict[str, ParsedField], ti: TextIndex, assumed: list[ScenarioParam]) -> None:
+def _scenarios(
+    fields: dict[str, ParsedField], ti: TextIndex, assumed: list[ScenarioParam], wording: ScenarioWording
+) -> None:
     """情境分析一～三重複寫出的值（Issue #319，比照 BBVA #305）→ 出處清單，由規則逐處比對正式條款：
 
     - 共用情境規則的 `scenario_params`（Issue #294）：基本假設 `assumed`，加上配息金額行的配息率兩處（= 配息表配息率）、
@@ -712,8 +751,10 @@ def _scenarios(fields: dict[str, ParsedField], ti: TextIndex, assumed: list[Scen
     - `scenario_currencies`：各情境金額旁的幣別（股價、股數與剩餘金額算式所在的行不列入）與情境三「以X支付剩餘金額」
 
     配息金額、累積配息、股數、剩餘金額、總報酬率與情境三（虧損）的平均年化報酬率不重算；情境三的執行價、收盤價跟著標的走，
-    不列入。
+    不列入。DACN（`wording`）：情境二、三的配息金額行是「第 1 個月固定配息金額」、配息月數不交（期別另核）、只有情境一核
+    平均年化報酬率。
     """
+    later = wording.later_coupon or SCENARIO_COUPON
     first = fields["first_callable_period"]
     express = first.ok and first.value == 0
     starts = [ti.text.find(f"情境分析{k}：") for k in SCENARIOS]
@@ -735,7 +776,8 @@ def _scenarios(fields: dict[str, ParsedField], ti: TextIndex, assumed: list[Scen
         where = f"第一章第 16 項情境分析{k}"
         lo, hi = (bounds[n - 1], bounds[n]) if found else (-1, -1)
         full = n == 1 and express
-        coupon = _one_match(ti, lo, hi, SCENARIO_FIRST_FULL_COUPON if full else SCENARIO_COUPON, f"{where}配息金額行")
+        pattern = SCENARIO_FIRST_FULL_COUPON if full else SCENARIO_COUPON if n == 1 else later
+        coupon = _one_match(ti, lo, hi, pattern, f"{where}配息金額行")
         mentions = [
             (
                 "scenario_coupon_mentions",
@@ -765,7 +807,7 @@ def _scenarios(fields: dict[str, ParsedField], ti: TextIndex, assumed: list[Scen
                     number,
                 ),
             ]
-        if n > 1:
+        if n > 1 and wording.later_months:
             mentions.append(
                 (
                     "scenario_months_mentions",
@@ -778,7 +820,7 @@ def _scenarios(fields: dict[str, ParsedField], ti: TextIndex, assumed: list[Scen
             )
         for container, field, code, place, group, convert in mentions:
             lists[container].append(Occurrence(field, code, f"{where}{place}", coupon(field, group, convert)))
-        if n == 2 or n == 1 and not express:
+        if n in wording.annualized and not (n == 1 and express):
             annualized = _one_match(ti, lo, hi, SCENARIO_ANNUALIZED, f"{where}平均年化報酬率")
             field = f"scenario{n}_annualized_pct"
             occ = Occurrence(field, "scenario_annualized_return", where, annualized(field, 1, Decimal))

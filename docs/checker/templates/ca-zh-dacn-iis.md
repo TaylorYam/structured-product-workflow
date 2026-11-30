@@ -5,7 +5,7 @@
 - 範本代號：`ca-zh-dacn-iis`
 - 對應說明書範本：[`ca-zh-dacn-pd`](ca-zh-dacn.md)；一檔商品一份說明書＋一份投資人須知（[ADR 0007](../adr/0007-iis-paired-with-term-sheet.md)）
 - 依據：2026-11-30 對 3 份真實樣本（CD1-IIS～CD3-IIS，與說明書 CD1～CD3 同商品）的探勘與開發者螢光標記（workflow #600）。**作業人員獨立標記不做**（同 DACN 第一、二波）
-- 狀態：規格（workflow #600）；實作另開 PR
+- 狀態：已實作（workflow #600）
 
 > 真實樣本與擷取文字只放在被 Git 忽略的資料夾。本文件的數值範例都是虛構的；樣本代號與真實商品代號的對照只存在本機（`data/tmp/dacn_wave3/ca/sample_map.txt`）。
 
