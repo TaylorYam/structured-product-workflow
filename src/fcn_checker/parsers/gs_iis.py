@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from decimal import Decimal
 
@@ -107,7 +107,22 @@ def body(lines: Sequence[Line]) -> list[Line]:
     return [ln for ln in compat_normalized(lines) if not re.fullmatch(PAGE, ln.text.strip())]
 
 
-def detect(lines: Sequence[Line]) -> DetectionResult:
+def cover_names(lines: Sequence[Line]) -> tuple[str, str]:
+    """封面中文名稱（`中文投資人須知(專業投資人)` 與 `（TDCC商品代號為` 之間）與全文（去空白；英文名稱條件看全文）。"""
+    text = TextIndex(body(lines)).text
+    m = re.search(r"中文投資人須知\(專業投資人\)(.+?)（TDCC商品代號為", text)
+    return (m[1] if m else ""), text
+
+
+def fcn_name_problems(zh: str, text: str) -> list[str]:
+    """GS FCN 投資人須知的名稱條件：全文有英文名稱 `gs.NAME_EN_MARK`（去空白）。"""
+    return [] if squash(gs.NAME_EN_MARK) in text else [f"封面英文名稱沒有「{gs.NAME_EN_MARK}」"]
+
+
+def detect(
+    lines: Sequence[Line], name_problems: Callable[[str, str], list[str]] = fcn_name_problems
+) -> DetectionResult:
+    """範本辨識（範本規格 §6）；名稱條件由 `name_problems(中文名稱, 全文)` 給（DACN 另有名稱，workflow #601）。"""
     lines = body(lines)
     text = TextIndex(lines).text
     head = [squash(x.text) for x in lines[:2]]
@@ -123,7 +138,7 @@ def detect(lines: Sequence[Line]) -> DetectionResult:
             gs.ISSUER_ZH in zh and zh.endswith("（無擔保）（不保本）"),
             f"封面中文名稱沒有「{gs.ISSUER_ZH}」或不是以「（無擔保）（不保本）」結尾",
         ),
-        (squash(gs.NAME_EN_MARK) in text, f"封面英文名稱沒有「{gs.NAME_EN_MARK}」"),
+        *((False, x) for x in name_problems(zh, text)),
         ("（商品種類:" in text, "封面找不到「（商品種類:…）」"),
         (f"一.相關機構1.發行機構:{gs.ISSUER_ZH}" in text, f"相關機構第 1 點的發行機構不是 {gs.ISSUER_ZH}"),
         (iis.in_order(text, SECTIONS), "段落標題不完整或順序不符：" + "、".join(SECTIONS)),
@@ -218,7 +233,17 @@ def _repeated(ti: TextIndex, fields: dict[str, ParsedField]) -> None:
     )
 
 
-def read(lines: Sequence[Line]) -> iis.IisSheet:
+def price_region(text_lines: Sequence[Line]) -> list[Line]:
+    """二. 1.(10) 連結標的資產到 (11) 之間的行（價格表）；找不到時空清單。"""
+    a = next((i for i, ln in enumerate(text_lines) if squash(ln.text).startswith("(10)連結標的資產")), None)
+    b = next(
+        (i for i, ln in enumerate(text_lines) if a is not None and i > a and squash(ln.text).startswith("(11)")), None
+    )
+    return list(text_lines[a + 1 : b]) if a is not None and b is not None else []
+
+
+def read(lines: Sequence[Line], table_spec: price_table.TableSpec = PRICE_TABLE) -> iis.IisSheet:
+    """讀出投資人須知欄位；`table_spec` 是二. 1.(10) 價格表（DACN 多一欄應計執行價格，workflow #601）。"""
     text_lines = body(lines)
     ti = TextIndex(text_lines)
     fields: dict[str, ParsedField] = {
@@ -266,12 +291,7 @@ def read(lines: Sequence[Line]) -> iis.IisSheet:
         ),
     )
     _repeated(ti, fields)
-    a = next((i for i, ln in enumerate(text_lines) if squash(ln.text).startswith("(10)連結標的資產")), None)
-    b = next(
-        (i for i, ln in enumerate(text_lines) if a is not None and i > a and squash(ln.text).startswith("(11)")), None
-    )
-    region = text_lines[a + 1 : b] if a is not None and b is not None else []
-    table = price_table.read("underlying_table", region, PRICE_TABLE)
+    table = price_table.read("underlying_table", price_region(text_lines), table_spec)
     fields["underlyings"] = price_table.underlyings(table)
     fields["underlying_prices"] = price_table.price_rows(table)
     for col, key in (("strike", "strike_pct"), ("ko", "ko_pct"), ("ki", "ki_pct")):

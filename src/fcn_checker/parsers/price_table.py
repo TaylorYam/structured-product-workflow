@@ -71,12 +71,19 @@ ANCHOR_WORDS = {"number": "列號", "ticker": "彭博代碼", "price": "執行�
 @dataclass(frozen=True)
 class Column:
     """價格欄：`key`（strike／ko／ki）與表頭關鍵字；`required` 的欄表頭沒有時讀不出；`pct_optional` 的欄表頭可以沒寫
-    百分比（`PriceTable.pcts` 就不含該欄）。也用來宣告其他文字欄（`TableSpec.texts`，不看 `pct_optional`）。"""
+    百分比（`PriceTable.pcts` 就不含該欄）。也用來宣告其他文字欄（`TableSpec.texts`，不看 `pct_optional`）。
+    `exclude` 不空時，含這段字的表頭格不算這一欄（另一欄的表頭包含本欄關鍵字時用，例：GS DACN `應計執行價格` 含
+    `執行價格`，workflow #601）。"""
 
     key: str
     word: str
     required: bool = True
     pct_optional: bool = False
+    exclude: str = ""
+
+    def heads(self, text: str) -> bool:
+        """表頭格文字 `text` 是不是這一欄。"""
+        return self.word in text and not (self.exclude and self.exclude in text)
 
 
 @dataclass(frozen=True)
@@ -563,7 +570,7 @@ def _columns(
     out: dict[str, list[Line]] = {}
     pcts: dict[str, Decimal] = {}
     for col in spec.columns:
-        hit = [c for c in cells if col.word in _text(c)]
+        hit = [c for c in cells if col.heads(_text(c))]
         if not hit and not col.required:
             continue
         out[col.key] = _one(hit, col.word, header, spec)
@@ -614,7 +621,7 @@ def _others(cells: list[list[Line]], header: list[Line], spec: TableSpec) -> lis
     """價格欄、代碼欄以外的表頭格；`TableSpec.texts` 宣告的欄標上它的 key。"""
     keyed: dict[int, str] = {}
     for col in spec.texts:
-        hit = [c for c in cells if col.word in _text(c)]
+        hit = [c for c in cells if col.heads(_text(c))]
         if hit or col.required:
             keyed[id(_one(hit, col.word, header, spec))] = col.key
     return [(keyed.get(id(c)), c) for c in cells]

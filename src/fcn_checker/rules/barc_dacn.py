@@ -16,7 +16,6 @@ from decimal import ROUND_HALF_UP, Decimal
 from ..parsers.barc_dacn import Coupon, ScenarioCalc
 from ..parsers.barc_schedule import ScheduleRow
 from ..schema import CheckResult, Evidence
-from ..schema import CheckStatus as S
 from . import barc, dacn, kit
 from .kit import IssuerContext
 
@@ -66,35 +65,15 @@ CALC_CASES = (
 )
 
 
+BARRIER = dacn.BarrierColumn(
+    "doc.coupon_barrier", "第 15 條價格表", "配息門檻", "第 14 條「配息門檻」定義句", "最初價格"
+)
+
+
 def coupon_barrier(ctx: IssuerContext) -> list[CheckResult]:
     """§15 價格表配息門檻欄：欄頭 % = §14 配息門檻定義句；每列配息門檻價格 = 最初價格 × %，四捨五入（half-up）到 4 位
     （核對規則 §3.4）。"""
-    f = ctx.ts.f
-    pct, table, rows, uls = f("coupon_barrier_pct"), f("price_table"), f("underlying_prices"), f("underlyings")
-    rid = "doc.coupon_barrier"
-    head = kit.doc_check(ctx, rid, "coupon_barrier_head", "第 15 條價格表配息門檻欄頭 %", pct, table)
-    if (problem := head.blocked) is not None:
-        return [problem]
-    lines = table.value.head_lines.get("barrier", ())
-    shown = table.value.pcts.get("barrier")
-    out = [
-        head.compare(
-            pct.value,
-            shown,
-            fail=S.MISMATCH if shown is not None else S.REVIEW_REQUIRED,
-            reason="document_inconsistent" if shown is not None else "document_missing",
-            evidence=[*pct.evidence, *map(Evidence.of, lines)],
-            fail_message="須等於第 14 條「配息門檻」定義句的 %" if shown is not None else "欄頭讀不到 %",
-        )
-    ]
-    whole = kit.doc_check(ctx, rid, "coupon_barrier_prices", "第 15 條價格表配息門檻價格", pct, rows)
-    if (problem := whole.blocked) is not None:
-        return [*out, problem]
-    for i, row in enumerate(rows.value, start=1):
-        label = uls.value[i - 1] if uls.ok and i <= len(uls.value) else f"第 {i} 檔標的"
-        check = kit.doc_check(ctx, rid, f"{label} 配息門檻價格", f"UL_{i} 配息門檻價格", pct)
-        out.append(dacn.barrier_price(check, row, pct, f"第 15 條價格表第 {i} 列讀不到配息門檻價格", "最初價格"))
-    return out
+    return dacn.barrier_column(ctx, BARRIER)
 
 
 def observation_starts(ctx: IssuerContext) -> CheckResult:

@@ -36,6 +36,7 @@ FAMILY_SPECS = {
     "CA": [("ca_synth", "Spec"), ("ca_synth", "SbSpec"), ("ca_synth", "BenSpec"), ("ca_synth", "StepdownSpec")],
     "DBS": [("dbs_synth", "Spec"), ("dbs_synth", "DacnSpec")],
     "UBS": [("ubs_synth", "Spec"), ("ubs_synth", "DacnSpec")],
+    "GS": [("gs_synth", "Spec"), ("gs_synth", "DacnSpec")],
 }
 
 

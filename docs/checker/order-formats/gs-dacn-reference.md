@@ -1,7 +1,7 @@
 # 下單資料格式：GS DACN（參考條件表）
 
 - 設定檔：所有上手共用的 [`config/reference_sheet.toml`](../../../config/reference_sheet.toml)
-- 狀態：規格（workflow #601）。共用的版面、配對、回填規則見[參考條件表格式](reference-sheet.md)；和 [GS 下單資料格式](gs-fcn-reference.md)（FCN）相同的不重寫，本文件只寫 DACN 的差異
+- 狀態：已實作（workflow #601）。共用的版面、配對、回填規則見[參考條件表格式](reference-sheet.md)；和 [GS 下單資料格式](gs-fcn-reference.md)（FCN）相同的不重寫，本文件只寫 DACN 的差異
 
 ## 1. 結構
 
@@ -44,5 +44,5 @@
 
 ## 6. 探勘時發現的表上狀況（2026-11-30）
 
-- GD1 總表的天期、K／KI %、KI 型態、Non-Call、配息門檻和說明書相同（人工比對）；整列逐欄比對與比價日填法在實作 PR 的試跑確認。
+- GD1 總表的天期、K／KI %、KI 型態、Non-Call、配息門檻和說明書相同；實作 PR 的試跑整列逐欄比對與比價日填法都通過（[核對規則](../rules/gs-dacn-check-rules.md) §6）。
 - 總表的 `配息門檻(%)` = 說明書應計執行價格 % = `K(%)`。

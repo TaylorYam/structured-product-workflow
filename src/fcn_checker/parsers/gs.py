@@ -111,7 +111,7 @@ PRICE_TABLE = price_table.TableSpec(
     where="第一章第 15 項價格表",
     initial="初始參考價格",
     columns=(
-        price_table.Column("strike", "執行價格"),
+        price_table.Column("strike", "執行價格", exclude="應計執行價格"),  # DACN 多一欄應計執行價格（workflow #601）
         price_table.Column("ko", "提前出場價格"),
         price_table.Column("ki", "下限觸發價格", required=False),
     ),
@@ -186,8 +186,21 @@ def _item_value(items: dict[int, RawText], n: int, label: str) -> str:
 # ---------------------------------------------------------------- 辨識
 
 
-def detect(lines: Sequence[Line]) -> DetectionResult:
-    """範本辨識（範本規格 §8）：全部條件成立才是 GS 說明書。"""
+def fcn_name_problems(zh: str, en: str) -> list[str]:
+    """GS FCN 的名稱條件（範本規格 §8 條件 3）：英文名稱有 `NAME_EN_MARK`（去空白）。"""
+    return [] if squash(NAME_EN_MARK) in en else [f"第 2 項商品英文名稱沒有「{NAME_EN_MARK}」"]
+
+
+def names(lines: Sequence[Line]) -> tuple[str, str]:
+    """第 1、2 項中英文名稱（去空白；讀不到時是空字串）。"""
+    items = cover_items(document(lines).before_chapter1())
+    return squash(_item_value(items, 1, "商品中文名稱")), squash(_item_value(items, 2, "商品英文名稱"))
+
+
+def detect(
+    lines: Sequence[Line], name_problems: Callable[[str, str], list[str]] = fcn_name_problems
+) -> DetectionResult:
+    """範本辨識（範本規格 §8）：全部條件成立才是 GS 說明書；名稱條件由 `name_problems` 給（DACN 另有名稱，workflow #601）。"""
     doc = document(lines)
     cover = doc.before_chapter1()
     items = cover_items(cover)
@@ -203,7 +216,7 @@ def detect(lines: Sequence[Line]) -> DetectionResult:
             "前兩行不是「中文產品說明書」「受託機構商品代號為…」",
         ),
         (ISSUER_ZH in zh and "（TDCC商品代號為" in zh, f"第 1 項商品中文名稱沒有「{ISSUER_ZH}」與「（TDCC商品代號為」"),
-        (squash(NAME_EN_MARK) in en, f"第 2 項商品英文名稱沒有「{NAME_EN_MARK}」"),
+        *((False, x) for x in name_problems(zh, en)),
         (issuer.startswith(squash(ISSUER)), f"第 7 項發行機構不是 {ISSUER}"),
         (all(n in doc.chapters for n in CHAPTER_NAMES), "章名不是「第一章:商品基本資料」…「第六章:定義」或六章不完整"),
         (set(range(1, ARTICLES + 1)) <= set(arts), f"第一章條號 1–{ARTICLES} 不連續"),
@@ -225,8 +238,26 @@ class GsTermSheet(ParsedTermSheet):
     repeated: dict[str, list[Mention]]
 
 
-def read(lines: Sequence[Line]) -> GsTermSheet:
+@dataclass(frozen=True)
+class Variant:
+    """同一個骨架的寫法差異（GS FCN 用預設值；GS DACN 見 parsers/gs_dacn.py，workflow #601）。
+
+    price_table：第 15 項價格表；scenario_coupon：情境配息金額算式（第 1 組面額、第 3 組年利率）；pricing_articles：期初
+    定價那一句所在的條（DACN 移到第 14 項）；skip_annualized：平均年化報酬率不交出的情境（DACN 情境 3 只拿一半區間
+    累計配息，≠ 年利率）。"""
+
+    price_table: price_table.TableSpec
+    scenario_coupon: str = SCENARIO_COUPON
+    pricing_articles: tuple[int, ...] = (15,)
+    skip_annualized: tuple[int, ...] = ()
+
+
+FCN = Variant(PRICE_TABLE)
+
+
+def read(lines: Sequence[Line], variant: Variant | None = None) -> GsTermSheet:
     """讀出標準欄位與 GS 規則需要的專屬資料（範本辨識另由 `detect` 負責，不在這裡重做）。"""
+    variant = variant or FCN
     doc = document(lines)
     arts = doc.articles(1)
     cover = doc.before_chapter1()
@@ -268,7 +299,10 @@ def read(lines: Sequence[Line]) -> GsTermSheet:
     fields.put("coupon_pa_pct", art14, COUPON, Decimal)
     fields["monthly_coupon_pct"] = capture_group(art14, COUPON, 2, "monthly_coupon_pct", Decimal)
 
-    _article15(fields, article(15))
+    _article15(fields, article(15), variant.price_table)
+    if variant.pricing_articles != (15,):
+        pricing = [ln for n in variant.pricing_articles for ln in article(n)]
+        fields["initial_pricing"] = initial_pricing(TextIndex(pricing), pricing)
     _article16(fields, article(16))
     _schedule(fields)
     scenario_coupon, strike_pct = _article17(fields, article(17))
@@ -279,8 +313,18 @@ def read(lines: Sequence[Line]) -> GsTermSheet:
     ch4 = doc.articles(4)
     ch4_art = {n: doc.span_lines(ch4.get(n)) for n in (2, 5, 9)}
     ch3 = doc.chapter_lines(3)
-    repeated, scenario_coupons, scenario_denoms = _repeated(article, ch4_art, ch3)
-    annualized = _scenario_mentions(article(17), SCENARIO_ANNUALIZED, "平均年化報酬率", Decimal, (1, 2, 3))
+    repeated, scenario_coupons, scenario_denoms = _repeated(article, ch4_art, ch3, variant.scenario_coupon)
+    annualized = [
+        m
+        for m in _scenario_mentions(
+            article(17),
+            SCENARIO_ANNUALIZED,
+            "平均年化報酬率",
+            Decimal,
+            [k for k in (1, 2, 3) if k not in variant.skip_annualized],
+        )
+        if not any(f"情境 {k} " in m.where for k in variant.skip_annualized)
+    ]
     fields["scenario_params"] = standard_fields.occurrences(  # 共用情境規則（Issue #294）
         "scenario_params",
         [
@@ -384,13 +428,8 @@ def date_table(art13: list[Line]) -> ParsedField:
 # ---------------------------------------------------------------- 第 15 項
 
 
-def _article15(fields: FieldsBuilder, art15: list[Line]) -> None:
-    """定義（執行價格／下限觸發價格之 %、初始參考價格）、KI 型態、連結標的價格表、最低保證收益率。"""
-    ti = TextIndex(art15)
-    for key, label in (("strike_def_pct", "執行價格"), ("ki_def_pct", "下限觸發價格")):
-        fields.put(key, art15, rf"「{label}{OPT_I}」[:：]初始參考價格{OPT_I}之" + PCT, Decimal)
-    fields["ki_type"] = ki_type(ti, art15)
-    fields["initial_pricing"] = initial_pricing(ti, art15)
+def price_region(art15: Sequence[Line]) -> list[Line]:
+    """第 15 項「連結標的價格表」到 (2)（人民幣商品是「連結標的匯率表」）之間的行；找不到時空清單。"""
     a = next((i for i, ln in enumerate(art15) if squash(ln.text) == "連結標的價格表"), None)
     b = next(
         (
@@ -399,10 +438,18 @@ def _article15(fields: FieldsBuilder, art15: list[Line]) -> None:
             if a is not None and i > a and squash(ln.text).startswith(("(2)", "連結標的匯率表"))
         ),
         None,
-    )  # 人民幣商品價格表後接「連結標的匯率表」
-    table = price_table.read(
-        "underlying_table", art15[a + 1 : b] if a is not None and b is not None else [], PRICE_TABLE
     )
+    return list(art15[a + 1 : b]) if a is not None and b is not None else []
+
+
+def _article15(fields: FieldsBuilder, art15: list[Line], spec: price_table.TableSpec) -> None:
+    """定義（執行價格／下限觸發價格之 %、初始參考價格）、KI 型態、連結標的價格表、最低保證收益率。"""
+    ti = TextIndex(art15)
+    for key, label in (("strike_def_pct", "執行價格"), ("ki_def_pct", "下限觸發價格")):
+        fields.put(key, art15, rf"「{label}{OPT_I}」[:：]初始參考價格{OPT_I}之" + PCT, Decimal)
+    fields["ki_type"] = ki_type(ti, art15)
+    fields["initial_pricing"] = initial_pricing(ti, art15)
+    table = price_table.read("underlying_table", price_region(art15), spec)
     fields["underlying_table"] = table
     _table_fields(fields, table)
     m = r"\(2\)最低保證收益率[:：]首(\d*)個觀察期間年利率" + PCT
@@ -697,14 +744,14 @@ def _scenario_mentions(
 
 
 def _repeated(
-    article: Callable[[int], list[Line]], ch4: dict[int, list[Line]], ch3: list[Line]
+    article: Callable[[int], list[Line]], ch4: dict[int, list[Line]], ch3: list[Line], scenario_coupon: str
 ) -> tuple[dict[str, list[Mention]], list[Mention], list[Mention]]:
     """重複寫出的面額、到期買回 %、情境申購單位數與初始投資金額、天期；另回傳情境各配息金額算式的年利率與情境裡的
     每單位面額（交給共用情境規則）。"""
     art17 = article(17)
     scenario_denoms = [
         *pattern_mentions(art17, DENOM_MENTION, "第一章第 17 項情境假設初始投資金額的每單位面額", number),
-        *_scenario_mentions(art17, SCENARIO_COUPON, "配息金額算式的每單位面額", number, (1, 2, 3, 4)),
+        *_scenario_mentions(art17, scenario_coupon, "配息金額算式的每單位面額", number, (1, 2, 3, 4)),
         *_scenario_mentions(art17, SCENARIO_PAR, "總報酬率算式的每單位面額", number, (1, 2, 3)),
     ]
     denom = [
@@ -741,7 +788,7 @@ def _repeated(
             *pattern_mentions(ch4[2], TENOR_FEE, "第四章第 2 項通路服務費說明「於N個月間」", int),
         ],
     }
-    coupons = _scenario_mentions(art17, SCENARIO_COUPON, "配息金額算式的年利率", Decimal, (1, 2, 3, 4), group=3)
+    coupons = _scenario_mentions(art17, scenario_coupon, "配息金額算式的年利率", Decimal, (1, 2, 3, 4), group=3)
     return repeated, coupons, scenario_denoms
 
 

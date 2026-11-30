@@ -70,7 +70,7 @@ UBS DACN 的文件（workflow #549 已實作）：[說明書範本](templates/ub
 
 MS DACN 的文件（workflow #550 已實作）：[說明書範本](templates/ms-zh-dacn.md)、[投資人須知範本](templates/ms-zh-dacn-iis.md)、[參考條件表對照](order-formats/ms-dacn-reference.md)、[核對規則](rules/ms-dacn-check-rules.md)（只支援現行版範本；名稱 `區間累積配息`／`Range Accrual`，靠第 15 項 n(j) 比執行價辨識，配息門檻 = 執行價；KO 每日＋記憶式、2～4 檔標的、KI 到期、美元、保證 1 期；KI 每期觀察（MKI）在 MS 的不支援樣態清單，停止條件核對、不能人工放行；其他沒有樣本的型態轉人工；情境二～四用文件寫的 n/M 驗算區間計息每期配息與損益加總（workflow #578；n/M 本身不核，最後一步讀不出、M 是 0 或損益裡的區間計息項對不上轉人工）；依假設算出的年化報酬率不核）。
 
-GS DACN 的文件（workflow #601 規格，實作另開 PR；實作前照未開放商品轉人工核對）：[說明書範本](templates/gs-zh-dacn.md)、[投資人須知範本](templates/gs-zh-dacn-iis.md)、[參考條件表對照](order-formats/gs-dacn-reference.md)、[核對規則](rules/gs-dacn-check-rules.md)（只支援現行版範本；名稱 `區間累計配息`／`Range Accrual`，靠第 14 項 n 比「應計執行價格」辨識，配息門檻 = 應計執行價格 %；KO 每日＋記憶式、多標的、KI 無／到期、美元；保證期數 = Non-Call（樣本 1、2 期）；KI 每期觀察（MKI）在 GS 的不支援樣態清單；其他沒有樣本的型態轉人工；情境配息表用文件寫的 n/N 驗算固定列、區間累計列與配息總額；情境 3 的平均年化報酬率不核）。
+GS DACN 的文件（workflow #601，已實作、已開放自動核對）：[說明書範本](templates/gs-zh-dacn.md)、[投資人須知範本](templates/gs-zh-dacn-iis.md)、[參考條件表對照](order-formats/gs-dacn-reference.md)、[核對規則](rules/gs-dacn-check-rules.md)（只支援現行版範本；名稱 `區間累計配息`／`Range Accrual`，靠第 14 項 n 比「應計執行價格」辨識，配息門檻 = 應計執行價格 %；KO 每日＋記憶式、多標的、KI 無／到期、美元；保證期數 = Non-Call（樣本 1、2 期）；KI 每期觀察（MKI）在 GS 的不支援樣態清單；其他沒有樣本的型態轉人工；情境配息表用文件寫的 n/N 驗算固定列、區間累計列與配息總額；情境 3 的平均年化報酬率不核）。
 
 ## 目前設定明確不支援的樣態
 

@@ -119,6 +119,7 @@ SYNTH_SPECS = [
     ("dbs_synth", "Spec"),
     ("dbs_synth", "DacnSpec"),
     ("gs_synth", "Spec"),
+    ("gs_synth", "DacnSpec"),
     ("hsbc_synth", "Spec"),
     ("hsbc_synth", "SbSpec"),
     ("hsbc_synth", "BenSpec"),

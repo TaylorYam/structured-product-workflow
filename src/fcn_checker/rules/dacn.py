@@ -14,7 +14,7 @@ from decimal import ROUND_DOWN, ROUND_HALF_UP, ROUND_UP, Decimal
 from typing import Any
 
 from ..investor_sheet import read_iis
-from ..schema import CheckResult, Item, ParsedField
+from ..schema import CheckResult, Evidence, Item, ParsedField
 from ..schema import CheckStatus as S
 from ..standard_fields import PriceRow
 from . import kit
@@ -185,6 +185,55 @@ def barrier_price(
         tolerance="四捨五入（half-up）到 4 位",
         message=f"{initial} {base} × {pct.value}%",
     )
+
+
+@dataclass(frozen=True)
+class BarrierColumn:
+    """說明書價格表的配息門檻欄（`barrier`）用字：`rid`、表的位置（例「第 15 條價格表」）、欄名（例「配息門檻」）、
+    欄頭 % 須等於的定義（錯訊用）、期初價格的稱呼與價格表的讀出欄位名（BARC `price_table`、GS `underlying_table`）。"""
+
+    rid: str
+    table: str
+    column: str
+    definition: str
+    initial: str
+    table_field: str = "price_table"
+
+    @property
+    def price(self) -> str:
+        """每列價格的稱呼（欄名已是「…價格」時不再加，例 GS「應計執行價格」）。"""
+        return self.column if self.column.endswith("價格") else f"{self.column}價格"
+
+
+def barrier_column(ctx: IssuerContext, spec: BarrierColumn) -> list[CheckResult]:
+    """說明書價格表配息門檻欄：欄頭 % = 配息門檻定義的 %；每列價格 = 期初價格 × %，四捨五入（half-up）到 4 位（BARC、GS
+    DACN 核對規則 §3.4）。"""
+    f = ctx.ts.f
+    pct, table, rows, uls = f("coupon_barrier_pct"), f(spec.table_field), f("underlying_prices"), f("underlyings")
+    rid, where = spec.rid, f"{spec.table}{spec.column}"
+    head = kit.doc_check(ctx, rid, "coupon_barrier_head", f"{where}欄頭 %", pct, table)
+    if (problem := head.blocked) is not None:
+        return [problem]
+    lines = table.value.head_lines.get("barrier", ())
+    shown = table.value.pcts.get("barrier")
+    out = [
+        head.compare(
+            pct.value,
+            shown,
+            fail=S.MISMATCH if shown is not None else S.REVIEW_REQUIRED,
+            reason="document_inconsistent" if shown is not None else "document_missing",
+            evidence=[*pct.evidence, *map(Evidence.of, lines)],
+            fail_message=f"須等於{spec.definition}的 %" if shown is not None else "欄頭讀不到 %",
+        )
+    ]
+    whole = kit.doc_check(ctx, rid, "coupon_barrier_prices", f"{spec.table}{spec.price}", pct, rows)
+    if (problem := whole.blocked) is not None:
+        return [*out, problem]
+    for i, row in enumerate(rows.value, start=1):
+        label = uls.value[i - 1] if uls.ok and i <= len(uls.value) else f"第 {i} 檔標的"
+        check = kit.doc_check(ctx, rid, f"{label} {spec.price}", f"UL_{i} {spec.price}", pct)
+        out.append(barrier_price(check, row, pct, f"{spec.table}第 {i} 列讀不到{spec.price}", spec.initial))
+    return out
 
 
 # ---------------------------------------------------------------- 情境試算的 n/M 配息（路線圖 #575）
