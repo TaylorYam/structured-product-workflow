@@ -63,7 +63,7 @@
 | 保證期數 = Non-Call | 第 9 項 (a) `固定配息金額：於配息期(1)`（只寫第 1 期 → g = 1）= 第 9 項 (b) `自動提前出場觀察日：自第k 個配息期結束日` 推得的 Non-Call（DACN 共用 `doc.guaranteed_periods`）；其他寫法沒有樣本 → 讀不到、轉人工覆核 |
 | 區間累積期別範圍 | 第 9 項 (a) `區間累積配息金額：於配息期(a~N)` 的 a = g + 1、N = 天期（`doc.coupon_periods`，DACN 另一筆；同 MS DACN `j 係為a 至N`） |
 | 第 15 項 (4) | `第一個月` → 月數 = Non-Call（同 CA FCN） |
-| 第 16 項基本假設 | `第1 個配息期：固定配息` 的期數 = g、`第a~N 個配息期：區間累積配息` 的 a~N = 第 9 項 (a)（`doc.scenario_guaranteed_periods`、`doc.coupon_periods`） |
+| 第 16 項基本假設 | `第1 個配息期：固定配息` 的期數 = g、`第a~N 個配息期：區間累積配息` 的 a~N = 第 9 項 (a)（`doc.scenario_guaranteed_periods`、`doc.coupon_periods`；實作和第 9 項 (a) 一樣直接比 g + 1 到天期，第 9 項 (a) 寫錯時只判第 9 項那一筆，不連帶判第 16 項） |
 | 第 16 項情境二、三 | `第 1 個月固定配息金額` 的 1 = g（每個情境一筆，`doc.scenario_guaranteed_periods`）；`第 a~N 個月區間累積配息金額` 的 a = g + 1、N = 天期（取代 CA FCN 情境二、三 `第 1~n 個月` 的 n = 天期，共用 `scenario.params` 的配息月數）；寫法不同或找不到 → 讀不到、轉人工覆核 |
 | 投資人須知 | §3.8 |
 

@@ -188,27 +188,40 @@ def detect(lines: Sequence[Line]) -> DetectionResult:
 # ---------------------------------------------------------------- 讀出
 
 
-def _unique(ti: TextIndex, pattern: str, what: str, lo: int = 0, hi: int | None = None) -> re.Match[str] | str:
-    """`ti.text[lo:hi]` 裡 `pattern` 恰好一處時回傳比對結果，否則回傳說明。"""
+class Miss(NamedTuple):
+    """`_unique` 沒有恰好一處：說明與多處時各處的行（找不到時是空的）。"""
+
+    note: str
+    lines: list[Line]
+
+    def field(self, name: str) -> ParsedField:
+        """找不到為缺漏、多處為不合法（同 `ca._one_match`）。"""
+        return ParsedField.invalid(name, self.lines, self.note) if self.lines else ParsedField.missing(name, self.note)
+
+
+def _unique(ti: TextIndex, pattern: str, what: str, lo: int = 0, hi: int | None = None) -> re.Match[str] | Miss:
+    """`ti.text[lo:hi]` 裡 `pattern` 恰好一處時回傳比對結果，否則回傳 `Miss`。"""
     end = len(ti.text) if hi is None else hi
     hits = [m for m in ti.finditer(pattern) if lo <= m.start() < end]
     if len(hits) == 1:
         return hits[0]
-    return f"{what}找不到已知寫法" if not hits else f"{what}有 {len(hits)} 處"
+    if not hits:
+        return Miss(f"{what}找不到已知寫法", [])
+    return Miss(f"{what}有 {len(hits)} 處", [ln for m in hits for ln in ti.lines_for(m.start(), m.end())])
 
 
-def _field(ti: TextIndex, name: str, hit: re.Match[str] | str, build: Callable[[re.Match[str]], Any]) -> ParsedField:
+def _field(ti: TextIndex, name: str, hit: re.Match[str] | Miss, build: Callable[[re.Match[str]], Any]) -> ParsedField:
     """`_unique` 的結果 → 欄位：找不到為缺漏、多處為不合法。"""
-    if isinstance(hit, str):
-        return ParsedField.missing(name, hit)
+    if isinstance(hit, Miss):
+        return hit.field(name)
     return ParsedField.present(name, build(hit), ti.lines_for(hit.start(), hit.end()))
 
 
 def guaranteed(ti: TextIndex, name: str, where: str) -> ParsedField:
     """`固定配息金額：於配息期(1)` → 保證期數 g = 1；其他期別寫法沒有樣本 → 讀不到（範本規格 §3；投資人須知共用）。"""
     hit = _unique(ti, GUARANTEED, f"{where}「固定配息金額：於配息期(…)」")
-    if isinstance(hit, str):
-        return ParsedField.missing(name, hit)
+    if isinstance(hit, Miss):
+        return hit.field(name)
     lines = ti.lines_for(hit.start(), hit.end())
     g = GUARANTEED_PERIODS.get(hit[1])
     if g is None:

@@ -56,9 +56,6 @@ def wordings(j_range: str) -> tuple[tuple[str, str], ...]:
 WORDINGS = wordings(r"j係為\d+至\d+的數字，代表第\d+至\d+個配息觀察期間")
 
 
-missing_wordings = dacn.missing_wordings  # 依序找不到的固定寫法（各家 DACN 共用，parsers/dacn.py）
-
-
 def is_accrual(text: str) -> bool:
     """商品家族（區間累積配息，範本規格 §8 條件 2）。"""
     return all(re.search(p, text) for p in FAMILY)
@@ -89,7 +86,7 @@ def detect(lines: Sequence[Line]) -> DetectionResult:
 def version_problems(doc: Document, art15: TextIndex) -> list[str]:
     """現行版特徵（範本規格 §8）中不成立的項目：第 15 項 (2) 的七段固定寫法（依序）、第 14 項 (2) 讀得到交易日（只看寫法，
     不看早晚）。"""
-    out = missing_wordings(art15.text, WORDINGS, "第 15 項")
+    out = dacn.missing_wordings(art15.text, WORDINGS, "第 15 項")
     sub = doc.span_lines(doc.subitems(doc.articles(1).get(14)).get(2))
     if not capture("trade_date", TextIndex(sub), r"交易日：" + ms.D, parse_date).ok:
         out.append("第 14 項 (2) 讀不到交易日")

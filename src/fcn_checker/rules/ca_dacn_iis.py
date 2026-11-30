@@ -10,12 +10,9 @@ from __future__ import annotations
 from ..investor_sheet import read_iis
 from ..schema import CheckResult, Item
 from . import ca_iis, dacn
+from .ca_dacn import span
 from .iis import NO_TERM_SHEET, IisIssuerContext, ts_unavailable
 from .kit import Check
-
-
-def _span(value: tuple[int, int]) -> str:
-    return f"{value[0]}~{value[1]}"
 
 
 def coupon_periods(ctx: IisIssuerContext) -> CheckResult:
@@ -28,10 +25,10 @@ def coupon_periods(ctx: IisIssuerContext) -> CheckResult:
     ts = ctx.term_sheet.f(field) if ctx.term_sheet is not None else None
     if ts is None or not ts.ok:
         why = NO_TERM_SHEET if ts is None else f"同商品說明書讀不到「{name}」，無法比對"
-        return ts_unavailable(rid, field, name, why, _span(pf.value), document=ctx.document)
+        return ts_unavailable(rid, field, name, why, span(pf.value), document=ctx.document)
     return check.compare(
-        _span(ts.value),
-        _span(pf.value),
+        span(ts.value),
+        span(pf.value),
         message="須等於同商品說明書第 9 項 (a)「區間累積配息金額：於配息期(a~N)」的期別",
     )
 

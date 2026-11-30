@@ -71,7 +71,8 @@ def monthly_coupon(ctx: IssuerContext) -> list[CheckResult]:
     )
 
 
-def _span(value: tuple[int, int] | None) -> str | None:
+def span(value: tuple[int, int] | None) -> str | None:
+    """區間累積期別 (a, N) → `a~N`（投資人須知規則共用）。"""
     return f"{value[0]}~{value[1]}" if value else None
 
 
@@ -79,13 +80,13 @@ def coupon_periods(ctx: IssuerContext) -> list[CheckResult]:
     """區間累積期別 a~N：a = 保證期數 + 1、N = 天期；第 9 項 (a)、第 16 項基本假設、情境二、三各一筆（核對規則 §3.5）。"""
     f = ctx.ts.f
     g, tenor = f("coupon_guaranteed_periods"), f("tenor_months")
-    expected = _span((g.value + 1, tenor.value)) if g.ok and tenor.ok else None
+    expected = span((g.value + 1, tenor.value)) if g.ok and tenor.ok else None
     rid, message = "doc.coupon_periods", "區間累積配息期別須從保證期數 + 1 到天期"
     art9 = f("accrual_periods")
     places = [("第 9 項 (a)「區間累積配息金額：於配息期(a~N)」", art9), *f("scenario_accrual_places").value]
     return [
         kit.doc_check(ctx, rid, pf.name, f"{where}的期別", g, tenor, pf).compare(
-            expected, _span(pf.value) if pf.ok else None, fail_message=message
+            expected, span(pf.value) if pf.ok else None, fail_message=message
         )
         for where, pf in places
     ]

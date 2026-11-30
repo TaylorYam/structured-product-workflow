@@ -13,7 +13,7 @@ from collections.abc import Sequence
 
 from ..schema import DetectionResult, Evidence, Line
 from ..text import squash
-from . import iis, ms_dacn, ms_iis
+from . import dacn, iis, ms_dacn, ms_iis
 from .layout import TextIndex
 
 TEMPLATE_ID = "ms-zh-dacn-iis"
@@ -46,7 +46,7 @@ def detect(lines: Sequence[Line]) -> DetectionResult:
         failed.append("收益分配事項沒有區間累積配息的 {X%×n(j)/N(j)} 與比「執行價」的 n(j) 定義")
     if failed:
         return DetectionResult(False, failed, evidence, claimed=bool(zh) and ms_dacn.MARK in zh)
-    missing = ms_dacn.missing_wordings(income, WORDINGS, "收益分配事項")
+    missing = dacn.missing_wordings(income, WORDINGS, "收益分配事項")
     if missing:
         return DetectionResult(False, missing, evidence, unsupported=f"{OLD_VERSION}：{'；'.join(missing)}")
     return DetectionResult(True, [], evidence)

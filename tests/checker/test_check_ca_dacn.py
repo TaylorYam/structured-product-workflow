@@ -412,3 +412,69 @@ def test_accrual_coupon_rounds_half_up(tmp_path, written, expected):
         Edit("＝121.90 美元", f"＝{total} 美元", "ts.art16.二"),
     ]
     assert calc_problems(check(tmp_path, spec, edits=edits)) == expected
+
+
+def test_a_repeated_guaranteed_line_is_ambiguous_not_missing(tmp_path):
+    """第 9 項 (a) 的固定配息行出現兩處：讀不出唯一的保證期數 → 不合法（附兩處證據）、轉人工，不當成沒寫。"""
+    line = "固定配息金額：於配息期(1)，每單位（張）商品面額x「配息率」；"
+    r = check(tmp_path, edits=[Edit("其中，首次配息期自發行日(含)開始", line, "ts.art9")])
+    result = rule(r, "doc.guaranteed_periods")[0]
+    assert result.status == S.REVIEW_REQUIRED and "有 2 處" in result.message, result.message
+
+
+# ---------------------------------------------------------------- 審查補的反例（§7）
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        Edit(
+            "於配息期(1)，每單位（張）商品面額x「配息率」；",
+            "於配息期(1)，每單位（張）商品面額x「固定配息率」；",
+            "ts.art9",
+        ),
+        Edit("每單位（張）商品面額x「配息率」x (n/N)", "每單位（張）商品面額x「區間配息率」x (n/N)", "ts.art9"),
+        Edit(
+            "配息率：第1 個配息期：固定配息0.7500%；第2~6 個配息期：區間累積配息0.7500% x (n/N)",
+            "配息率：0.7500%(年化配息率為9.00%)",
+            "ts.art16",
+        ),
+    ],
+    ids=["fixed-segment", "accrual-segment", "art16-fcn-rate"],
+)
+def test_more_term_sheet_wordings_are_not_supported(tmp_path, edit):
+    ts, _ = check_pair(tmp_path, edits=[edit])
+    unsupported(ts)
+
+
+def test_article9_accrual_range_start_must_follow_guaranteed_periods(tmp_path):
+    """第 9 項 (a) 區間累積期別起點 ≠ g + 1：說明書只有第 9 項那一筆判錯，投資人須知和說明書不同。"""
+    ts, iis = check_pair(tmp_path, edits=[Edit("於配息期(2~6)，", "於配息期(3~6)，", "ts.art9")])
+    only(ts.report, "doc.coupon_periods")
+    assert [x.field for x in rule(ts.report, "doc.coupon_periods") if x.status == S.MISMATCH] == ["accrual_periods"]
+    only(iis.report, "iis.coupon_periods")
+
+
+def test_coupon_table_rate_must_be_reference_annual_over_twelve(tmp_path):
+    """參考條件表年利率正確、說明書配息表配息率寫錯：月配息率判錯（其他出處仍是原來的配息率，所以也和配息表不一致）。"""
+    r = check(tmp_path, edits=[Edit("0.7500%", "0.7600%", "ts.art9.coupon")])
+    assert [x.status for x in rule(r, "derive.monthly_coupon")] == [S.MISMATCH], problems(r)
+
+
+@pytest.mark.parametrize(
+    ("spec", "aspect"),
+    [(DacnSpec(market="JT", currency_zh="日圓", strike=Decimal("68.00")), "日圓")],
+    ids=["jpy"],
+)
+def test_non_usd_needs_review(tmp_path, spec, aspect):
+    r = check(tmp_path, spec)
+    variant = rule(r, "doc.template_variant")[0]
+    assert variant.status == S.REVIEW_REQUIRED and aspect in variant.message, variant.message
+
+
+def test_monthly_ki_is_an_unsupported_variant(tmp_path):
+    """KI 每期觀察（MKI）：CA 的不支援樣態清單（`ki_periodic`），在型態檢查前就轉人工、不能人工放行（#386）。"""
+    item = DACN_CHECKS.check_item(tmp_path, DacnSpec(ki="AM"), **{"KI(Freq)": "P"})
+    result = rule(item.report, "batch.variant")[0]
+    assert result.status == S.REVIEW_REQUIRED and "KI 每期觀察" in result.message, result.message
+    assert item.unsupported_variant and item.release_problem
