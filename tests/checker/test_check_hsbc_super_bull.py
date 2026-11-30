@@ -147,7 +147,7 @@ def test_other_term_sheet_wording_is_not_supported(tmp_path, edits):
     ts, _ = check_pair(tmp_path, S0, edits=edits)
     detect = rule(ts.report, "template.detect")[0]
     assert (detect.status, detect.reason_code) == (S.REVIEW_REQUIRED, "template_unsupported")
-    assert "寫法和現行版不同" in detect.message and "不能人工放行" in detect.message
+    assert "寫法和舊版、新版都不同" in detect.message and "不能人工放行" in detect.message
     assert ts.status_label == "不支援的範本版本" and ts.release_problem
 
 

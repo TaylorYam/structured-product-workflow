@@ -1,8 +1,8 @@
-"""本機 HSBC Super Bull 真實樣本（Issue #314）；交易資料不進 Git，CI 自動略過。測試碼不含真實商品代號或數值。
+"""本機 HSBC Super Bull 真實樣本（Issue #314、workflow #606）；交易資料不進 Git，CI 自動略過。測試碼不含真實商品代號或數值。
 
 樣本為說明書＋投資人須知成對（`real_data.SUPER_BULL`，和 BNP、CA 放同一個資料夾）。斷言與探勘結論一致
-（docs/checker/templates/hsbc-zh-super-bull.md §10、hsbc-zh-super-bull-iis.md §5）：5 份說明書與 5 份投資人須知都是現行版、
-辨識成 HSBC Super Bull、每個欄位都讀得到；沒有一份被認成 HSBC FCN。參考條件表要另外準備，整批核對的試跑結果記在 PR。
+（docs/checker/templates/hsbc-zh-super-bull.md §10、§11、hsbc-zh-super-bull-iis.md §5）：舊版 5 對、新版 1 對，都辨識成
+HSBC Super Bull、每個欄位都讀得到；沒有一份被認成 HSBC FCN。參考條件表要另外準備，整批核對的試跑結果記在 PR。
 """
 
 from collections import Counter
@@ -40,10 +40,12 @@ def documents():
     return out
 
 
-def test_samples_are_current_hsbc_super_bull(documents):
+def test_samples_are_supported_hsbc_super_bull(documents):
     seen = Counter((iis, r.actual) for iis, _, r, _ in documents)
-    assert seen == Counter({(False, HSBC_SUPER_BULL.template_id): 5, (True, HSBC_SUPER_BULL.iis.template_id): 5})
+    assert seen == Counter({(False, HSBC_SUPER_BULL.template_id): 6, (True, HSBC_SUPER_BULL.iis.template_id): 6})
     assert all(issuer is not HSBC for _, issuer, _, _ in documents), "沒有一份被認成 HSBC FCN"
+    versions = Counter(s.version.label for iis, _, _, s in documents if s is not None and not iis)
+    assert versions == Counter({"舊版": 5, "新版": 1})
 
 
 def test_every_field_of_the_samples_is_read(documents):
@@ -60,7 +62,7 @@ def test_every_field_of_the_samples_is_read(documents):
 def test_samples_follow_the_super_bull_terms(documents):
     """每期觀察、非記憶式、無 KI；比價日只填決定日月份與最後一期；Non-Call = 決定日的月數；情境三個都讀得到。"""
     term_sheets = [s for iis, _, _, s in documents if s is not None and not iis]
-    assert len(term_sheets) == 5
+    assert len(term_sheets) == 6
     for ts in term_sheets:
         f = ts.f
         assert (f("ko_observation").value, f("ko_memory").value, f("ki_type").value) == ("P", False, "none")

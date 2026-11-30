@@ -148,6 +148,11 @@ def test_expected_and_actual_give_the_verdict_and_tolerance(kw, lang, actual, ok
         ({"zh": "甲*乙"}, "「*」只能放在開頭"),
         ({"normalize_en": ["brackets"]}, "normalize_en 須是清單，可用的值：whitespace"),
         ({"normalize_zh": "brackets"}, "normalize_zh 須是清單"),
+        ({"zh": []}, "須是一個樣板字串，或樣板字串的清單"),
+        ({"zh": ["甲", ""]}, "須是一個樣板字串，或樣板字串的清單"),
+        ({"en": ["A", 1]}, "須是一個樣板字串，或樣板字串的清單"),
+        ({"zh": ["甲{tenor}", "乙*丙"]}, "「*」只能放在開頭"),  # 清單裡每個樣板都檢查語法
+        ({"zh": ["甲{tenor}", "乙{nope}"]}, "nope"),
     ],
 )
 def test_loader_rejects_legacy_keys_and_misplaced_syntax(kw, message):
@@ -210,3 +215,16 @@ def test_single_underlying_without_sample_goes_to_manual_review():
     assert (r.status, r.reason_code) == (S.REVIEW_REQUIRED, "variant_not_covered")
     r = _run(t, underlyings=("A US", "B US"), name_en="Basket Note")["name_en"]
     assert (r.status, r.message) == (S.PASS, "依審查標準名稱樣板與說明書天期、幣別、是否記憶式、標的數組出")
+
+
+def test_template_list_accepts_any_version_and_shows_the_one_that_matched():
+    """樣板清單（workflow #606）：任一版本的名稱相符就通過，顯示相符那一個；都不符 → 不一致，預期值列出全部。"""
+    t = tpl(**BASE, zh=["甲{tenor}個月{ccy_zh}舊乙", "甲{tenor}個月{ccy_zh}新乙"])
+    assert [e.name for e in t.expected_all("zh", values(t))] == ["甲6個月美元舊乙", "甲6個月美元新乙"]
+    assert t.expected("zh", values(t)).name == "甲6個月美元舊乙"
+    for name in ("甲6個月美元舊乙", "甲6個月美元新乙"):
+        r = _run(t, name_zh=name)["name_zh"]
+        assert (r.status, r.expected) == (S.PASS, name)
+        assert "符合任一範本版本的樣板即可" in r.tolerance
+    r = _run(t, name_zh="甲6個月美元乙")["name_zh"]
+    assert (r.status, r.expected) == (S.MISMATCH, "甲6個月美元舊乙 或 甲6個月美元新乙")

@@ -6,6 +6,7 @@
 - `{佔位符}`：天期、幣別與依說明書事實填入的字樣，見 `PLACEHOLDERS`。
 - 開頭 `*`：名稱前面多的字不核對，只比結尾（HSBC Super Bull 的「Maxi 」，#314）。
 - 結尾 `[…]`：這一段可有可無（UBS 英文名稱結尾的「（Non Principal Guaranteed, …）」，workflow #475）。
+- 樣板清單：`zh`／`en` 可寫成字串清單，同一商品幾個範本版本的名稱任一個相符就通過（HSBC Super Bull 新舊版，workflow #606）；每個樣板各自照上面的語法檢查。
 
 `*`、`[`、`]` 是樣板的保留字，只能用在上面兩個位置（一個樣板最多各一處、不能巢狀），載入時檢查；現有名稱都沒有這三個字，
 名稱本身真的出現時再加跳脫寫法。
@@ -100,7 +101,8 @@ class Expected(NamedTuple):
 
 @dataclass(frozen=True)
 class NameTemplate:
-    """一張名稱樣板表。`zh`／`en` 是含語法的樣板（見 module 說明），其餘是佔位符填入的字樣。"""
+    """一張名稱樣板表。`zh`／`en` 是含語法的樣板（見 module 說明），其餘是佔位符填入的字樣；`zh_more`／`en_more` 是樣板清單
+    第 2 個以後的樣板（其他範本版本的名稱，任一相符就通過）。"""
 
     zh: str
     en: str
@@ -138,16 +140,32 @@ class NameTemplate:
     digital_en: str = ""
     enhanced_zh: str = ""
     enhanced_en: str = ""
+    zh_more: tuple[str, ...] = ()
+    en_more: tuple[str, ...] = ()
+
+    def templates(self, lang: str) -> tuple[str, ...]:
+        """這個語言的全部樣板（樣板清單；只寫一個字串時只有一個）。"""
+        return (getattr(self, lang), *getattr(self, f"{lang}_more"))
 
     def placeholders(self, lang: str) -> frozenset[str]:
-        """樣板（zh／en，含可有可無的一段）用到的佔位符名稱。"""
-        return frozenset(name for _, name, _, _ in string.Formatter().parse(getattr(self, lang)) if name is not None)
+        """樣板（zh／en，含可有可無的一段與樣板清單的每一個）用到的佔位符名稱。"""
+        return frozenset(
+            name for tpl in self.templates(lang) for _, name, _, _ in string.Formatter().parse(tpl) if name is not None
+        )
 
     def expected(self, lang: str, values: Mapping[str, Any]) -> Expected:
-        """預期名稱。天期 1 個月時英文 `{tenor} Months`／`{tenor}Months` 改成單數 `Month`（只接受單數，Issue #343）。"""
-        p = split(getattr(self, lang))
-        body = re.sub(r"(\{tenor\}\s*)Months\b", r"\1Month", p.body) if values.get("tenor") == 1 else p.body
-        return Expected(body.format_map(values), p.optional.format_map(values), p.any_prefix)
+        """預期名稱（樣板清單的第一個）。天期 1 個月時英文 `{tenor} Months`／`{tenor}Months` 改成單數 `Month`（只接受單數，
+        Issue #343）。"""
+        return self.expected_all(lang, values)[0]
+
+    def expected_all(self, lang: str, values: Mapping[str, Any]) -> tuple[Expected, ...]:
+        """樣板清單每一個的預期名稱（依清單順序）。"""
+        out = []
+        for tpl in self.templates(lang):
+            p = split(tpl)
+            body = re.sub(r"(\{tenor\}\s*)Months\b", r"\1Month", p.body) if values.get("tenor") == 1 else p.body
+            out.append(Expected(body.format_map(values), p.optional.format_map(values), p.any_prefix))
+        return tuple(out)
 
     def ccy_text(self, iso: str) -> str:
         """{ccy} 的寫法：ISO 代碼，`ccy_aliases` 有寫時用別名（例：DBS 人民幣寫 RMB）；DBS、GS 的幣別代碼規則也用。"""
@@ -214,6 +232,15 @@ def _normalize(n: Mapping[str, Any], lang: str, where: str, default: frozenset[s
     return frozenset(v)
 
 
+def _templates(v: Any, where: str) -> tuple[str, ...]:
+    """`zh`／`en` 的值：一個字串，或至少一個字串的清單（樣板清單，workflow #606）。"""
+    if isinstance(v, str):
+        return (v,)
+    if isinstance(v, list) and v and all(isinstance(x, str) and x for x in v):
+        return tuple(v)
+    raise _fail(f"審查標準商品名稱樣板 {where} 須是一個樣板字串，或樣板字串的清單（同一商品不同範本版本的名稱）")
+
+
 def load(n: dict[str, Any], where: str) -> NameTemplate:
     """讀一張名稱樣板表（審查標準 `[issuer.<上手>.product_name]` 的讀法）。"""
     legacy = [k for k in LEGACY_KEYS if k in n]
@@ -223,9 +250,12 @@ def load(n: dict[str, Any], where: str) -> NameTemplate:
             + "；".join(f"{k} 請改成 {LEGACY_KEYS[k]}" for k in legacy)
             + "（Issue #488）"
         )
+    zh, en = _templates(n["zh"], f"{where}.zh"), _templates(n["en"], f"{where}.en")
     tpl = NameTemplate(
-        zh=n["zh"],
-        en=n["en"],
+        zh=zh[0],
+        en=en[0],
+        zh_more=zh[1:],
+        en_more=en[1:],
         memory_zh=n["memory_zh"],
         memory_en=n["memory_en"],
         normalize_zh=_normalize(n, "zh", where, DEFAULT_NORMALIZE_ZH),
@@ -237,7 +267,8 @@ def load(n: dict[str, Any], where: str) -> NameTemplate:
     if any(not (isinstance(k, str) and isinstance(v, str) and v) for k, v in tpl.ccy_aliases.items()):
         raise _fail(f"審查標準商品名稱樣板 {where}.ccy_aliases 須是 ISO 代碼 → 名稱用代碼的文字表")
     for lang in LANGS:
-        _syntax(getattr(tpl, lang), f"{where}.{lang}")
+        for t in tpl.templates(lang):
+            _syntax(t, f"{where}.{lang}")
         unknown = sorted(tpl.placeholders(lang) - PLACEHOLDERS)
         if unknown:
             raise _fail(

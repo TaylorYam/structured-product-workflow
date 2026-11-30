@@ -2,7 +2,8 @@
 沒有配息、到期公式、價格表表頭 %、情境分析重算。
 
 名稱與幣別沿用 HSBC FCN（rules/hsbc.py）；參考條件表欄位、價格推算、情境價格表與基本假設、審查標準與回填是各上手共用的
-規則。說明書內部規則不讀參考條件表。抓不到或寫法不在範本規格內一律轉人工覆核。
+規則。說明書內部規則不讀參考條件表。抓不到或寫法不在範本規格內一律轉人工覆核。舊版、新版（workflow #606）規則相同，錯訊與
+項目名稱用該版的字樣（`HsbcSuperBullTermSheet.version`）；新版另核對 KO% 定義句（`ko_definition`）。
 """
 
 from __future__ import annotations
@@ -10,8 +11,8 @@ from __future__ import annotations
 from dataclasses import replace
 from decimal import Decimal
 
-from ..parsers.hsbc_super_bull import TABLE_NAME, WORDS, HsbcSuperBullTermSheet
-from ..schema import CheckResult, Item
+from ..parsers.hsbc_super_bull import WORDS, HsbcSuperBullTermSheet, Version
+from ..schema import CheckResult, FieldStatus, Item
 from ..schema import CheckStatus as S
 from . import delivery, hsbc, kit, super_bull
 from .kit import Check, IssuerContext
@@ -21,13 +22,13 @@ NOT_COVERED = [
     *(x for x in hsbc.NOT_COVERED if x["rule_id"] not in ("doc.scenario_complex", "doc.scenario_other_annualized")),
     {
         "rule_id": "doc.template_variants",
-        "description": "只支援現行版範本（寫法不同轉人工覆核、不能放行）；單一標的、非美元、KO% ≠ K%、多個決定日轉人工覆核"
-        "（待樣本驗證）",
+        "description": "只支援舊版與新版範本（寫法不同或兩版混用轉人工覆核、不能放行）；單一標的、非美元、KO% ≠ K%、"
+        "多個決定日轉人工覆核（待樣本驗證）",
     },
     {
         "rule_id": "doc.super_bull_skipped",
-        "description": "第 11 條(1) 頻率句、(2) 定義段、第 15 條 (4)(7)～(10)、付款日的日期本身（只檢查順序）、決定日到付款日與"
-        "最後評價日到到期日的天數、情境的示意股價與條件句、第 18 條重印表的幣別與交易所欄不核對",
+        "description": "第 11 條(1) 頻率句與新版付款日句、(2) 定義段、第 15 條 (4)(7) 以後、付款日的日期本身（只檢查順序）、"
+        "決定日到付款日與最後評價日到到期日的天數、情境的示意股價與條件句、第 18 條重印表的幣別與交易所欄不核對",
     },
 ]
 
@@ -61,10 +62,11 @@ def scope(ctx: IssuerContext) -> CheckResult:
         issues.append("只有 1 檔標的")
     if ctx.std.currency_zh_to_iso.get(cz.value) != "USD":
         issues.append(f"計價幣別是{cz.value}")
+    v = _ts(ctx).version
     if ko.value != strike.value:
-        issues.append(f"自動提前贖回價 {ko.value}% 不等於執行價 {strike.value}%")
+        issues.append(f"{v.term}價 {ko.value}% 不等於執行價 {strike.value}%")
     if len(table.value) > 1:
-        issues.append(f"{TABLE_NAME}有 {len(table.value)} 列（多個決定日）")
+        issues.append(f"{v.table_name}有 {len(table.value)} 列（多個決定日）")
     return check.compare(
         None,
         None,
@@ -80,7 +82,7 @@ def scope(ctx: IssuerContext) -> CheckResult:
 
 
 def price_headers(ctx: IssuerContext) -> list[CheckResult]:
-    """第 12 條 (1) 表頭「(即期初股價的X%)」依欄名對：自動提前贖回價欄 = KO%、執行價欄 = K%（KO 欄在執行價欄前面）。"""
+    """第 12 條 (1) 表頭「(即期初股價的X%)」依欄名對：自動提前贖回價（到期價格）欄 = KO%、執行價欄 = K%（不看欄序）。"""
     table = ctx.ts.f("price_table")
     out = []
     for col in ("ko", "strike"):
@@ -95,13 +97,27 @@ def price_headers(ctx: IssuerContext) -> list[CheckResult]:
 
 
 def exit_bonus(ctx: IssuerContext) -> list[CheckResult]:
-    """出場紅利的其他出處（提前贖回表贖回價 − 100%、情境假設、情境一）= 第 11 條(1)「自動提前贖回配息為x%」，只比數值；
-    第 11 條(1) 贖回金額 `每單位面額 × (100% + 自動提前贖回配息)`。"""
+    """出場紅利的其他出處（提前贖回表贖回價或提前到期表給付率 − 100%、情境假設、情境一）= 第 11 條(1)「自動提前贖回（到期）
+    配息為x%」，只比數值；第 11 條(1) 給付金額句 `每單位面額 × (100% + 自動提前贖回（到期）配息)`。"""
+    ts = _ts(ctx)
+    v = ts.version
     return [
-        *super_bull.exit_bonus_mentions(
-            ctx, _ts(ctx).bonus_mentions, "須等於第 11 條(1) 的自動提前贖回配息（只比數值）"
-        ),
-        _fixed(ctx, "doc.exit_bonus", "ko_redemption_formula", "第 11 條(1) 自動提前贖回金額"),
+        *super_bull.exit_bonus_mentions(ctx, ts.bonus_mentions, f"須等於第 11 條(1) 的{v.term}配息（只比數值）"),
+        _fixed(ctx, "doc.exit_bonus", "ko_redemption_formula", f"第 11 條(1) {v.payout}"),
+    ]
+
+
+def ko_definition(ctx: IssuerContext) -> list[CheckResult]:
+    """新版第 11 條(1)「自動提前到期價格為期初股價 × X%」的 X = 提前到期表 KO%（核對規則 §11.3）；舊版沒有這句，不產生結果。"""
+    f = ctx.ts.f
+    pf, ko = f("ko_definition"), f("ko_pct")
+    if pf.status == FieldStatus.NOT_APPLICABLE:
+        return []
+    check = Check(
+        "doc.ko_definition", "ko_definition", Item.expected("第 11 條(1) 自動提前到期價格定義句的 %"), ctx.document
+    )
+    return [
+        replace(check, expected=ko.value).needs(ko, pf).compare(ko.value, pf.value, message="須等於提前到期表的 KO%")
     ]
 
 
@@ -127,12 +143,13 @@ def redemption_formula(ctx: IssuerContext) -> list[CheckResult]:
 
 def observation_months(ctx: IssuerContext) -> CheckResult:
     """每個決定日的月數 m（和發行日 + m 個月差 7 個日曆天內、1 ≤ m < 天期、遞增）；Non-Call = 第 1 列的 m。"""
-    return super_bull.observation_months(ctx, TABLE_NAME, WORDS)
+    return super_bull.observation_months(ctx, _ts(ctx).version.table_name, WORDS)
 
 
 def observation_order(ctx: IssuerContext) -> list[CheckResult]:
     """同列決定日 < 付款日 < 到期日；決定日逐列遞增；末列決定日 < 最後評價日。"""
     f = ctx.ts.f
+    name = _ts(ctx).version.table_name
     table, final, maturity = f("ko_table"), f("final_valuation_date"), f("maturity_date")
     rows = [(n, r["decision"], r["payment"]) for n, r in enumerate(table.value, start=1)] if table.ok else []
     late = [
@@ -141,9 +158,9 @@ def observation_order(ctx: IssuerContext) -> list[CheckResult]:
         if maturity.ok and not payment < maturity.value
     ]
     return [
-        super_bull.observation_order(ctx, TABLE_NAME, WORDS, table, final, rows),
+        super_bull.observation_order(ctx, name, WORDS, table, final, rows),
         kit.structure_check(
-            ctx, "schedule.observation_order", "payment_order", f"{TABLE_NAME}付款日早於到期日", [table, maturity], late
+            ctx, "schedule.observation_order", "payment_order", f"{name}付款日早於到期日", [table, maturity], late
         ),
     ]
 
@@ -191,25 +208,25 @@ def scenario_calculations(ctx: IssuerContext) -> list[CheckResult]:
     n = Decimal(denom.value)
     return [
         fx_check,
-        *_autocall(cases[0], sc, n, bonus.value, k.value),
+        *_autocall(cases[0], sc, n, bonus.value, k.value, ts.version),
         *_best(cases[1], sc, n, tenor.value),
         *delivery.worse(cases[2], sc, n, tenor.value, delivery.HSBC, fx.value),
     ]
 
 
-def _autocall(c: super_bull.Scenario, sc, n: Decimal, bonus: Decimal, k: int) -> list[CheckResult]:
+def _autocall(c: super_bull.Scenario, sc, n: Decimal, bonus: Decimal, k: int, v: Version) -> list[CheckResult]:
     """情境一：A = 面額 × (100% + 紅利)；損益 = A − 面額；年化 = 紅利 × 12 ÷ 第 1 個決定日的月數。"""
     out = []
     amount = None
     if sc.autocall is None:
-        out.append(c.unread("redemption", "找不到「每單位面額 × (100% + 自動提前贖回配息) = N × (100% + x%) = A」"))
+        out.append(c.unread("redemption", f"找不到「每單位面額 × (100% + {v.term}配息) = N × (100% + x%) = A」"))
     else:
         a = sc.autocall.value
         amount = a.amount
         expected = cents(n * (100 + bonus) / 100)
         issues = [] if a.denomination == n else [f"算式中的面額 {a.denomination} 不等於第一章面額 {n}"]
         if not within_tolerance(a.amount, expected):
-            issues.append(f"自動提前贖回金額 {a.amount} 應為 {n} × (100% + {bonus}%) = {expected}")
+            issues.append(f"{v.payout} {a.amount} 應為 {n} × (100% + {bonus}%) = {expected}")
         out.append(c.calc("redemption", issues, sc.autocall, expected=expected, actual=a.amount))
     out.append(pnl_check(c, sc.autocall_pnl, amount, n))
     out.append(annualized_of(c, sc.autocall_annualized, bonus, k, f"{bonus}% × 12 ÷ {k}"))
@@ -247,6 +264,7 @@ def run_all(ctx: IssuerContext) -> list[CheckResult]:
         *hsbc.document_info(ctx),
         *no_coupon(ctx),
         *exit_bonus(ctx),
+        *ko_definition(ctx),
         *redemption_formula(ctx),
         observation_months(ctx),
         *observation_order(ctx),
