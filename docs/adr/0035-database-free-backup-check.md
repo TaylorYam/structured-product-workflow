@@ -2,7 +2,7 @@
 
 - 狀態／Status: Accepted（方向；尚未實作／direction only; not implemented）
 - 日期／Date: 2026-11-30
-- 追蹤／Tracking: #608
+- 追蹤／Tracking: #608（提案／proposal）、#611（施作路線／implementation roadmap）
 - 補充／Completes: [ADR 0001](0001-postgresql-workflow-storage.md)（公司伺服器上線前的備援）、[ADR 0013](0013-check-from-database.md)（資料庫是正式紀錄）／ADR 0001 (a fallback until the company server exists) and ADR 0013 (the database is the record of truth)
 
 ## 繁體中文
@@ -50,7 +50,7 @@
 - 風險等級的波動率差一天：正式算法用取價日等於交易日那一份股價檔，備援檔只有隔天那一份。總分落在級距邊界時等級可能不同，以使用者回來重跑的資料庫結果為準。
 - 備援核對沒有鎖住、沒有「核對後條件又被改」的檢查、沒有步驟紀錄，核對結果也不進資料庫；留下的只有核對結果檔、放回清單、寄信草稿清單與本機核對紀錄。
 - 安裝器要能在沒有 PostgreSQL 的電腦安裝（目前遷移失敗就中止）。
-- 實作另開規格 Issue。待規格確定：備援檔的版面（含「今日日股開盤」的欄位，等使用者提供整份範例）、入口的樣子、寄信草稿與回填通用讀哪個檔、信箱與評等分頁的格式與維護方式、回來重跑流程的驗證。
+- 實作依路線圖 #611 的子 Issue 逐步做。待規格確定：備援檔的版面（含「今日日股開盤」的欄位，等使用者提供整份範例）、入口的樣子、寄信草稿與回填通用讀哪個檔、信箱與評等分頁的格式與維護方式、回來重跑流程的驗證。
 
 ## English
 
@@ -97,4 +97,4 @@ Approach (details belong to the implementation spec): the trade rows, the order 
 - The risk level's volatility is one day off: the normal rule uses the price file dated on the trade date, while the backup workbook only has the next day's. A total score on a band boundary may give a different level; the database result of the user's rerun prevails.
 - The backup check has no lock, no "terms changed after checking" guard, no step records, and stores no check results in the database; what remains is the result workbook, the return list, the mail-draft list, and the local check record.
 - The installer must work on a computer without PostgreSQL (today a failed migration stops it).
-- Implementation needs its own spec Issue. For the spec to settle: the backup workbook's layout (including the columns of 今日日股開盤, pending the user's sample workbook), what the entry point looks like, which file mail drafts and the generic backfill read, the format and upkeep of the mailbox and ratings sheets, and verifying the rerun after returning.
+- Implementation follows the child Issues of roadmap #611. For the spec to settle: the backup workbook's layout (including the columns of 今日日股開盤, pending the user's sample workbook), what the entry point looks like, which file mail drafts and the generic backfill read, the format and upkeep of the mailbox and ratings sheets, and verifying the rerun after returning.
