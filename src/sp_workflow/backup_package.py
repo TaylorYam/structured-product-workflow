@@ -16,6 +16,8 @@
 - `--check-backup <備援檔> <PDF…> --out <資料夾> [--install-root <資料夾>]`：用打包進去的設定檔跑一次備援核對並存
   核對結果檔（同 `fcn-batch --backup`）；核對紀錄同視窗，寫在 `--install-root`（預設 `%APPDATA%\\FCN備援核對`）的
   `runtime/核對紀錄/`，不寫執行目錄。維護者確認打包沒漏掉設定檔或資料檔用，結束碼同 `fcn-batch`。
+- `--check-imports`：載入 `HIDDEN_IMPORTS` 列的模組，都載得到結束碼 0，少了任何一個 1。打包指令打包完先跑這一步，
+  少了模組就不發佈（#632）。
 """
 
 from __future__ import annotations
@@ -33,6 +35,12 @@ from sp_workflow.conversion import FROZEN_WORKER_FLAG
 APP_NAME = "FCN備援核對"  # 本機使用者資料夾、打包資料夾與執行檔的名稱
 BUILD_INFO = "build_info.json"  # 打包指令寫在打包資料夾（`_internal\`）的版本資訊
 CHECK_BACKUP = "--check-backup"
+CHECK_IMPORTS = "--check-imports"
+# PyInstaller 看不到、要在打包指令用 `--hidden-import` 補上的模組（#632）。`scripts/build_backup.ps1` 要逐一列出，
+# 測試會比對兩邊。
+# - win32timezone：寄信草稿把日期以帶時區的 datetime 寫進 Excel 儲存格（`mail_drafts._excel_date`），
+#   pywin32 這時才在 C 程式裡 import 它；漏了就每一列都「建立草稿失敗：No module named 'win32timezone'」。
+HIDDEN_IMPORTS = ("win32timezone",)
 
 
 @dataclass(frozen=True)
@@ -130,6 +138,18 @@ def check_backup(argv: Sequence[str], bundle: Path) -> int:
     return EXIT[receipt.status]
 
 
+def check_imports(names: Sequence[str] = HIDDEN_IMPORTS) -> int:
+    """`--check-imports`：`names` 的模組都載得到為 0，少了任何一個為 1（打包的執行檔沒有主控台，只看結束碼）。"""
+    import importlib
+
+    for name in names:
+        try:
+            importlib.import_module(name)
+        except ImportError:
+            return 1
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """打包執行檔的入口：依第一個參數分給 Word 轉檔子程式、打包驗證或備援核對視窗。"""
     args = list(sys.argv[1:] if argv is None else argv)
@@ -137,6 +157,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         from sp_workflow import word_worker
 
         return word_worker.main(args[1:])
+    if args[:1] == [CHECK_IMPORTS]:
+        return check_imports(HIDDEN_IMPORTS)
     bundle = bundle_root()
     if args[:1] == [CHECK_BACKUP]:
         return check_backup(args[1:], bundle)

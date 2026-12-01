@@ -6,6 +6,8 @@
 - `--check-backup` 用打包進去的設定檔跑備援核對，核對紀錄同視窗寫在 `%APPDATA%\\FCN備援核對`（不寫執行目錄）；
   設了 `SPW_BACKUP_EXE`（打包好的執行檔）時，執行檔和原始碼跑同一批合成樣本，核對結果檔與結束碼相同，
   兩個套件的 `assets/`（含寄信範本 xlsx）都打包進去（CI 沒有執行檔，自動略過）。
+- PyInstaller 看不到的模組（#632，`HIDDEN_IMPORTS`，例如寄信草稿要的 win32timezone）：打包指令逐一列出，
+  `--check-imports` 讓執行檔自己載入一次（打包指令打包完先跑，少了就不發佈）。
 資料全部虛構（tests/checker/barc_synth.py、tests/backup_synth.py）。
 """
 
@@ -13,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -27,7 +30,14 @@ from fcn_checker.schema import CheckStatus
 from harness import ROOT, load_record
 from sp_workflow import backup_app, backup_package, conversion, word_worker
 from sp_workflow.backup_app import BACKUP_TITLE, build_backup_window
-from sp_workflow.backup_package import APP_NAME, BuildInfo, packaged_argv, read_build_info
+from sp_workflow.backup_package import (
+    APP_NAME,
+    CHECK_IMPORTS,
+    HIDDEN_IMPORTS,
+    BuildInfo,
+    packaged_argv,
+    read_build_info,
+)
 from test_backup_source import backup_of, pdfs_of, spec
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
@@ -160,6 +170,56 @@ def test_packaged_word_conversion_runs_the_executable_itself(monkeypatch) -> Non
     monkeypatch.setattr(sys, "executable", r"X:\版本\FCN備援核對.exe")
 
     assert conversion.worker_command() == [r"X:\版本\FCN備援核對.exe", conversion.FROZEN_WORKER_FLAG]
+
+
+# ---------- 打包漏掉的模組（#632） ----------
+
+
+def test_build_script_lists_every_hidden_import() -> None:
+    script = (ROOT / "scripts" / "build_backup.ps1").read_text(encoding="utf-8")
+
+    listed = re.findall(r"--hidden-import\s+([A-Za-z_][A-Za-z0-9_.]*)", script)  # 說明文字裡的不算
+
+    assert "win32timezone" in HIDDEN_IMPORTS  # 寄信草稿寫日期進 Excel 時 pywin32 才載入它
+    assert sorted(listed) == sorted(HIDDEN_IMPORTS)
+
+
+def test_check_imports_flag_only_loads_the_modules(monkeypatch) -> None:
+    monkeypatch.setattr(backup_package, "bundle_root", lambda: pytest.fail("不該找打包資料夾"))
+    monkeypatch.setattr(backup_app, "main", lambda *a, **k: pytest.fail("不該開視窗"))
+
+    monkeypatch.setattr(backup_package, "HIDDEN_IMPORTS", ("json",))
+    assert backup_package.main([CHECK_IMPORTS]) == 0
+    monkeypatch.setattr(backup_package, "HIDDEN_IMPORTS", ("json", "沒有這個模組_632"))
+    assert backup_package.main([CHECK_IMPORTS]) == 1
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="pywin32 只在 Windows")
+def test_hidden_imports_load_from_source() -> None:
+    assert backup_package.check_imports(HIDDEN_IMPORTS) == 0
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="pywin32 只在 Windows")
+def test_writing_a_draft_date_through_com_loads_win32timezone() -> None:
+    """為什麼要 hidden import：寄信草稿寫進 Excel 的日期帶時區，經 COM 轉換時 pywin32 才 import win32timezone。"""
+    code = (
+        "import sys, datetime as dt, win32com.client\n"
+        "from sp_workflow.mail_drafts import _excel_date\n"
+        "assert 'win32timezone' not in sys.modules\n"
+        "win32com.client.Dispatch('Scripting.Dictionary').Add('d', _excel_date(dt.date(2026, 12, 1)))\n"
+        "sys.exit(0 if 'win32timezone' in sys.modules else 3)\n"
+    )
+
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+
+    assert subprocess.run([sys.executable, "-c", code], env=env, timeout=60).returncode == 0
+
+
+@pytest.mark.skipif(not os.environ.get(EXE_ENV), reason=f"沒有設定 {EXE_ENV}（打包好的執行檔）；CI 沒有打包")
+def test_packaged_executable_loads_the_hidden_imports() -> None:
+    finished = subprocess.run([os.environ[EXE_ENV], CHECK_IMPORTS], timeout=60)
+
+    assert finished.returncode == 0
 
 
 # ---------- --check-backup ----------
