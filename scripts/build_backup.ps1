@@ -88,8 +88,11 @@ try {
     [IO.File]::WriteAllText($info, $json, (New-Object Text.UTF8Encoding $false))
 
     $dist = Join-Path $repo 'dist'
+    # --hidden-import：PyInstaller 看不到的模組（#632），要和 sp_workflow.backup_package 的 HIDDEN_IMPORTS 一致（測試會比對）。
+    # win32timezone：寄信草稿把日期寫進 Excel 時 pywin32 才載入它，漏了建草稿就失敗。
     & $python -m PyInstaller --noconfirm --clean --onedir --windowed `
         --name $Name `
+        --hidden-import win32timezone `
         --icon (Join-Path $repo 'src\fcn_checker\assets\panel.ico') `
         --paths (Join-Path $repo 'src') `
         --distpath $dist --workpath $work --specpath $work `
@@ -101,6 +104,13 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'PyInstaller 打包失敗。' }
 
     $out = Join-Path $dist $Name
+    if ($release) {
+        # 打包的執行檔自己載入一次 HIDDEN_IMPORTS（#632）；少了模組就停下，不發佈。執行檔沒有主控台，只看結束碼。
+        $smoke = Start-Process -FilePath (Join-Path $out ($Name + '.exe')) -ArgumentList '--check-imports' -Wait -PassThru
+        if ($smoke.ExitCode -ne 0) {
+            throw '打包的執行檔少了模組（建立 Outlook 草稿會失敗）。檢查本指令的 --hidden-import 與 sp_workflow.backup_package 的 HIDDEN_IMPORTS。'
+        }
+    }
     $size = (Get-ChildItem -LiteralPath $out -Recurse -File | Measure-Object -Property Length -Sum).Sum
     Write-Host ''
     $mark = ''
