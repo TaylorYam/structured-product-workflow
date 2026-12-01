@@ -1,0 +1,227 @@
+"""把打包好的備援核對發佈到公槽（#612 第二步、ADR 0035）；`scripts/build_backup.ps1` 打包完呼叫，維護者也可以單獨用來退回。
+
+公槽上的發佈資料夾（位置由維護者用參數或環境變數給，程式不寫死任何路徑）：
+
+    <發佈資料夾>\\
+        FCN備援核對.cmd          作業人員雙擊的啟動檔（固定名稱，可以在桌面建捷徑指向它）
+        current.txt              目前版本的資料夾名稱（一行）
+        20261201-103000-1a2b3c4\\ 一個版本一個資料夾：FCN備援核對.exe 與 _internal\\
+        20261125-091500-9f8e7d6\\ 上一版，留著可以退回
+
+- 發佈：先複製成 `<版本>.partial`，複製完才改名成 `<版本>`，再改寫 `current.txt`（先寫暫存檔再取代）。
+  正在執行的檔案一個都不覆蓋：開著視窗的人繼續用舊版，重開（雙擊啟動檔）就是新版。
+- 只留目前版本與上一版；更舊的先改名成 `<版本>.deleting` 再刪。還有人開著時改名會失敗，就留到下次發佈再刪。
+- 退回：`use <版本>` 把 `current.txt` 改回那個資料夾（資料夾要還在、裡面要有執行檔）。
+- 打包時有沒 commit 的修改（`build_info.json` 的 `dirty`）不發佈。
+
+用法：
+    python -m sp_workflow.backup_release publish <打包資料夾> --to <發佈資料夾>
+    python -m sp_workflow.backup_release use <版本> --to <發佈資料夾>
+    python -m sp_workflow.backup_release list --to <發佈資料夾>
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shutil
+import sys
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from sp_workflow.backup_package import APP_NAME, BUILD_INFO, read_build_info
+
+CURRENT = "current.txt"
+LAUNCHER = f"{APP_NAME}.cmd"
+PARTIAL = ".partial"  # 還在複製的版本資料夾
+RETIRED = ".deleting"  # 要刪的舊版本（改名成功表示沒人在用）
+VERSION = re.compile(r"\d{8}-\d{6}-[0-9a-f]{7,40}")  # 打包時間＋短 commit：名稱排序就是時間順序
+
+# 啟動檔只用 ASCII：cmd 用系統的字碼頁讀批次檔，中文會變亂碼。開 current.txt 寫的版本資料夾裡的執行檔，參數照傳。
+LAUNCHER_TEXT = "\r\n".join(
+    [
+        "@echo off",
+        "rem FCN backup check launcher (structured-product-workflow #612).",
+        "rem Starts the version folder named in current.txt. Written by sp_workflow.backup_release; do not edit.",
+        "setlocal",
+        'set "HERE=%~dp0"',
+        'set "VERSION="',
+        'if exist "%HERE%current.txt" set /p VERSION=<"%HERE%current.txt"',
+        "if not defined VERSION goto missing",
+        'if not exist "%HERE%%VERSION%\\" goto missing',
+        'for %%F in ("%HERE%%VERSION%\\*.exe") do (',
+        '    start "" "%%~fF" %*',
+        "    exit /b 0",
+        ")",
+        ":missing",
+        "echo FCN backup check: the current version was not found next to this launcher.",
+        "echo Please tell the maintainer.",
+        "pause",
+        "exit /b 1",
+        "",
+    ]
+)
+
+
+class ReleaseError(Exception):
+    """發佈或切換版本做不了（訊息給維護者看）。"""
+
+
+@dataclass
+class PublishReceipt:
+    version: str
+    previous: str | None
+    removed: list[str] = field(default_factory=list)
+    busy: list[str] = field(default_factory=list)  # 還有人開著、這次沒刪的舊版本
+
+    def lines(self) -> list[str]:
+        lines = [f"已發佈並切換到 {self.version}（上一版：{self.previous or '沒有'}）。"]
+        if self.removed:
+            lines.append(f"刪掉更舊的版本：{'、'.join(self.removed)}")
+        if self.busy:
+            lines.append(f"還有人開著、下次發佈再刪：{'、'.join(self.busy)}")
+        return lines
+
+
+def versions(root: Path) -> list[str]:
+    """發佈資料夾裡的版本資料夾名稱，由舊到新。"""
+    if not root.is_dir():
+        return []
+    return sorted(p.name for p in root.iterdir() if p.is_dir() and VERSION.fullmatch(p.name))
+
+
+def current_version(root: Path) -> str | None:
+    """`current.txt` 寫的版本；沒有或讀不到時為 None。"""
+    try:
+        text = (root / CURRENT).read_text(encoding="ascii").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return text or None
+
+
+def _has_executable(folder: Path) -> bool:
+    return folder.is_dir() and any(p.is_file() for p in folder.glob("*.exe"))
+
+
+def switch(root: Path, version: str) -> str | None:
+    """把 `current.txt` 改成 `version`（先寫暫存檔再取代，啟動檔不會讀到寫一半的內容）；回傳原本的版本。"""
+    if not VERSION.fullmatch(version):
+        raise ReleaseError(f"版本名稱不對：{version}")
+    if not _has_executable(root / version):
+        raise ReleaseError(f"發佈資料夾裡沒有 {version}（或裡面沒有執行檔）。")
+    previous = current_version(root)
+    temporary = root / f"{CURRENT}.{uuid.uuid4().hex}.tmp"
+    try:
+        temporary.write_bytes(f"{version}\r\n".encode("ascii"))
+        os.replace(temporary, root / CURRENT)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return previous
+
+
+def write_launcher(root: Path) -> None:
+    """寫啟動檔；內容一樣就不動（避免改到正在被執行的那一份）。"""
+    path = root / LAUNCHER
+    try:
+        if path.read_bytes() == LAUNCHER_TEXT.encode("ascii"):
+            return
+    except OSError:
+        pass
+    temporary = root / f"{LAUNCHER}.{uuid.uuid4().hex}.tmp"
+    try:
+        temporary.write_bytes(LAUNCHER_TEXT.encode("ascii"))
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def retire(root: Path, keep: set[str]) -> tuple[list[str], list[str]]:
+    """刪掉 `keep` 以外的版本（與上次沒刪完的 `.deleting`）；回傳（刪掉的、還有人開著沒刪的）。
+
+    先改名再刪：有人正在執行那個版本時改名會失敗，就整個留著，不會刪到一半讓開著的視窗讀不到設定檔。"""
+    removed: list[str] = []
+    busy: list[str] = []
+    for name in versions(root):
+        if name in keep:
+            continue
+        retired = root / f"{name}{RETIRED}"
+        try:
+            (root / name).rename(retired)
+        except OSError:
+            busy.append(name)
+            continue
+        shutil.rmtree(retired, ignore_errors=True)  # 刪不完的下次再刪
+        removed.append(name)
+    for leftover in root.glob(f"*{RETIRED}"):
+        shutil.rmtree(leftover, ignore_errors=True)
+    return removed, busy
+
+
+def publish(build: Path, root: Path) -> PublishReceipt:
+    """把打包資料夾 `build`（`dist\\FCN備援核對\\`）發佈成新版本並切換；只留目前與上一版。"""
+    info = read_build_info(build / "_internal")
+    if info is None:
+        raise ReleaseError(f"{build} 不是打包好的備援核對（找不到 _internal\\{BUILD_INFO}）。")
+    if info.dirty:
+        raise ReleaseError("打包時有沒 commit 的修改，不發佈；commit 後重新打包。")
+    if not VERSION.fullmatch(info.version):
+        raise ReleaseError(f"版本名稱不對：{info.version}")
+    if not _has_executable(build):
+        raise ReleaseError(f"{build} 裡沒有執行檔。")
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise ReleaseError(f"建立不了發佈資料夾 {root}：{e.strerror or e}") from e
+    target = root / info.version
+    if target.exists():
+        raise ReleaseError(f"公槽上已經有 {info.version}；重新打包會產生新的版本名稱。")
+    partial = root / f"{info.version}{PARTIAL}"
+    shutil.rmtree(partial, ignore_errors=True)  # 上次複製到一半中斷
+    try:
+        shutil.copytree(build, partial)
+        partial.rename(target)
+    except OSError as e:
+        shutil.rmtree(partial, ignore_errors=True)
+        raise ReleaseError(f"複製到公槽失敗（目前版本沒有換）：{e}") from e
+    previous = switch(root, info.version)
+    write_launcher(root)
+    removed, busy = retire(root, {info.version, *([previous] if previous else [])})
+    return PublishReceipt(info.version, previous, removed, busy)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m sp_workflow.backup_release", description="發佈備援核對到公槽")
+    commands = parser.add_subparsers(dest="command", required=True)
+    publishing = commands.add_parser("publish", help="發佈打包資料夾成新版本並切換")
+    publishing.add_argument("build", type=Path, help="打包資料夾（dist\\FCN備援核對）")
+    using = commands.add_parser("use", help="切換到公槽上已有的版本（退回）")
+    using.add_argument("version")
+    listing = commands.add_parser("list", help="列出公槽上的版本")
+    for command in (publishing, using, listing):
+        command.add_argument("--to", type=Path, required=True, help="公槽上的發佈資料夾")
+    args = parser.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    try:
+        if args.command == "publish":
+            print("\n".join(publish(args.build, args.to).lines()))
+        elif args.command == "use":
+            previous = switch(args.to, args.version)
+            write_launcher(args.to)
+            print(f"已切換到 {args.version}（原本：{previous or '沒有'}）；作業人員重開後生效。")
+        else:
+            current = current_version(args.to)
+            for name in versions(args.to):
+                print(f"{name}{'  ← 目前' if name == current else ''}")
+    except ReleaseError as e:
+        print(f"沒有完成：{e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

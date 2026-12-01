@@ -1,4 +1,4 @@
-"""程式版本（核對紀錄用）：開發用 Git 工作目錄的 HEAD，或 setup_panel.cmd 安裝時記錄的版本。
+"""程式版本（核對紀錄用）：打包的備援核對記錄的版本、開發用 Git 工作目錄的 HEAD，或 setup_panel.cmd 安裝時記錄的版本。
 
 更新方式：在專案資料夾 `git pull` 後重新執行 `setup_panel.cmd`（核對 ADR 0006：`docs/checker/adr/0006-panel-maintainer-only-no-self-update.md`）。
 """
@@ -16,6 +16,7 @@ from pathlib import Path
 SHA = re.compile(r"[0-9a-f]{40}")
 PACKAGE_DIR = Path(__file__).resolve().parent
 INSTALLED_RECORD = Path(".local") / "installed.json"  # setup_panel.cmd 安裝時記錄的版本
+BUILD_INFO = "build_info.json"  # 打包的備援核對（#612）：打包指令寫在套件旁邊（`_internal\`）的版本
 
 
 def git_revision(root: Path) -> str | None:
@@ -50,9 +51,12 @@ def git_revision(root: Path) -> str | None:
 def program_commit(root: Path, *, package: Path = PACKAGE_DIR) -> str | None:
     """正在執行的程式的 commit（核對紀錄用）；`package` 是 fcn_checker 套件所在資料夾。
 
-    依序：開發用 Git 工作目錄（src/fcn_checker 的上兩層）的 HEAD；根目錄安裝時記錄的 .local/installed.json。
-    都取不到時為 None。
+    依序：打包的備援核對寫在套件旁邊的 build_info.json（打包時有沒 commit 的修改就不算）；開發用 Git 工作目錄
+    （src/fcn_checker 的上兩層）的 HEAD；根目錄安裝時記錄的 .local/installed.json。都取不到時為 None。
     """
+    built = _build_commit(package.parent / BUILD_INFO)
+    if built is not None:
+        return built
     revision = git_revision(package.parent.parent)
     if revision is not None:
         return revision
@@ -61,6 +65,15 @@ def program_commit(root: Path, *, package: Path = PACKAGE_DIR) -> str | None:
     except (OSError, ValueError, KeyError, TypeError):
         return None
     return sha if isinstance(sha, str) and SHA.fullmatch(sha) else None
+
+
+def _build_commit(path: Path) -> str | None:
+    try:
+        info = json.loads(path.read_text(encoding="utf-8"))
+        sha, dirty = info["sha"], info.get("dirty", False)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return sha if isinstance(sha, str) and SHA.fullmatch(sha) and dirty is False else None
 
 
 def record_installation(root: Path) -> None:

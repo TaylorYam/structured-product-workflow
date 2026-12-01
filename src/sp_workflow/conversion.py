@@ -4,6 +4,7 @@
 整批都無法進行（Word 無法啟動、逾時）時丟 `ConversionError`（訊息是給作業人員看的中文）。
 正式版 `WordConverter` 另開子程式（`sp_workflow.word_worker`）用 pywin32 控制 Microsoft Word，
 主程式只等子程式；逾時就結束子程式與它開的那個 Word，避免 Word 跳出對話框卡住整批。測試以假的轉檔器替換。
+打包的備援核對（#612）沒有 `python -m`：子程式改成執行檔本身加 `--word-worker`（`sp_workflow.backup_package` 接手）。
 """
 
 from __future__ import annotations
@@ -19,6 +20,14 @@ from sp_workflow import word_worker
 
 Job = tuple[Path, Path]
 Converter = Callable[[Sequence[Job]], dict[Path, str]]
+FROZEN_WORKER_FLAG = "--word-worker"  # 打包後的執行檔另開 Word 轉檔子程式用（sp_workflow.backup_package）
+
+
+def worker_command() -> list[str]:
+    """另開 Word 轉檔子程式的指令：原始碼執行用 `python -m`，打包後用執行檔本身加 `--word-worker`。"""
+    if getattr(sys, "frozen", False):
+        return [sys.executable, FROZEN_WORKER_FLAG]
+    return [sys.executable, "-m", "sp_workflow.word_worker"]
 
 
 class ConversionError(Exception):
@@ -47,7 +56,7 @@ class WordConverter:
         with tempfile.TemporaryDirectory(prefix="spw-word-", ignore_cleanup_errors=True) as tmp:
             files = word_worker.WorkerFiles.inside(Path(tmp))
             files.jobs.write_text(json.dumps([[str(s), str(d)] for s, d in jobs], ensure_ascii=False), encoding="utf-8")
-            command = [sys.executable, "-m", "sp_workflow.word_worker", *map(str, files.as_args())]
+            command = [*worker_command(), *map(str, files.as_args())]
             proc = subprocess.Popen(command, creationflags=subprocess.CREATE_NO_WINDOW)
             try:
                 proc.wait(timeout=timeout)

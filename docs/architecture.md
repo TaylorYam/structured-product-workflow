@@ -64,6 +64,7 @@ flowchart TD
 - 核對頁（`fcn_checker.panel.CheckTab`，外殼給 `fixed_source`）的條件來源固定是 `BackupChoice`：`DatabaseSource` 的備援實作，載入預覽時用選的備援檔建 `backup_source.BackupSource` 算條件（#614），沒選時提示先選；換備援檔時核對頁清除預覽與結果（`condition_source_changed`），讀取後備援檔被改過由來源快照擋下（同其他來源）。存檔照舊存進批次資料夾，寫回是 `NO_WRITE_BACK`。
 - 條件來源可以帶給作業人員看的補充說明（`ConditionSource.notes`）：備援檔來源寫風險等級待算的原因，核對頁的狀態列與 `fcn-batch --backup` 照原樣顯示，不影響核對。
 - 放回頁沒有「回填通用」（要連資料庫，#616 改讀核對結果檔），也沒有下一步寄信草稿（#617）。打包放公槽是 #612 的第二步。
+- 打包（#612）：`scripts/build_backup.ps1` 以 `sp_workflow.backup_package` 為 PyInstaller 的入口。它補上啟動參數（設定檔用打包進去的 `config/`，`--install-root` 是本機的 `%LOCALAPPDATA%\FCN備援核對\`），視窗標題接上 `build_info.json` 的版本；打包後沒有 `python -m`，Word 轉檔子程式改成執行檔本身加 `--word-worker`（`conversion.worker_command`），核對紀錄的 `program_commit` 由 `fcn_checker.version` 讀同一份 `build_info.json`。`sp_workflow.backup_release` 把打包資料夾發佈到公槽：一個版本一個資料夾，`current.txt` 指向目前版本，固定名稱的啟動檔 `FCN備援核對.cmd` 開那一版。
 
 ### 產品擴充
 
@@ -115,6 +116,7 @@ A second entry point for when the maintainer is away and there is no database (`
 - The check tab (`fcn_checker.panel.CheckTab`, given `fixed_source` by the shell) always uses `BackupChoice` as its condition source: the backup implementation of `DatabaseSource`, which builds a `backup_source.BackupSource` from the chosen workbook when the preview loads (#614) and asks for a workbook when none is chosen. Choosing another workbook clears the check tab's preview and results (`condition_source_changed`), and a workbook changed after reading is caught by the source snapshot as with other sources. Saving still goes into the batch folder, and the write-back is `NO_WRITE_BACK`.
 - A condition source can carry notes for the operator (`ConditionSource.notes`): the backup source lists why a risk level is pending, and the check tab's status line and `fcn-batch --backup` show them as they are, without affecting the check.
 - The return tab has no 「回填通用」 (it needs the database; #616 moves it to the result workbook) and no next step to mail drafts (#617). Packaging for the shared drive is #612's second step.
+- Packaging (#612): `scripts/build_backup.ps1` uses `sp_workflow.backup_package` as the PyInstaller entry point. It fills in the launch options (settings from the bundled `config/`, `--install-root` set to the local `%LOCALAPPDATA%\FCN備援核對\`) and appends the version from `build_info.json` to the window title. A package has no `python -m`, so the Word conversion subprocess runs the executable itself with `--word-worker` (`conversion.worker_command`), and the check record's `program_commit` comes from the same `build_info.json` via `fcn_checker.version`. `sp_workflow.backup_release` releases the package to the shared drive: one folder per version, `current.txt` naming the current one, and the fixed-name launcher `FCN備援核對.cmd` opening it.
 
 ### Product expansion
 
