@@ -242,7 +242,7 @@ def _row_for(
         if note:
             notes[name] = note
     unresolved: set[str] = set()
-    next_open = _next_open(lines[0][1].get(PRICING_FIELD))
+    next_open = is_next_open(lines[0][1].get(PRICING_FIELD))
     if conflicts & {TRADE_FIELD, PRICING_FIELD}:
         conflicts.add(STRIKE_FIELD)
         values[STRIKE_FIELD] = None
@@ -308,7 +308,7 @@ def _compare_key(name: str, parsed: tuple[object, str], raw: object) -> object:
     if note:
         return ("", _shown(raw))
     if name == PRICING_FIELD:
-        return (value, _next_open(raw))
+        return (value, is_next_open(raw))
     return value
 
 
@@ -326,7 +326,8 @@ def _strike_date(values: Mapping[str, object], next_open: bool, calendar: Tradin
     return found.day, ""
 
 
-def _next_open(raw: object) -> bool:
+def is_next_open(raw: object) -> bool:
+    """起單建檔期初價格的格子寫「明日開盤價」（#101）；備援核對（#614）也用它決定進場價取「日股開盤」。"""
     return isinstance(raw, str) and raw.strip() == NEXT_OPEN
 
 
@@ -335,7 +336,7 @@ def _parse_line(cells: Mapping[str, object]) -> dict[str, tuple[object, str]]:
     parsed: dict[str, tuple[object, str]] = {}
     for name in SHEET_FIELDS:
         raw = cells.get(name)
-        if name == PRICING_FIELD and _next_open(raw):
+        if name == PRICING_FIELD and is_next_open(raw):
             parsed[name] = (OPEN, "")
             continue
         try:

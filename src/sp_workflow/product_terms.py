@@ -611,6 +611,20 @@ def _import_one(conn: psycopg.Connection, draft: Draft, config: ImportConfig, im
     return _Outcome(line, values, previous, edits)
 
 
+def import_columns(row: OrderRow, config: ImportConfig) -> tuple[dict[str, object] | None, dict[str, str]]:
+    """起單建檔讀到的一檔（`OrderRow.found`）匯入一個還沒有這檔的資料庫時會寫的商品條件欄（`PRODUCT_COLUMNS` → 值），
+    不連資料庫；有擋匯入的問題時回傳 (None, {欄位: 問題})。
+
+    和 `_import_one` 對資料庫沒有的商品同一套：`draft_from` 帶預設值（參與率、配息門檻），`problems` 檢查
+    （必填欄、好幾列不同、算不出來的 Strike date、商品規則、上手），`_product_for` 組欄（UF 換算、KO／KI 代碼、
+    單位面額預設、發行機構寫法）。備援核對（`backup_source`，#614）用。"""
+    draft = draft_from(row, None, config, checked=False)
+    found = problems(draft, config)
+    if found:
+        return None, found
+    return _product_for(draft.values, draft, None, config, Mode.IMPORT), {}
+
+
 def _keep_database_values(draft: Draft, stored: Stored | None) -> dict[str, object]:
     """起單資料匯入：空白的欄不蓋掉資料庫的值，除非作業人員在畫面上看過那個值、刻意清空（打開時資料庫就有）。
 

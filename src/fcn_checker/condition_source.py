@@ -1,11 +1,14 @@
 """核對條件來源（#445）：核對的是哪份條件——型別化的列（`ReferenceSheet`：列＋表上沒有某檔的原因）加一個憑證。
 
-兩個 adapter：
+三個 adapter：
 - Excel 參考條件表（`excel`）：讀檔成列；憑證是檔案路徑，內容的 sha256 在來源快照（`SourceSnapshot`）裡，存檔、
   回報包前照舊確認檔案沒變。核對結果檔與回報包從原表排版。
 - 資料庫（`database`）：流程端（`sp_workflow.check_source`）交來排好的表（`Table`），不寫檔；憑證是表內容的
   sha256。列在記憶體裡不會變，所以來源快照不必管它；資料庫在核對後被改，由寫回前比對（現在的條件建出的列 ≠ 憑證那時的列）
   擋下。核對結果檔與回報包從記憶體中排好的表排版，內容和以前產生的參考條件表檔案相同。
+- 備援檔（`backup`，#614、ADR 0035）：流程端（`sp_workflow.backup_source`）從備援檔在記憶體裡排好的表，不連資料庫、
+  不寫檔；憑證是備援檔的檔名與 sha256（讀取前取）。來源快照直接記這個 sha256（`hashed`，不再重算），所以讀取之後
+  備援檔有任何改變，核對、存檔、回報包前都會擋下。排版同資料庫來源。
 
 來源快照、存檔、回報包、寫回前比對都拿這裡的列與憑證，不需要一個可以重開的檔案。
 """
@@ -33,18 +36,21 @@ NO_CONDITIONS = (
 )
 DATABASE_STEM = "參考條件表_資料庫"  # 資料庫來源的核對結果檔、回報包檔名開頭
 DATE_FORMAT = "yyyy/m/d"  # 資料庫來源排表的日期格式（同以前產生的參考條件表）
+BACKUP = "備援檔"  # 備援檔來源的名稱（#614：排好的表的工作表名稱、核對紀錄的來源）
+BACKUP_STEM = "參考條件表_備援"  # 備援檔來源的核對結果檔、回報包檔名開頭
 
 
 @dataclass(frozen=True)
 class ConditionSource:
-    """一次核對的條件來源：型別化的列加憑證（Excel：檔案路徑；資料庫：表內容的 sha256）。"""
+    """一次核對的條件來源：型別化的列加憑證（Excel：檔案路徑；資料庫：表內容的 sha256；備援檔：檔案與 sha256）。"""
 
     sheet: ReferenceSheet
-    name: str  # 給人看的來源名稱：Excel 檔名，資料庫寫「資料庫」
+    name: str  # 給人看的來源名稱：Excel 檔名，資料庫寫「資料庫」，備援檔寫「備援檔」
     stem: str  # 核對結果檔、回報包的檔名開頭
     path: Path | None = None  # Excel 來源的檔案
-    table: Table | None = field(default=None, repr=False)  # 資料庫來源排好的表
-    digest: str | None = None  # 資料庫來源：表內容的 sha256
+    table: Table | None = field(default=None, repr=False)  # 資料庫、備援檔來源排好的表
+    digest: str | None = None  # 資料庫來源：表內容的 sha256；備援檔來源：備援檔的 sha256（讀取前取）
+    backup: Path | None = None  # 備援檔來源的備援檔（#614）
 
     @classmethod
     def excel(cls, path: Path, fmt: ReferenceFormat) -> ConditionSource:
@@ -58,25 +64,48 @@ class ConditionSource:
         sheet = table_sheet(fmt, DATABASE, table, absent)
         return cls(sheet, DATABASE, DATABASE_STEM, table=table, digest=_digest(table, absent))
 
+    @classmethod
+    def from_backup(
+        cls, fmt: ReferenceFormat, table: Table, absent: Mapping[str, str], book: Path, digest: str
+    ) -> ConditionSource:
+        """備援檔排好的表（#614）：`book` 是備援檔、`digest` 是讀取前取的 sha256（核對紀錄的憑證）。"""
+        sheet = table_sheet(fmt, BACKUP, table, absent)
+        return cls(sheet, BACKUP, BACKUP_STEM, table=table, digest=digest, backup=Path(book))
+
+    @property
+    def is_database(self) -> bool:
+        """資料庫來源（核對後可以寫回資料庫）；Excel、備援檔都不是。"""
+        return self.table is not None and self.backup is None
+
     @property
     def files(self) -> tuple[Path, ...]:
-        """來源快照要取 hash 的檔案（資料庫來源沒有）。"""
+        """來源快照要（在預覽讀取前）取 hash 的檔案：Excel 參考條件表；資料庫、備援檔來源沒有。"""
         return (self.path,) if self.path is not None else ()
 
+    @property
+    def hashed(self) -> tuple[tuple[Path, str | None], ...]:
+        """已經取過 hash 的來源檔案（路徑, sha256），原樣放進來源快照：備援檔是讀取前取的 sha256（#614），
+        預覽時不重算，讀取之後被改過就會失效。"""
+        return ((self.backup, self.digest),) if self.backup is not None else ()
+
     def meta(self, snapshot: SourceSnapshot) -> dict[str, Any]:
-        """核對紀錄的來源憑證：Excel 是檔名、路徑與 sha256；資料庫是來源名稱與表內容的 sha256。"""
+        """核對紀錄的來源憑證：Excel 是檔名、路徑與 sha256；資料庫是來源名稱與表內容的 sha256；
+        備援檔是來源名稱、備援檔的檔名、路徑與讀取前取的 sha256。"""
         if self.path is not None:
             return snapshot.meta(self.path)
+        if self.backup is not None:
+            return {"source": BACKUP, **snapshot.meta(self.backup)}  # sha256 是讀取前取的（`hashed`）
         return {"source": DATABASE, "sha256": self.digest}
 
     def workbook(self) -> Workbook:
-        """排核對結果檔與回報包用的參考條件表（讀值）：Excel 開原檔、資料庫是記憶體中排好的表；讀不到時 IngestionError。"""
+        """排核對結果檔與回報包用的參考條件表（讀值）：Excel 開原檔、資料庫與備援檔是記憶體中排好的表；
+        讀不到時 IngestionError。"""
         if self.path is not None:
             from .result_file import open_reference  # result_file 會 import openpyxl 排版那一套，只有 Excel 來源需要
 
             return open_reference(self.path)
         assert self.table is not None
-        return self.table.workbook(DATABASE, DATE_FORMAT)
+        return self.table.workbook(self.name, DATE_FORMAT)
 
 
 def _digest(table: Table, absent: Mapping[str, str]) -> str:

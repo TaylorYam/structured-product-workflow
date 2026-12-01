@@ -2,6 +2,8 @@
 
 `--database`（#68）：不給參考條件表，改依 PDF 檔名的 TDCC 從流程資料庫產生（連線設定讀 `.env`），
 核對結果檔存好後寫回資料庫；寫回失敗只提示，核對結果檔照樣保留。
+`--backup <備援檔.xlsx>`（#614、ADR 0035）：不連資料庫（沒有 `.env` 也能跑），依 PDF 檔名的 TDCC 從備援檔算出核對條件
+（`sp_workflow.backup_source`），不寫回資料庫。參考條件表、`--database`、`--backup` 三選一。
 結束碼：0 = 整體 PASS；1 = 有 MISMATCH 或 REVIEW_REQUIRED（含未支援上手）；2 = ERROR。
 """
 
@@ -35,12 +37,20 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         nargs="+",
         metavar="參考條件表 說明書",
-        help="參考條件表 Excel（.xlsx），後面接說明書 PDF（可多份；檔名前三碼為上手編號）；用 --database 時只給 PDF",
+        help="參考條件表 Excel（.xlsx），後面接說明書 PDF（可多份；檔名前三碼為上手編號）；用 --database 或 --backup 時只給 PDF",
     )
-    p.add_argument(
+    source = p.add_mutually_exclusive_group()
+    source.add_argument(
         "--database",
         action="store_true",
         help="條件從流程資料庫讀（依 PDF 檔名的 TDCC，連線設定讀 .env），存檔後把回填值寫回資料庫",
+    )
+    source.add_argument(
+        "--backup",
+        type=Path,
+        default=None,
+        metavar="備援檔",
+        help="條件從備援檔（.xlsx）算（依 PDF 檔名的 TDCC，不連資料庫、不寫回資料庫）",
     )
     p.add_argument("--env-file", type=Path, default=None, help="資料庫連線設定檔（預設同 FCN Workflow 視窗）")
     p.add_argument(
@@ -82,16 +92,20 @@ def _utf8_console() -> None:
             stream.reconfigure(encoding="utf-8", errors="replace")
 
 
+def _config_paths(args: argparse.Namespace) -> ConfigPaths:
+    return ConfigPaths(args.review_standard, args.reference_format, args.issuer_prefixes, args.exchange_holidays)
+
+
 def _run(args: argparse.Namespace) -> tuple[BatchOutcome, SaveReceipt]:
-    reference = None if args.database else args.reference_sheet  # 資料庫讀不到條件時沒有檔案可記（#464）
+    reference = args.reference_sheet  # 整批錯誤時記的條件來源：資料庫讀不到條件時沒有檔案可記（#464）
+    if args.backup is not None:
+        reference = args.backup  # 備援檔讀不到時記備援檔（#614）
     try:
-        config = ConfigPaths(
-            args.review_standard, args.reference_format, args.issuer_prefixes, args.exchange_holidays
-        ).load()
-        if args.database:
+        config = _config_paths(args).load()
+        if args.source is not None:
             source = args.source.conditions(args.term_sheets, config.reference_format)
             return run_batch(config, source, args.term_sheets, args.out, root=Path.cwd())
-    except IngestionError as e:  # 設定檔有問題或讀不到資料庫：整批錯誤，不核對任何說明書
+    except IngestionError as e:  # 設定檔有問題、讀不到資料庫或備援檔：整批錯誤，不核對任何說明書
         outcome = failed_batch(reference, e)
         return outcome, SaveReceipt.nothing_to_save(outcome)
     return run_batch(config, args.reference_sheet, args.term_sheets, args.out, root=Path.cwd())
@@ -110,22 +124,32 @@ def _database_source(args: argparse.Namespace):
     return WorkflowDatabase(lambda: settings, issuer_prefixes=args.issuer_prefixes)
 
 
+def _backup_source(args: argparse.Namespace):
+    """備援檔的來源（sp_workflow，#614）：不讀 `.env`、不連資料庫；條件在讀預覽時從備援檔算。"""
+    from sp_workflow.backup_source import BackupSource
+
+    return BackupSource(args.backup, _config_paths(args))
+
+
 def main(argv: list[str] | None = None) -> int:
     _utf8_console()
     parser = _parser()
     args = parser.parse_args(argv)
-    if args.database:
+    if args.database or args.backup is not None:
         args.reference_sheet, args.term_sheets = None, args.paths
     elif len(args.paths) < 2:
-        parser.error("請給參考條件表與至少一份說明書 PDF（或用 --database 從資料庫讀條件）")
+        parser.error("請給參考條件表與至少一份說明書 PDF（或用 --database 從資料庫、--backup 從備援檔讀條件）")
     else:
         args.reference_sheet, args.term_sheets = args.paths[0], args.paths[1:]
+    args.source = None
     write_back = ""
     try:
         if args.database:
             args.source = _database_source(args)
+        elif args.backup is not None:
+            args.source = _backup_source(args)
         outcome, receipt = _run(args)
-        if args.database and receipt.sources_unchanged:  # 核對結果檔沒寫成也寫回（#443）
+        if args.source is not None and receipt.sources_unchanged:  # 核對結果檔沒寫成也寫回（#443）；備援檔不寫
             try:
                 write_back = args.source.write_back(outcome, receipt)
             except Exception as e:  # 寫回失敗只提示（#68）
