@@ -344,8 +344,9 @@ def preview_batch(
 
     `source` 是 Excel 參考條件表的檔案，或已讀好的條件來源（資料庫來源，#445：表上沒有某檔的原因在裡面，配對不到時寫進結果）。"""
     term_sheets = tuple(map(Path, term_sheets))
-    files = (Path(source),) if isinstance(source, Path | str) else source.files
-    snapshot = SourceSnapshot.take((*files, *term_sheets), taken=config.files)
+    files, hashed = ((Path(source),), ()) if isinstance(source, Path | str) else (source.files, source.hashed)
+    # 已取過 hash 的來源（備援檔：讀取前的 sha256，#614）和設定檔一樣原樣併入，不重算
+    snapshot = SourceSnapshot.take((*files, *term_sheets), taken=SourceSnapshot((*hashed, *config.files.files)))
     if not isinstance(source, ConditionSource):
         source = ConditionSource.excel(Path(source), config.reference_format)
     rows = tuple(PreviewRow(ident) for ident in identify(term_sheets, source.sheet, config))

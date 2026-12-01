@@ -34,7 +34,7 @@ BEN 沿用 FCN 那組欄（ADR 0029）：`Coupon p.a. (%)` 存紅利、`Non-Call
 | UL_n_下限價 | `underlying_n_ki_price` | 無 KI，表上是 `-` 或空白 |
 | 回顧結束日（新） | `lookback_end_date` | §14(9) `回顧觀察期間：自交易日（包含）起至YYYY 年M 月D 日（包含）`；見 §5 |
 
-資料庫匯出 lookback 商品時，`UL_n_執行價` 寫期初價格 × K%（`check_source._row`，#374），不是比價改寫後的回顧執行價；所以 lookback 算出回顧執行價之後再核對，執行價仍會一致。
+資料庫匯出 lookback 商品時，`UL_n_執行價` 寫期初價格 × K%（`check_source.condition_row`，#374），不是比價改寫後的回顧執行價；所以 lookback 算出回顧執行價之後再核對，執行價仍會一致。
 
 ## 3. 允許值
 

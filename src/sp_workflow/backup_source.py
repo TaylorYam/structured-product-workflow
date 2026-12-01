@@ -23,7 +23,8 @@
 
 表上沒有列的原因（`absent`；那一份不核對、需人工覆核、不能人工放行，同資料庫來源）：備援檔的起單建檔沒有這檔、
 起單建檔有問題（缺必填欄、好幾列不同…）、交易明細沒有這檔或這檔的交易列有問題、明日開盤價取不到開盤價、
-核對條件不是「完成」（交叉比對有差異、缺股價、等股價…）。
+BBG_DATA 的取價日沒有晚於 Strike date（備援檔是交易當天的；提示用交易隔天的備援檔核對）、
+核對條件不是「完成」（交叉比對有差異、缺股價…）。
 """
 
 from __future__ import annotations
@@ -36,9 +37,9 @@ from typing import TYPE_CHECKING
 
 from fcn_checker.condition_source import ConditionSource
 from fcn_checker.orders.reference import Table
-from sp_workflow.backup_book import OPEN_SHEET, BackupBook, BackupBookError, read_backup
+from sp_workflow.backup_book import OPEN_SHEET, PRICE_SHEET, BackupBook, BackupBookError, read_backup
 from sp_workflow.check_source import IssuerCodes, RatingColumns, condition_row
-from sp_workflow.check_terms import CHECK_TRADE_COLUMNS, DONE, Quote, TradeRow, calculate, terms_of
+from sp_workflow.check_terms import CHECK_TRADE_COLUMNS, DONE, WAIT_PRICES, Quote, TradeRow, calculate, terms_of
 from sp_workflow.file_tools import sha256_file
 from sp_workflow.import_config import ImportConfig, ImportConfigError, load_import_config
 from sp_workflow.order_terms import OrderRow, describe, is_next_open, orders_from
@@ -97,6 +98,11 @@ def _stored(row: OrderRow, book: BackupBook, config: ImportConfig) -> Stored | s
         return prices
     price_dates, quotes = prices
     calc = calculate(product, trades, price_dates, quotes, (), config.calendar)
+    if calc.status == WAIT_PRICES:  # 備援檔是交易當天的（BBG_DATA 是前一天收盤）：要等隔天那份
+        return (
+            f"備援檔「{book.sheets[PRICE_SHEET]}」的取價日 {book.prices.price_date} 沒有晚於 Strike date"
+            f" {product.strike_date}，還算不出進場價；請用交易隔天的備援檔核對"
+        )
     if calc.status != DONE:
         why = f"（{calc.reason}）" if calc.reason else ""
         return f"從備援檔算的核對條件不是「{DONE}」：{calc.status}{why}；改好備援檔再核對"
@@ -211,7 +217,10 @@ class BackupSource:
         except (BackupBookError, ImportConfigError) as exc:
             raise IngestionError("backup_unavailable", f"從備援檔讀核對條件失敗：{exc}") from exc
         except OSError as exc:
-            raise IngestionError("backup_unavailable", f"從備援檔讀核對條件失敗：讀不到 {self.book}（{exc}）") from exc
+            why = exc.strerror or type(exc).__name__  # 只寫檔名與原因，不印完整路徑
+            raise IngestionError(
+                "backup_unavailable", f"從備援檔讀核對條件失敗：讀不到 {self.book.name}（{why}）"
+            ) from exc
         return conditions(book, tdccs, fmt, config, digest=digest)
 
     def write_back(self, batch: BatchOutcome, receipt: SaveReceipt) -> str:

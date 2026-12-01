@@ -7,7 +7,8 @@
   sha256。列在記憶體裡不會變，所以來源快照不必管它；資料庫在核對後被改，由寫回前比對（現在的條件建出的列 ≠ 憑證那時的列）
   擋下。核對結果檔與回報包從記憶體中排好的表排版，內容和以前產生的參考條件表檔案相同。
 - 備援檔（`backup`，#614、ADR 0035）：流程端（`sp_workflow.backup_source`）從備援檔在記憶體裡排好的表，不連資料庫、
-  不寫檔；憑證是備援檔的檔名與 sha256（讀取前取），備援檔也放進來源快照，存檔、回報包前確認它沒變。排版同資料庫來源。
+  不寫檔；憑證是備援檔的檔名與 sha256（讀取前取）。來源快照直接記這個 sha256（`hashed`，不再重算），所以讀取之後
+  備援檔有任何改變，核對、存檔、回報包前都會擋下。排版同資料庫來源。
 
 來源快照、存檔、回報包、寫回前比對都拿這裡的列與憑證，不需要一個可以重開的檔案。
 """
@@ -78,8 +79,14 @@ class ConditionSource:
 
     @property
     def files(self) -> tuple[Path, ...]:
-        """來源快照要取 hash 的檔案：Excel 參考條件表、備援檔（資料庫來源沒有）。"""
-        return tuple(p for p in (self.path, self.backup) if p is not None)
+        """來源快照要（在預覽讀取前）取 hash 的檔案：Excel 參考條件表；資料庫、備援檔來源沒有。"""
+        return (self.path,) if self.path is not None else ()
+
+    @property
+    def hashed(self) -> tuple[tuple[Path, str | None], ...]:
+        """已經取過 hash 的來源檔案（路徑, sha256），原樣放進來源快照：備援檔是讀取前取的 sha256（#614），
+        預覽時不重算，讀取之後被改過就會失效。"""
+        return ((self.backup, self.digest),) if self.backup is not None else ()
 
     def meta(self, snapshot: SourceSnapshot) -> dict[str, Any]:
         """核對紀錄的來源憑證：Excel 是檔名、路徑與 sha256；資料庫是來源名稱與表內容的 sha256；
@@ -87,7 +94,7 @@ class ConditionSource:
         if self.path is not None:
             return snapshot.meta(self.path)
         if self.backup is not None:
-            return {"source": BACKUP, **snapshot.meta(self.backup), "sha256": self.digest}
+            return {"source": BACKUP, **snapshot.meta(self.backup)}  # sha256 是讀取前取的（`hashed`）
         return {"source": DATABASE, "sha256": self.digest}
 
     def workbook(self) -> Workbook:

@@ -21,7 +21,7 @@ import barc_synth
 from backup_synth import open_line, write_backup
 from barc_synth import build_pdf
 from db_synth import price, trade, write_daily
-from fcn_checker.batch import Category
+from fcn_checker.batch import Category, check_batch, preview_batch
 from fcn_checker.check_config import (
     EXCHANGE_HOLIDAYS_FILE,
     ISSUER_PREFIXES_FILE,
@@ -360,16 +360,51 @@ def test_backup_source_writes_nothing_back(tmp_path) -> None:
     conditions_ = source.conditions(pdfs_of(tmp_path, s), FMT)
     outcome, receipt = run_batch(CONFIG, conditions_, pdfs_of(tmp_path, s), tmp_path / "out", root=tmp_path)
 
-    assert conditions_.name == BACKUP and conditions_.files == (book,) and not conditions_.is_database
+    assert conditions_.name == BACKUP and not conditions_.is_database
+    assert conditions_.files == () and conditions_.hashed == ((book, sha256_file(book)),)  # 讀取前取的 sha256
     assert source.write_back(outcome, receipt) == NO_WRITE_BACK
     with pytest.raises(CheckSourceError, match="不是資料庫來源"):
         write_back(None, outcome, receipt, FMT, prefixes=IMPORT.issuer_prefixes)  # 資料庫寫回也不收備援檔來源
 
 
-def test_unreadable_backup_is_an_ingestion_error(tmp_path) -> None:
-    with pytest.raises(IngestionError, match="從備援檔讀核對條件失敗") as raised:
-        BackupSource(tmp_path / "沒有這個檔.xlsx", PATHS).conditions([tmp_path / f"{OTHER}_TS.pdf"], FMT)
+def test_unreadable_backup_is_an_ingestion_error_naming_only_the_file(tmp_path) -> None:
+    missing = tmp_path / "沒有這個檔.xlsx"
+    with pytest.raises(IngestionError) as raised:
+        BackupSource(missing, PATHS).conditions([tmp_path / f"{OTHER}_TS.pdf"], FMT)
+
+    message = str(raised.value)
     assert raised.value.reason_code == "backup_unavailable"
+    assert message.startswith(f"從備援檔讀核對條件失敗：讀不到 {missing.name}（") and message.count("讀不到") == 1
+    assert str(tmp_path) not in message, "不印完整路徑"
+
+
+def test_a_backup_changed_after_reading_stops_the_check(tmp_path) -> None:
+    """來源快照記讀取前的 sha256：讀完之後、預覽取快照之前改了備援檔，也要擋下（不是用預覽時重算的 hash）。"""
+    s = spec()
+    book = backup_of(tmp_path, s)
+    pdfs = pdfs_of(tmp_path, s)
+    source = BackupSource(book, PATHS).conditions(pdfs, FMT)
+    backup_of(tmp_path, s, trades=[trade_line(s.product_code, 2000000)])  # 同一個檔名，內容不同
+
+    preview = preview_batch(CONFIG, source, pdfs)
+
+    assert not preview.snapshot.still_valid()
+    with pytest.raises(IngestionError) as raised:
+        check_batch(preview)
+    assert raised.value.reason_code == "source_changed"
+
+
+def test_backup_from_the_trade_date_asks_for_the_next_days_backup(tmp_path) -> None:
+    """BBG_DATA 取價日等於交易日（交易當天的備援檔，價格是前一天收盤）：停在等股價，提示用交易隔天的備援檔。"""
+    s = spec()
+    book = backup_of(tmp_path, s, price_date=dt.datetime.combine(TRADE_DAY, dt.time()))
+
+    source = from_backup(book, s.product_code)
+
+    assert not source.sheet.rows
+    assert source.sheet.absent[s.product_code] == (
+        "備援檔「BBG_DATA」的取價日 2026-11-05 沒有晚於 Strike date 2026-11-05，還算不出進場價；請用交易隔天的備援檔核對"
+    )
 
 
 def test_loading_does_not_pull_in_psycopg() -> None:
