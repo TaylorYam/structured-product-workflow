@@ -12,7 +12,7 @@ from pathlib import Path
 import openpyxl
 import pytest
 
-from db_synth import inventory, seed_mailbox, seed_products, trade, write_daily
+from db_synth import inventory, seed_mailbox, seed_observable, seed_products, trade, write_daily
 from sp_workflow import mail_drafts
 from sp_workflow.daily_import import import_daily
 from sp_workflow.mail_drafts import (
@@ -28,10 +28,12 @@ from sp_workflow.mail_drafts import (
     MailTemplateError,
     OutlookDrafter,
     OutlookError,
+    PriceLine,
     create_drafts,
     template_values,
 )
 from sp_workflow.mailbox import Person
+from sp_workflow.product_record import UnderlyingPrice
 from sp_workflow.risk_level import DONE, RiskDetail, RiskLevel, write_risk_level
 from sp_workflow.risk_level import PENDING as RISK_PENDING
 from synth import snapshot
@@ -107,8 +109,24 @@ def run(db, root: Path, out: Path, text: str, drafter=None):
 
 
 def cells(draft: Draft) -> dict[tuple[int, int], object]:
-    """這封草稿貼進寄信格式範本的值：(列, 欄) → 值（第 2 列 A～G、第 5 列 A～P，#499）。"""
-    return template_values(draft.tdcc, draft.template_product, draft.risk_level)
+    """這封草稿貼進寄信格式範本的值：(列, 欄) → 值（第 2 列 A～G、第 5 列 A～P，#499；第 11 列起價格表，#620）。"""
+    return template_values(draft.tdcc, draft.template_product, draft.risk_level, draft.template_prices)
+
+
+def D(text: str) -> Decimal:  # noqa: N802
+    return Decimal(text)
+
+
+def prices(db, tdcc: str) -> None:
+    """核對條件算好的標的價格（`inventory` 的 AAA UW、BBB UN；執行價 80%、KO 100%、KI 65%）。"""
+    seed_observable(
+        db,
+        tdcc,
+        [
+            UnderlyingPrice(1, "AAA UW", D("150.5"), D("120.4"), D("97.825"), D("150.5")),
+            UnderlyingPrice(2, "BBB UN", D("80"), D("64"), D("52"), D("80")),
+        ],
+    )
 
 
 def test_ready_product_gets_one_draft_to_its_fcs_with_fixed_cc(db, tmp_path: Path, root: Path, out: Path) -> None:
@@ -133,6 +151,7 @@ def test_ready_product_gets_one_draft_to_its_fcs_with_fixed_cc(db, tmp_path: Pat
 def test_mail_table_shows_the_terms(db, tmp_path: Path, root: Path, out: Path) -> None:
     load(db, tmp_path, [trade(A, "Amy", "北區", 1)], [inventory(A, [("北區", 1), ("南區", 2)])])
     risk(db, A, "RR3")
+    prices(db, A)
     passed_folder(root, A)
 
     (receipt, drafter) = run(db, root, out, A)
@@ -156,6 +175,53 @@ def test_mail_table_shows_the_terms(db, tmp_path: Path, root: Path, out: Path) -
     assert values[(5, 13)] == 97.85  # NotePrice = 100 − UF 2.15
     assert (values[(5, 15)], values[(5, 16)]) == ("EKI", 65.0)  # KI Barrier
     assert drafter.drafts[0].template_branches == ("北區", "南區")
+    # 價格表（#620）：BBG Code、Initial Price、KO、K、KI，一個標的一列
+    assert [values[(10, c)] for c in (3, 4, 5)] == ["KO (100%)", "K (80%)", "KI (65%)"]
+    assert {k: v for k, v in values.items() if k[0] >= 11} == {
+        **dict(zip(((11, c) for c in range(1, 6)), ("AAA UW", 150.5, 150.5, 120.4, 97.825), strict=True)),
+        **dict(zip(((12, c) for c in range(1, 6)), ("BBB UN", 80.0, 80.0, 64.0, 52.0), strict=True)),
+    }
+
+
+def test_price_table_waits_blank_when_prices_are_not_calculated(db, tmp_path: Path, root: Path, out: Path) -> None:
+    """#620：標的價格還沒算出（等股價、VWAP 還沒輸入）時價格表只有代碼，照樣建草稿，結果清單提醒寄出前補上。"""
+    load(db, tmp_path, [trade(A, "Amy", "北區", 1)], [inventory(A, [("北區", 1)])])
+    risk(db, A, "RR3")
+    passed_folder(root, A)
+
+    receipt, drafter = run(db, root, out, A)
+
+    (outcome,) = receipt.outcomes
+    assert outcome.status == DRAFTED and outcome.to_confirm
+    assert outcome.reason == "AAA UW、BBB UN 的標的價格還沒算出，草稿的價格表空白，寄出前請補上"
+    values = cells(drafter.drafts[0])
+    assert [values[(11, c)] for c in range(1, 6)] == ["AAA UW", "", "", "", ""]
+    assert [values[(12, c)] for c in range(1, 6)] == ["BBB UN", "", "", "", ""]
+    assert (13, 1) not in values
+
+
+def test_price_table_marks_missing_ko_and_ki_with_a_dash() -> None:
+    """沒有 KO 的 BEN、沒有 KI 的商品：價格算出了但那個價格沒有時寫「-」，跟條件表一樣。"""
+    line = PriceLine("AAA UW", D("150.5"), None, D("120.4"), None)
+
+    values = template_values(A, sample_template_product(), "RR3", (line,))
+
+    assert [values[(11, c)] for c in range(1, 6)] == ["AAA UW", 150.5, "-", 120.4, "-"]
+
+
+@pytest.mark.parametrize(
+    ("terms", "headers"),
+    [
+        ({}, ["KO (100%)", "K (80%)", "KI (60%)"]),
+        ({"ko_pct": D("102.5"), "strike_pct": D("72.50"), "ki_pct": D("55")}, ["KO (102.5%)", "K (72.5%)", "KI (55%)"]),
+        ({"ko_pct": None, "ki_pct": None}, ["KO", "K (80%)", "KI"]),
+    ],
+)
+def test_price_table_headers_show_the_percentages(terms: dict, headers: list[str]) -> None:
+    """#620：KO、K、KI 的表頭附這檔的百分比（去掉多餘的 0）；沒有 KO 或 KI 時只寫表頭。"""
+    values = template_values(A, {**sample_template_product(), **terms}, "RR3")
+
+    assert [values[(10, c)] for c in range(1, 6)] == ["BBG Code", "Initial Price", *headers]
 
 
 @pytest.mark.parametrize(
@@ -169,6 +235,7 @@ def test_pending_or_missing_risk_level_is_marked_to_confirm(
     load(db, tmp_path, [trade(A, "Amy", "北區", 1)], [inventory(A, [("北區", 1)])])
     if level != "absent":
         risk(db, A, level)
+    prices(db, A)
     passed_folder(root, A)
 
     receipt, drafter = run(db, root, out, A)
@@ -313,6 +380,7 @@ def test_blank_required_terms_wait_with_the_fields_named(db, tmp_path: Path, roo
     passed_folder(root, B)
     db.execute("UPDATE workflow.product SET maturity_date = NULL, coupon_pct = NULL WHERE tdcc = %s", (A,))
     risk(db, B, "RR4")
+    prices(db, B)
 
     receipt, drafter = run(db, root, out, f"{A} {B}")
 
@@ -333,6 +401,7 @@ def test_one_failed_draft_does_not_stop_the_others(db, tmp_path: Path, root: Pat
     passed_folder(root, A)
     passed_folder(root, B)
     risk(db, B, "RR4")
+    prices(db, B)
 
     receipt, drafter = run(db, root, out, f"{A},{B}", FakeDrafter(fail={A}))
 
@@ -415,6 +484,7 @@ def test_express_gets_a_draft_like_fcn(db, tmp_path: Path, root: Path, out: Path
     express = inventory(A, [("北區", 1)], Product="FCN_Express", **{"Non-Call(月)": 0})
     load(db, tmp_path, [trade(A, "Amy", "北區", 1, product="FCN_Express")], [express])
     risk(db, A, "RR4")
+    prices(db, A)
     passed_folder(root, A)
 
     receipt, drafter = run(db, root, out, A)
@@ -432,6 +502,7 @@ def test_super_bull_and_ben_get_a_draft_like_fcn(db, tmp_path: Path, root: Path,
     terms = inventory(A, [("北區", 1)], Product=product, **{"KI(Freq)": "-", "KI(%)": "-", **ben})
     load(db, tmp_path, [trade(A, "Amy", "北區", 1, product=product)], [terms])
     risk(db, A, "RR4")
+    prices(db, A)
     passed_folder(root, A)
 
     receipt, drafter = run(db, root, out, A)
@@ -449,6 +520,7 @@ def test_dacn_gets_a_draft_like_fcn_without_the_coupon_barrier(db, tmp_path: Pat
     dacn = inventory(A, [("北區", 1)], Product="DACN", **{"配息門檻(%)": 80})
     load(db, tmp_path, [trade(A, "Amy", "北區", 1, product="DACN")], [dacn])
     risk(db, A, "RR4")
+    prices(db, A)
     passed_folder(root, A)
 
     receipt, drafter = run(db, root, out, A)
@@ -486,6 +558,7 @@ def test_an_error_in_one_product_does_not_stop_the_batch(
     passed_folder(root, A)
     passed_folder(root, B)
     risk(db, B, "RR4")
+    prices(db, B)
     real_read = mail_drafts.read
 
     def read(conn, tdcc):
@@ -557,8 +630,8 @@ def fake_com(monkeypatch):
 
         return types.SimpleNamespace(CreateItem=create_item)
 
-    def open_template(win32com, template_path, tdcc, product, branches, risk_level):
-        state.opened.append((template_path, tdcc, product["product"], branches, risk_level))
+    def open_template(win32com, template_path, tdcc, product, branches, risk_level, prices):
+        state.opened.append((template_path, tdcc, product["product"], branches, risk_level, prices))
         workbook = types.SimpleNamespace(Close=lambda SaveChanges: state.closed.append("workbook"))  # noqa: N803
         excel = types.SimpleNamespace(Quit=lambda: state.closed.append("excel"))
         return excel, workbook, "工作表", None
@@ -594,6 +667,7 @@ def sample_draft(tmp_path: Path, template: Path | None = None) -> Draft:
         template_product={"product": "FCN"},
         template_branches=("北區",),
         risk_level="RR3",
+        template_prices=(PriceLine("AAA UW", D("150.5"), D("150.5"), D("120.4"), D("97.825")),),
     )
 
 
@@ -609,8 +683,8 @@ def test_outlook_drafter_fills_the_mail_from_the_template_and_only_saves_it(fake
         f"[中文TS/IIS] [FCN] - {A}",
     )
     assert not hasattr(mail, "HTMLBody"), "內文只走範本，不寫 HTML（#499）"
-    assert fake_com.opened == [(draft.template_path, A, "FCN", ("北區",), "RR3")]
-    assert fake_com.pasted == [("工作表", "編輯器", 1)]
+    assert fake_com.opened == [(draft.template_path, A, "FCN", ("北區",), "RR3", draft.template_prices)]
+    assert fake_com.pasted == [("工作表", "編輯器", 1, 1)]
     assert mail.attached == [str(tmp_path / "a.pdf"), str(tmp_path / "b.pdf")]
     assert mail.saved and not mail.sent
     assert fake_com.closed == ["workbook", "excel"]

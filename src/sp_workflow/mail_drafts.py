@@ -8,8 +8,10 @@
 只有 PB 承作時「不需寄送」；每日匯入略過的不支援商品標「不支援的商品類型」。符合的一檔建一封草稿：收件人是 FC1、FC2，副本是信箱的固定副本（已在收件人的不重複）。
 風險等級寫自算風險等級（#239、ADR 0023，回填的是 RR4）；待算或還沒算過時寫「待確認」，照樣建草稿，結果清單的原因寫出來，
 請寄出前補上（不自動寫 RR4，以免 2026-10-30 以後交易的商品寫錯等級）。
-信件內文是寄信格式範本（Excel，未設定時用內建範本，#279）填好值後貼上的三張表；信件表每一欄的表頭與取值只在
-`SUMMARY_COLUMNS`／`TERMS_COLUMNS` 宣告一次，沒有範本時報錯、不退回 HTML 內文（#499）。
+信件內文是寄信格式範本（Excel，未設定時用內建範本，#279）填好值後貼上的表：摘要、條件、分公司，與每個標的的
+價格表（#620：BBG Code、Initial Price、KO、K、KI，KO／K／KI 的表頭附這檔的百分比）；信件表每一欄的表頭與取值只在 `SUMMARY_COLUMNS`／`TERMS_COLUMNS`／
+`PRICE_COLUMNS` 宣告一次，沒有範本時報錯、不退回 HTML 內文（#499）。價格是資料庫的標的價格（核對條件算的）；還沒算出
+的標的價格表留空白，照樣建草稿，結果清單提醒寄出前補上。
 只建草稿、不寄出；同一檔重跑會再建一封；某一檔出錯只影響那一檔。結果寫成 `寄信草稿清單_<日期時間>.xlsx`，
 並記錄用的是哪一次每日匯入。商品資料夾只讀。
 傳入的 `conn` 由 `database.connect` 建立，資料表版本已確認（#200），這裡不再檢查。
@@ -41,8 +43,9 @@ from sp_workflow.product_record import (
     STRIKE_FIELD,
     invert_upfront,
     missing_fields,
+    plain,
 )
-from sp_workflow.product_store import read
+from sp_workflow.product_store import Stored, read
 from sp_workflow.risk_level import RiskLevel, risk_level_of
 
 if TYPE_CHECKING:
@@ -79,6 +82,7 @@ class Draft:
     template_product: dict[str, Any] | None = None
     template_branches: tuple[str, ...] = ()
     risk_level: str = RISK_TO_CONFIRM  # 草稿上的風險等級（`risk_text`）
+    template_prices: tuple[PriceLine, ...] = ()  # 價格表，一個標的一列（#620）
 
 
 Drafter = Callable[[Draft], None]
@@ -91,7 +95,7 @@ class DraftOutcome:
     to: tuple[str, ...] = ()  # 人名
     cc: tuple[str, ...] = ()
     reason: str = ""
-    to_confirm: bool = False  # 建了草稿、但風險等級寫「待確認」（待算或還沒算過，#239）
+    to_confirm: bool = False  # 建了草稿、但寄出前要補：風險等級寫「待確認」（#239）或價格表有空白（#620）
 
 
 @dataclass(frozen=True)
@@ -191,6 +195,7 @@ def _draft_one(
         stored = read(conn, tdcc)
         product = None if stored is None else stored.columns
         branches = [] if stored is None else [branch for branch, _ in stored.branches]
+        prices = () if stored is None else price_lines(stored)
         # FC1、FC2 都是收件人（#420）：依交易列順序，每列先 FC1 再 FC2
         fc_names = [n for row in conn.execute(
             "SELECT fc_name, fc2_name FROM workflow.trade_row WHERE tdcc = %s ORDER BY row_seq", (tdcc,)
@@ -226,6 +231,7 @@ def _draft_one(
     to = list(dict.fromkeys(p for p in people if p is not None))
     cc = [p for p in fixed_cc if p not in to]
     level, note = risk_text(risk)
+    price_note = prices_text(prices)
     draft = Draft(
         tdcc=tdcc,
         to=tuple(p.email for p in to),
@@ -236,13 +242,16 @@ def _draft_one(
         template_product=product,
         template_branches=tuple(branches),
         risk_level=level,
+        template_prices=prices,
     )
     to_names, cc_names = tuple(p.name for p in to), tuple(p.name for p in cc)
     try:
         make_draft(draft)
     except Exception as exc:  # 一檔失敗不影響其他檔；原因寫進結果
         return DraftOutcome(tdcc, FAILED, to_names, cc_names, f"建立草稿失敗：{exc}")
-    return DraftOutcome(tdcc, DRAFTED, to_names, cc_names, note, to_confirm=level == RISK_TO_CONFIRM)
+    reason = "；".join(filter(None, (note, price_note)))
+    to_confirm = level == RISK_TO_CONFIRM or bool(price_note)
+    return DraftOutcome(tdcc, DRAFTED, to_names, cc_names, reason, to_confirm=to_confirm)
 
 
 def risk_text(risk: RiskLevel | None) -> tuple[str, str]:
@@ -251,6 +260,14 @@ def risk_text(risk: RiskLevel | None) -> tuple[str, str]:
         return risk.level, ""
     why = f"風險等級待算（{risk.reason}）" if risk is not None else "資料庫還沒有風險等級"
     return RISK_TO_CONFIRM, f"{why}，草稿寫「{RISK_TO_CONFIRM}」，寄出前請補上風險等級"
+
+
+def prices_text(prices: Sequence[PriceLine]) -> str:
+    """價格表有標的還沒算出價格時給結果清單的提醒（#620）；都有時空字串。"""
+    missing = [line.code for line in prices if line.initial is None]
+    if not missing:
+        return ""
+    return f"{'、'.join(missing)} 的標的價格還沒算出，草稿的價格表空白，寄出前請補上"
 
 
 def _order_fixed_cc(people: Sequence[Any]) -> tuple[Any, ...]:
@@ -347,15 +364,88 @@ TERMS_COLUMNS = (  # 範本 A4:P5
 )
 
 
-def template_values(tdcc: str, product: dict[str, Any], risk_level: str) -> dict[tuple[int, int], object]:
+@dataclass(frozen=True)
+class PriceLine:
+    """價格表的一列（#620）：一個標的的 BBG 代碼與資料庫的標的價格；沒有值時 None。"""
+
+    code: str
+    initial: Decimal | None  # 進場價；None 是還沒算出（等股價、VWAP 還沒輸入）
+    ko: Decimal | None  # KO 價
+    strike: Decimal | None  # 執行價（TS 上的期初執行價，`Stored.original_strike`）
+    ki: Decimal | None  # 下限價
+
+
+@dataclass(frozen=True)
+class PriceColumn:
+    """價格表的一欄：範本上印好的表頭、這個標的要貼的值，與表頭後面要附的百分比是商品條件的哪一欄。"""
+
+    header: str
+    value: Callable[[PriceLine], object]
+    pct: str | None = None
+
+    def title(self, product: dict[str, Any]) -> str:
+        """這封信的表頭：附百分比時寫成「KO (100%)」；這檔沒有那個百分比（沒有 KO 的 BEN、沒有 KI）時只寫表頭。"""
+        found = None if self.pct is None else product.get(self.pct)
+        if found is None:
+            return self.header
+        return f"{self.header} ({plain(Decimal(str(found)))}%)"
+
+
+def _price(name: str) -> Callable[[PriceLine], object]:
+    """還沒算出進場價時整列價格空白；算出了但這個價格沒有（沒有 KO 的 BEN、沒有 KI）寫「-」。"""
+
+    def value(line: PriceLine) -> object:
+        if line.initial is None:
+            return ""
+        found = getattr(line, name)
+        return "-" if found is None else found
+
+    return value
+
+
+PRICE_ROW = 11  # 價格表第一個標的的列；表頭在上一列（範本 A10:E15，最多 5 個標的）
+PRICE_COLUMNS = (
+    PriceColumn("BBG Code", lambda line: line.code),
+    PriceColumn("Initial Price", _price("initial")),
+    PriceColumn("KO", _price("ko"), "ko_pct"),
+    PriceColumn("K", _price("strike"), "strike_pct"),
+    PriceColumn("KI", _price("ki"), "ki_pct"),
+)
+
+
+def price_lines(stored: Stored) -> tuple[PriceLine, ...]:
+    """價格表：UL_1～UL_5 有代碼的標的依序一列，價格取資料庫的標的價格（沒有時 None）。"""
+    lines = []
+    for seq, code in enumerate(stored.underlyings, 1):
+        if not code:
+            continue
+        price = stored.price(seq)
+        if price is None:
+            lines.append(PriceLine(code, None, None, None, None))
+        else:
+            lines.append(PriceLine(code, price.initial, price.ko, stored.original_strike(seq), price.ki))
+    return tuple(lines)
+
+
+def template_values(
+    tdcc: str, product: dict[str, Any], risk_level: str, prices: Sequence[PriceLine] = ()
+) -> dict[tuple[int, int], object]:
     """貼進範本的值：(列, 欄) → 值。Decimal 轉 float（COM 不收 Decimal）；日期是當天 UTC 午夜（#411）。"""
     row = MailRow(tdcc, product, risk_level)
     values: dict[tuple[int, int], object] = {}
     for sheet_row, columns in ((SUMMARY_ROW, SUMMARY_COLUMNS), (TERMS_ROW, TERMS_COLUMNS)):
         for column, spec in enumerate(columns, 1):
-            value = spec.value(row)
-            values[(sheet_row, column)] = float(value) if isinstance(value, Decimal) else value
+            values[(sheet_row, column)] = _com_value(spec.value(row))
+    for column, price_spec in enumerate(PRICE_COLUMNS, 1):  # 價格表表頭每次都寫：附這檔的百分比，自訂範本沒印也有
+        values[(PRICE_ROW - 1, column)] = price_spec.title(product)
+    for offset, line in enumerate(prices):
+        for column, price_spec in enumerate(PRICE_COLUMNS, 1):
+            values[(PRICE_ROW + offset, column)] = _com_value(price_spec.value(line))
     return values
+
+
+def _com_value(value: object) -> object:
+    return float(value) if isinstance(value, Decimal) else value
 
 
 # ---------- Outlook ----------
@@ -394,12 +484,13 @@ class OutlookDrafter:
                 draft.template_product,
                 draft.template_branches,
                 draft.risk_level,
+                draft.template_prices,
             )
             inspector = mail.GetInspector
             inspector.Display()
             inspector.Activate()
             time.sleep(1)
-            self._paste_template(sheet, inspector.WordEditor, len(draft.template_branches))
+            self._paste_template(sheet, inspector.WordEditor, len(draft.template_branches), len(draft.template_prices))
             for path in draft.attachments:
                 mail.Attachments.Add(str(path))
             mail.Save()
@@ -424,9 +515,12 @@ class OutlookDrafter:
         product: dict[str, Any],
         branches: Sequence[str],
         risk_level: str,
+        prices: Sequence[PriceLine] = (),
     ) -> tuple[Any, Any, Any, str]:
         if len(branches) > 16:
             raise OutlookError("MAIL 格式範本最多支援 16 間分公司")
+        if len(prices) > 5:
+            raise OutlookError("MAIL 格式範本最多支援 5 個標的")
         excel = win32com.DispatchEx("Excel.Application")
         excel.Visible = False
         excel.DisplayAlerts = False
@@ -437,7 +531,8 @@ class OutlookDrafter:
         sheet = workbook.Worksheets(1)
         sheet.Columns(5).ColumnWidth = 12.0  # BBG Code 2：比範本略寬，避免表頭擠壓
         sheet.Cells(SUMMARY_ROW, 1).NumberFormat = "@"  # TDCC 當文字，不變成數字
-        for (row, column), value in template_values(tdcc, product, risk_level).items():
+        sheet.Range(_PRICE_RANGE).ClearContents()
+        for (row, column), value in template_values(tdcc, product, risk_level, prices).items():
             sheet.Cells(row, column).Value = value
         sheet.Range("A7:P8").ClearContents()
         for column, branch in enumerate(branches, 1):
@@ -450,7 +545,7 @@ class OutlookDrafter:
         return excel, workbook, sheet, temp_dir
 
     @staticmethod
-    def _paste_template(sheet: Any, word_editor: Any, branch_count: int) -> None:
+    def _paste_template(sheet: Any, word_editor: Any, branch_count: int, price_count: int = 0) -> None:
         selection = word_editor.Application.Selection
         selection.WholeStory()
         selection.Delete()
@@ -463,10 +558,15 @@ class OutlookDrafter:
         )  # 表頭列加值列：A1:G2、A4:P5
         if branch_count:
             ranges += (f"A7:{get_column_letter(branch_count)}8",)
+        if price_count:  # 價格表（#620）：表頭列加每個標的一列
+            ranges += (f"A{PRICE_ROW - 1}:{get_column_letter(len(PRICE_COLUMNS))}{PRICE_ROW + price_count - 1}",)
         for address in ranges:
             sheet.Range(address).Copy()
             selection.PasteExcelTable(False, False, False)
             selection.TypeParagraph()
+
+
+_PRICE_RANGE = f"A{PRICE_ROW}:{get_column_letter(len(PRICE_COLUMNS))}{PRICE_ROW + 4}"  # 範本的價格表值列
 
 
 def _require_template(path: Path | None) -> Path:
