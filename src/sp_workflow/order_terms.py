@@ -129,12 +129,25 @@ def collect_orders(
     tokens = parse_tdccs(text)
     if not tokens:
         raise OrderTermsError("沒有輸入 TDCC")
-    found = read_sheet(path)
-    return tuple(_row_for(token, found.get(token, []), path, issuer_prefixes, calendar) for token in tokens)
+    return orders_from(tokens, read_sheet(path), path, issuer_prefixes, calendar)
+
+
+def orders_from(
+    tdccs: Sequence[str],
+    found: Mapping[str, list[tuple[int, dict[str, object]]]],
+    path: Path,
+    issuer_prefixes: Mapping[str, str],
+    calendar: TradingCalendar,
+) -> tuple[OrderRow, ...]:
+    """已讀出的起單建檔格子（`read_sheet`／`sheet_rows`）→ 每檔 TDCC 的結果，依 `tdccs` 的順序；
+    `path` 是讀的那個檔（備援檔是整份備援檔，#613），記在 `OrderRow.source`。"""
+    return tuple(_row_for(tdcc, found.get(tdcc, []), path, issuer_prefixes, calendar) for tdcc in tdccs)
 
 
 def read_sheet(path: Path) -> dict[str, list[tuple[int, dict[str, object]]]]:
-    """起單建檔每列的原始格子：TDCC → [(Excel 列號, {欄位: 格子的值})]。格式不對時丟 `OrderTermsError`。"""
+    """起單建檔每列的原始格子：TDCC → [(Excel 列號, {欄位: 格子的值})]。格式不對時丟 `OrderTermsError`。
+
+    每天的起單建檔只有一張工作表；備援檔（#613）的起單建檔分頁用 `sheet_rows` 讀，規則相同。"""
     if not path.is_file():
         raise OrderTermsError(f"起單建檔不存在：{path}")
     try:
@@ -149,7 +162,13 @@ def read_sheet(path: Path) -> dict[str, list[tuple[int, dict[str, object]]]]:
         rows = list(workbook.worksheets[0].iter_rows(values_only=True))
     finally:
         workbook.close()
-    header_at, columns = _find_header(rows, path)
+    return sheet_rows(rows, path.name)
+
+
+def sheet_rows(rows: Sequence[tuple[object, ...]], label: str) -> dict[str, list[tuple[int, dict[str, object]]]]:
+    """一張起單建檔工作表的列（`iter_rows(values_only=True)`，從第 1 列起）→ 同 `read_sheet`；
+    `label` 是錯誤訊息裡怎麼稱呼這張表。表頭找不到、少欄或重複時丟 `OrderTermsError`。"""
+    header_at, columns = _find_header(rows, label)
     found: dict[str, list[tuple[int, dict[str, object]]]] = {}
     for number, row in enumerate(rows[header_at + 1 :], header_at + 2):
         cells = {name: row[i] if i < len(row) else None for name, i in columns.items()}
@@ -160,7 +179,7 @@ def read_sheet(path: Path) -> dict[str, list[tuple[int, dict[str, object]]]]:
     return found
 
 
-def _find_header(rows: Sequence[tuple[object, ...]], path: Path) -> tuple[int, dict[str, int]]:
+def _find_header(rows: Sequence[tuple[object, ...]], label: str) -> tuple[int, dict[str, int]]:
     """前幾列裡有 TDCC 的那列是表頭；回傳 (列的位置, {欄位: 欄的位置})。少欄或同一欄出現兩次時丟錯。"""
     for at, row in enumerate(rows[:_HEADER_ROWS]):
         headers = [str(cell).strip().casefold() if cell is not None else "" for cell in row]
@@ -172,13 +191,13 @@ def _find_header(rows: Sequence[tuple[object, ...]], path: Path) -> tuple[int, d
             if name is None:
                 continue
             if name in columns:
-                raise OrderTermsError(f"{path.name} 的表頭有兩欄都是「{name}」")
+                raise OrderTermsError(f"{label} 的表頭有兩欄都是「{name}」")
             columns[name] = i
         missing = [name for name in (TDCC_FIELD, *SHEET_FIELDS) if name not in columns]
         if missing:
-            raise OrderTermsError(f"{path.name} 的表頭少了：{'、'.join(missing)}")
+            raise OrderTermsError(f"{label} 的表頭少了：{'、'.join(missing)}")
         return at, columns
-    raise OrderTermsError(f"{path.name} 前 {_HEADER_ROWS} 列找不到表頭（TDCC）；請選每天的起單建檔")
+    raise OrderTermsError(f"{label} 前 {_HEADER_ROWS} 列找不到表頭（TDCC）；請選每天的起單建檔")
 
 
 def _row_for(
