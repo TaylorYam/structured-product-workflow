@@ -49,7 +49,7 @@ flowchart TD
 | 詞 | module | 方向與內容 |
 | --- | --- | --- |
 | 回填（核對） | `fcn_checker.backfill`、`fcn_checker.backfill_values` | 說明書 → 參考條件表「回填後」或資料庫：核對後把 TS、IIS、ISIN、發行日、比價日（VWAP 時另加各標的價格）寫回空白欄位（[核對 ADR 0008](checker/adr/0008-reference-sheet-and-import-format.md)、#444） |
-| 回填通用 | `sp_workflow.generic_backfill` | 資料庫 → Excel：ELN 通用回補格式以 TDCC 從資料庫填 ISIN、比價日、VWAP 與明日開盤價的價格（#364、#598），方向和核對回填相反 |
+| 回填通用 | `sp_workflow.generic_backfill` | 資料庫或核對結果檔 → Excel：ELN 通用回補格式以 TDCC 填 ISIN、比價日、VWAP 與明日開盤價的價格（#364、#598），方向和核對回填相反；值的來源是小接口 `ValueSource`，正式視窗讀資料庫（`DatabaseValues`），備援核對讀核對結果檔「回填後」（`ResultFileValues`，明日開盤價看備援檔起單建檔，#616），每格的決策只有一份 |
 | 回補 | `sp_workflow.product_backfill` | Excel → 資料庫：既有的 FCN 以外商品一次建立鎖住的商品條件（#303、ADR 0027） |
 | 補價格與比價日 | `sp_workflow.legacy_backfill` | Excel → 資料庫：舊商品缺的各標的價格與比價日，只補缺的（#154、ADR 0020） |
 | 回填（風險等級） | `sp_workflow.risk_level`（`Risk.BACKFILLED`） | 不搬資料：2026-10-30 以前交易、缺資料算不出來的商品填 RR4 的狀態（#238） |
@@ -100,7 +100,7 @@ Backfill vocabulary (#485): these terms mean different things. Each module name 
 | Term | Module | Direction and content |
 | --- | --- | --- |
 | 回填 (checking) | `fcn_checker.backfill`, `fcn_checker.backfill_values` | Term sheet → the reference sheet's 「回填後」 or the database: after checking, write TS, IIS, ISIN, issue date and valuation dates (plus per-underlying prices for VWAP) into blank fields ([checker ADR 0008](checker/adr/0008-reference-sheet-and-import-format.md), #444) |
-| 回填通用 | `sp_workflow.generic_backfill` | Database → Excel: fill ISIN, valuation dates and VWAP or next-day-open prices into the generic ELN backfill format by TDCC (#364, #598); the opposite direction from checking backfill |
+| 回填通用 | `sp_workflow.generic_backfill` | Database or checker result workbook → Excel: fill ISIN, valuation dates and VWAP or next-day-open prices into the generic ELN backfill format by TDCC (#364, #598); the opposite direction from checking backfill. The values come through a small `ValueSource` interface: the main window reads the database (`DatabaseValues`), the backup check reads the result workbook's 回填後 sheet (`ResultFileValues`, with next-day-open products taken from the backup workbook's 起單建檔, #616); the per-cell decisions exist once |
 | 回補 | `sp_workflow.product_backfill` | Excel → database: create locked product terms for existing non-FCN products in one pass (#303, ADR 0027) |
 | 補價格與比價日 | `sp_workflow.legacy_backfill` | Excel → database: fill only the missing per-underlying prices and valuation dates of legacy products (#154, ADR 0020) |
 | 回填 (risk level) | `sp_workflow.risk_level` (`Risk.BACKFILLED`) | No data moves: the status of products traded before 2026-10-30 whose data is missing, filled with RR4 (#238) |

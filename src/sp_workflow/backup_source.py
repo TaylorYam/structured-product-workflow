@@ -27,6 +27,10 @@
 起單建檔有問題（缺必填欄、好幾列不同…）、交易明細沒有這檔或這檔的交易列有問題、明日開盤價取不到開盤價、
 BBG_DATA 的取價日沒有晚於 Strike date（備援檔是交易當天的；提示用交易隔天的備援檔核對）、
 核對條件不是「完成」（交叉比對有差異、缺股價…）。
+
+回填通用（#616）：`fill_generic` 以 TDCC 從核對結果檔「回填後」回填 ELN 通用回補格式（`generic_backfill`，
+`ResultFileValues`），每格的決策和正式視窗同一份。核對結果檔沒有 Strike date，明日開盤價的 Strike date 照起單資料匯入的
+規則從備援檔的起單建檔算（`later_strikes`，同 `order_terms.orders_from`）。
 """
 
 from __future__ import annotations
@@ -43,9 +47,10 @@ from sp_workflow.backup_book import OPEN_SHEET, PRICE_SHEET, BackupBook, BackupB
 from sp_workflow.check_source import IssuerCodes, RatingColumns, condition_row
 from sp_workflow.check_terms import CHECK_TRADE_COLUMNS, DONE, WAIT_PRICES, Quote, TradeRow, calculate, terms_of
 from sp_workflow.file_tools import sha256_file
+from sp_workflow.generic_backfill import GenericBackfillError, GenericReceipt, ResultFileValues, backfill
 from sp_workflow.import_config import ImportConfig, ImportConfigError, load_import_config
 from sp_workflow.order_terms import OrderRow, describe, is_next_open, orders_from
-from sp_workflow.product_record import PRICING_FIELD
+from sp_workflow.product_record import PRICING_FIELD, STRIKE_FIELD, TRADE_FIELD
 from sp_workflow.product_store import Stored, issuer_code
 from sp_workflow.product_terms import import_columns
 from sp_workflow.risk_level import PENDING, RiskLevel, RiskTerms, Volatility, assess, config_etfs
@@ -236,3 +241,49 @@ class BackupSource:
     def write_back(self, batch: BatchOutcome, receipt: SaveReceipt) -> str:
         """備援核對不寫資料庫（ADR 0035）：什麼都不做，回一句給作業人員看的話。"""
         return NO_WRITE_BACK
+
+
+# ---------- 回填通用（#616） ----------
+
+
+def later_strikes(book: BackupBook, config: ImportConfig) -> dict[str, dt.date | None]:
+    """備援檔起單建檔裡每一檔 → Strike date 和 Trade date 不同時（明日開盤價，#598）的 Strike date，其他 None；
+    同資料庫的判斷（`generic_backfill._later_strike`）。Strike date 照起單資料匯入的規則算（`order_terms.orders_from`：
+    交易所假日表）；算不出來（Trade date 空白、好幾列不同、假日表沒涵蓋）的那一檔不在結果裡（看不出是不是明日開盤價）。"""
+    out: dict[str, dt.date | None] = {}
+    for row in book.order_rows(config.issuer_prefixes, config.calendar):
+        strike, trade = row.values.get(STRIKE_FIELD), row.values.get(TRADE_FIELD)
+        if isinstance(strike, dt.date) and isinstance(trade, dt.date):
+            out[row.tdcc] = strike if strike != trade else None
+    return out
+
+
+def fill_generic(source: Path, result: Path, backup: Path, target: Path, paths: ConfigPaths) -> GenericReceipt:
+    """回填通用，不連資料庫（#616、ADR 0035）：ELN 通用回補格式 `source` 以 TDCC 從核對結果檔 `result` 的「回填後」
+    回填，寫到 `target`；明日開盤價看備援檔 `backup` 的起單建檔。設定檔、備援檔或核對結果檔讀不了時整份不處理
+    （`GenericBackfillError`）。"""
+    from fcn_checker.config import load_reference_format
+    from fcn_checker.ingestion import IngestionError
+
+    try:
+        fmt = load_reference_format(paths.reference_format)
+        config = load_import_config(paths)
+        book = read_backup(backup)
+    except IngestionError as exc:
+        raise GenericBackfillError(f"{str(exc).splitlines()[0]}，整份不處理") from exc
+    except BackupBookError as exc:
+        raise GenericBackfillError(f"{_book_problem(exc, backup)}，整份不處理") from exc
+    except ImportConfigError as exc:
+        raise GenericBackfillError(f"{exc}，整份不處理") from exc
+    except OSError as exc:
+        why = exc.strerror or type(exc).__name__  # 只寫檔名與原因，不印完整路徑
+        raise GenericBackfillError(f"讀不到備援檔 {backup.name}（{why}），整份不處理") from exc
+    return backfill(ResultFileValues(result, fmt, later_strikes(book, config)), source, target, fmt)
+
+
+def _book_problem(exc: BackupBookError, backup: Path) -> str:
+    """`read_backup` 的訊息給作業人員看：完整路徑只留檔名，去掉結尾的「整份不讀」（呼叫端接「整份不處理」）。"""
+    text = str(exc)
+    for full in {str(backup), str(backup.resolve())}:
+        text = text.replace(full, backup.name)
+    return text.removesuffix("，整份不讀")
