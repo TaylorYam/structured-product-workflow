@@ -11,6 +11,7 @@
 - 發佈：先複製成 `<版本>.partial`，複製完才改名成 `<版本>`，再改寫 `current.txt`（先寫暫存檔再取代）。
   正在執行的檔案一個都不覆蓋：開著視窗的人繼續用舊版，重開（雙擊啟動檔）就是新版。
 - 只留目前版本與上一版；更舊的先改名成 `<版本>.deleting` 再刪。還有人開著時改名會失敗，就留到下次發佈再刪。
+  只動名稱符合版本格式的資料夾（`<版本>`、`<版本>.deleting`、中斷留下的 `<版本>.partial`），發佈資料夾裡的其他東西不碰。
 - 退回：`use <版本>` 把 `current.txt` 改回那個資料夾（資料夾要還在、裡面要有執行檔）。
 - 只從 main 發佈：發佈前 `git fetch origin main`，打包的 commit（`build_info.json` 的 `sha`）要等於 `origin/main`；
   不等於、讀不到 `origin/main`，或打包時有沒 commit 的修改（`dirty`）都不發佈，公槽不動。
@@ -19,6 +20,8 @@
     python -m sp_workflow.backup_release publish <打包資料夾> --to <發佈資料夾> [--repo <專案資料夾>]
     python -m sp_workflow.backup_release use <版本> --to <發佈資料夾>
     python -m sp_workflow.backup_release list --to <發佈資料夾>
+結束碼：0 完成；1 沒做成、目前版本沒有換；2 已切換版本，但之後的步驟（寫啟動檔、刪舊版）沒做完；
+3 公槽讀寫出錯、不確定做到哪裡（用 list 確認目前版本）。
 """
 
 from __future__ import annotations
@@ -69,7 +72,11 @@ LAUNCHER_TEXT = "\r\n".join(
 
 
 class ReleaseError(Exception):
-    """發佈或切換版本做不了（訊息給維護者看）。"""
+    """發佈或切換版本做不了（訊息給維護者看）；`switched` 表示 `current.txt` 已經換成新版本。"""
+
+    def __init__(self, message: str, *, switched: bool = False) -> None:
+        super().__init__(message)
+        self.switched = switched
 
 
 @dataclass
@@ -112,15 +119,24 @@ def switch(root: Path, version: str) -> str | None:
     """把 `current.txt` 改成 `version`（先寫暫存檔再取代，啟動檔不會讀到寫一半的內容）；回傳原本的版本。"""
     if not VERSION.fullmatch(version):
         raise ReleaseError(f"版本名稱不對：{version}")
-    if not _has_executable(root / version):
+    try:
+        ready = _has_executable(root / version)
+    except OSError as e:
+        raise ReleaseError(f"讀不到發佈資料夾裡的 {version}（{e}），目前版本沒有換。") from e
+    if not ready:
         raise ReleaseError(f"發佈資料夾裡沒有 {version}（或裡面沒有執行檔）。")
     previous = current_version(root)
     temporary = root / f"{CURRENT}.{uuid.uuid4().hex}.tmp"
     try:
         temporary.write_bytes(f"{version}\r\n".encode("ascii"))
         os.replace(temporary, root / CURRENT)
+    except OSError as e:
+        raise ReleaseError(f"寫不進 {CURRENT}（{e}），目前版本沒有換。") from e
     finally:
-        temporary.unlink(missing_ok=True)
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
     return previous
 
 
@@ -140,8 +156,18 @@ def write_launcher(root: Path) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def _leftovers(root: Path, suffix: str) -> list[Path]:
+    """名稱是「版本＋suffix」的資料夾（上次沒刪完的 `.deleting`、中斷留下的 `.partial`）；其他東西不算。"""
+    return [
+        p
+        for p in root.iterdir()
+        if p.name.endswith(suffix) and VERSION.fullmatch(p.name[: -len(suffix)]) and p.is_dir()
+    ]
+
+
 def retire(root: Path, keep: set[str]) -> tuple[list[str], list[str]]:
-    """刪掉 `keep` 以外的版本（與上次沒刪完的 `.deleting`）；回傳（刪掉的、還有人開著沒刪的）。
+    """刪掉 `keep` 以外的版本、上次沒刪完的 `<版本>.deleting` 與 `keep` 以外中斷留下的 `<版本>.partial`；
+    回傳（刪掉的、還有人開著沒刪的）。名稱不符合版本格式的資料夾一律不碰。
 
     先改名再刪：有人正在執行那個版本時改名會失敗，就整個留著，不會刪到一半讓開著的視窗讀不到設定檔。"""
     removed: list[str] = []
@@ -157,8 +183,11 @@ def retire(root: Path, keep: set[str]) -> tuple[list[str], list[str]]:
             continue
         shutil.rmtree(retired, ignore_errors=True)  # 刪不完的下次再刪
         removed.append(name)
-    for leftover in root.glob(f"*{RETIRED}"):
+    for leftover in _leftovers(root, RETIRED):
         shutil.rmtree(leftover, ignore_errors=True)
+    for leftover in _leftovers(root, PARTIAL):
+        if leftover.name[: -len(PARTIAL)] not in keep:
+            shutil.rmtree(leftover, ignore_errors=True)
     return removed, busy
 
 
@@ -206,24 +235,31 @@ def publish(build: Path, root: Path, *, main_sha: str) -> PublishReceipt:
         raise ReleaseError(f"版本名稱不對：{info.version}")
     if not _has_executable(build):
         raise ReleaseError(f"{build} 裡沒有執行檔。")
+    target = root / info.version
+    partial = root / f"{info.version}{PARTIAL}"
     try:
         root.mkdir(parents=True, exist_ok=True)
-    except OSError as e:
-        raise ReleaseError(f"建立不了發佈資料夾 {root}：{e.strerror or e}") from e
-    target = root / info.version
-    if target.exists():
-        raise ReleaseError(f"公槽上已經有 {info.version}；重新打包會產生新的版本名稱。")
-    partial = root / f"{info.version}{PARTIAL}"
-    shutil.rmtree(partial, ignore_errors=True)  # 上次複製到一半中斷
-    try:
+        if target.exists():
+            raise ReleaseError(f"公槽上已經有 {info.version}；重新打包會產生新的版本名稱。")
+        shutil.rmtree(partial, ignore_errors=True)  # 上次複製到一半中斷
         shutil.copytree(build, partial)
         partial.rename(target)
     except OSError as e:
         shutil.rmtree(partial, ignore_errors=True)
-        raise ReleaseError(f"複製到公槽失敗（目前版本沒有換）：{e}") from e
-    previous = switch(root, info.version)
-    write_launcher(root)
-    removed, busy = retire(root, {info.version, *([previous] if previous else [])})
+        raise ReleaseError(f"複製到公槽失敗，目前版本沒有換：{e}") from e
+    try:
+        previous = switch(root, info.version)
+    except ReleaseError as e:
+        raise ReleaseError(f"{e} 新版本已複製到 {info.version}，可以再用 -UseVersion {info.version} 切換。") from e
+    done = f"已切換到 {info.version}，"
+    try:
+        write_launcher(root)
+    except OSError as e:
+        raise ReleaseError(f"{done}但啟動檔 {LAUNCHER} 寫不進去：{e}", switched=True) from e
+    try:
+        removed, busy = retire(root, {info.version, *([previous] if previous else [])})
+    except OSError as e:
+        raise ReleaseError(f"{done}但刪舊版本時出錯（下次發佈再刪）：{e}", switched=True) from e
     return PublishReceipt(info.version, previous, removed, busy)
 
 
@@ -249,15 +285,24 @@ def main(argv: Sequence[str] | None = None) -> int:
             print("\n".join(publish(args.build, args.to, main_sha=origin_main(args.repo)).lines()))
         elif args.command == "use":
             previous = switch(args.to, args.version)
-            write_launcher(args.to)
             print(f"已切換到 {args.version}（原本：{previous or '沒有'}）；作業人員重開後生效。")
+            try:
+                write_launcher(args.to)
+            except OSError as e:
+                raise ReleaseError(f"已切換到 {args.version}，但啟動檔 {LAUNCHER} 寫不進去：{e}", switched=True) from e
         else:
             current = current_version(args.to)
             for name in versions(args.to):
                 print(f"{name}{'  ← 目前' if name == current else ''}")
     except ReleaseError as e:
+        if e.switched:
+            print(f"沒有全部完成：{e}", file=sys.stderr)
+            return 2
         print(f"沒有完成：{e}", file=sys.stderr)
         return 1
+    except OSError as e:  # 上面沒接到的公槽讀寫錯誤：不確定做到哪裡
+        print(f"沒有完成：讀寫發佈資料夾出錯（{e}）；用 list 確認目前版本。", file=sys.stderr)
+        return 3
     return 0
 
 

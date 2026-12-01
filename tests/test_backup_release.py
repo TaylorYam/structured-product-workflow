@@ -217,6 +217,73 @@ def test_a_failed_copy_leaves_the_current_version(tmp_path, monkeypatch) -> None
     assert not list(root.glob("*.partial"))
 
 
+def test_cleanup_only_touches_folders_named_like_versions(tmp_path) -> None:
+    root = published(tmp_path, OLD, PREVIOUS)
+    stale_partial = root / "20261110-080000-eeeeeee.partial"  # 上次複製到一半中斷
+    stale_deleting = root / "20261101-080000-fffffff.deleting"  # 上次沒刪完
+    others = [root / "說明", root / "notes.deleting", root / "backup.partial", root / "20261201.partial"]
+    for folder in (stale_partial, stale_deleting, *others):
+        folder.mkdir()
+        (folder / "x.txt").write_text("x", encoding="utf-8")
+
+    receipt = publish(build(tmp_path, NEW), root)
+
+    assert receipt.removed == [OLD]
+    assert not stale_partial.exists() and not stale_deleting.exists()
+    assert all((folder / "x.txt").is_file() for folder in others)  # 不是版本名稱的一律不碰
+
+
+def test_a_failed_switch_says_the_current_version_did_not_change(tmp_path, monkeypatch) -> None:
+    root = published(tmp_path, PREVIOUS)
+
+    def refuse(source, target):
+        raise PermissionError(13, "拒絕存取")
+
+    monkeypatch.setattr(backup_release.os, "replace", refuse)
+    with pytest.raises(ReleaseError) as caught:
+        publish(build(tmp_path, NEW), root)
+
+    message = str(caught.value)
+    assert not caught.value.switched
+    assert "目前版本沒有換" in message and f"-UseVersion {NEW}" in message
+    assert current_version(root) == PREVIOUS and (root / NEW).is_dir()
+    assert not list(root.glob("*.tmp"))
+
+
+@pytest.mark.parametrize("step", ["write_launcher", "retire"])
+def test_a_failure_after_switching_says_the_version_was_switched(tmp_path, monkeypatch, step) -> None:
+    root = published(tmp_path, PREVIOUS)
+
+    def broken(*args, **kwargs):
+        raise OSError("公槽連線中斷")
+
+    monkeypatch.setattr(backup_release, step, broken)
+    with pytest.raises(ReleaseError) as caught:
+        publish(build(tmp_path, NEW), root)
+
+    assert caught.value.switched
+    assert str(caught.value).startswith(f"已切換到 {NEW}，但")
+    assert "沒有換" not in str(caught.value)
+    assert current_version(root) == NEW
+
+
+def test_command_line_exit_codes_tell_how_far_it_got(tmp_path, monkeypatch, capsys) -> None:
+    root = published(tmp_path, PREVIOUS, NEW)
+
+    def broken(*args, **kwargs):
+        raise OSError("公槽連線中斷")
+
+    monkeypatch.setattr(backup_release, "write_launcher", broken)
+    assert backup_release.main(["use", PREVIOUS, "--to", str(root)]) == 2  # 已換，但啟動檔沒寫好
+    assert current_version(root) == PREVIOUS
+    monkeypatch.setattr(backup_release, "versions", broken)
+    assert backup_release.main(["list", "--to", str(root)]) == 3  # 讀寫公槽出錯
+
+    err = capsys.readouterr().err
+    assert f"沒有全部完成：已切換到 {PREVIOUS}，但啟動檔" in err
+    assert "用 list 確認目前版本" in err
+
+
 def test_launcher_is_ascii_with_crlf_and_is_rewritten_only_when_changed(tmp_path) -> None:
     text = backup_release.LAUNCHER_TEXT
     text.encode("ascii")

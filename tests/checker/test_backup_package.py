@@ -3,8 +3,9 @@
 - 沒給的啟動參數補上：設定檔用打包進去的 `config/`，每個人的資料放 `%APPDATA%\\FCN備援核對`（Roaming）。
 - 視窗標題顯示打包的版本；核對紀錄的 `program_commit` 讀同一份 `build_info.json`（打包時有沒 commit 的修改就不算）。
 - 打包後 Word 轉檔子程式改用執行檔本身加 `--word-worker`。
-- `--check-backup` 用打包進去的設定檔跑備援核對；設了 `SPW_BACKUP_EXE`（打包好的執行檔）時，執行檔和原始碼跑同一批
-  合成樣本，核對結果檔與結束碼相同（CI 沒有執行檔，自動略過）。
+- `--check-backup` 用打包進去的設定檔跑備援核對，核對紀錄同視窗寫在 `%APPDATA%\\FCN備援核對`（不寫執行目錄）；
+  設了 `SPW_BACKUP_EXE`（打包好的執行檔）時，執行檔和原始碼跑同一批合成樣本，核對結果檔與結束碼相同，
+  兩個套件的 `assets/`（含寄信範本 xlsx）都打包進去（CI 沒有執行檔，自動略過）。
 資料全部虛構（tests/checker/barc_synth.py、tests/backup_synth.py）。
 """
 
@@ -179,24 +180,40 @@ def sample(tmp_path: Path) -> tuple[Path, list[Path]]:
     return backup_of(inputs, s), pdfs_of(inputs, s)
 
 
-def run_from_source(tmp_path: Path, monkeypatch, book: Path, pdfs: list[Path]) -> tuple[int, Path]:
+def run_from_source(tmp_path: Path, book: Path, pdfs: list[Path]) -> tuple[int, Path]:
+    """原始碼執行（設定檔用專案的 config/，即原始碼執行時的打包資料夾）；核對紀錄寫在 `--install-root`。"""
     run = tmp_path / "原始碼"
     run.mkdir()
-    monkeypatch.chdir(run)  # 核對紀錄寫在執行目錄；設定檔用專案的 config/（原始碼執行時的打包資料夾）
-    code = backup_package.check_backup([str(book), *map(str, pdfs), "--out", str(run / "out")], ROOT)
+    code = backup_package.check_backup(
+        [str(book), *map(str, pdfs), "--out", str(run / "out"), "--install-root", str(run)], ROOT
+    )
     return code, run
 
 
-def test_check_backup_checks_with_the_bundled_config(tmp_path, monkeypatch) -> None:
+def test_check_backup_checks_with_the_bundled_config(tmp_path) -> None:
     book, pdfs = sample(tmp_path)
 
-    code, run = run_from_source(tmp_path, monkeypatch, book, pdfs)
+    code, run = run_from_source(tmp_path, book, pdfs)
 
     assert code == EXIT[CheckStatus.PASS]
     [result] = (run / "out").glob("*.xlsx")
     assert result.name.startswith(f"{BACKUP_STEM}_核對結果_")
     record = load_record(run)["metadata"]
     assert Path(record["review_standard"]["path"]).parent == (ROOT / "config").resolve()
+
+
+def test_check_backup_record_goes_to_the_windows_default_folder_not_the_working_folder(tmp_path, monkeypatch) -> None:
+    book, pdfs = sample(tmp_path)
+    working = tmp_path / "執行目錄"
+    working.mkdir()
+    monkeypatch.chdir(working)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+
+    code = backup_package.check_backup([str(book), *map(str, pdfs), "--out", str(tmp_path / "out")], ROOT)
+
+    assert code == EXIT[CheckStatus.PASS]
+    assert load_record(tmp_path / "Roaming" / APP_NAME)["metadata"]["inputs"]["reference_sheet"]["file"] == book.name
+    assert not any(working.iterdir())
 
 
 def test_check_backup_with_an_unreadable_backup_is_an_error(tmp_path, monkeypatch) -> None:
@@ -211,18 +228,16 @@ def test_check_backup_with_an_unreadable_backup_is_an_error(tmp_path, monkeypatc
 
 
 @pytest.mark.skipif(not os.environ.get(EXE_ENV), reason=f"沒有設定 {EXE_ENV}（打包好的執行檔）；CI 沒有打包")
-def test_packaged_executable_checks_the_same_as_the_source(tmp_path, monkeypatch) -> None:
+def test_packaged_executable_checks_the_same_as_the_source(tmp_path) -> None:
     exe = Path(os.environ[EXE_ENV])
     book, pdfs = sample(tmp_path)
-    code, run = run_from_source(tmp_path, monkeypatch, book, pdfs)
-    packaged = tmp_path / "打包"
+    code, run = run_from_source(tmp_path, book, pdfs)
+    packaged, working = tmp_path / "打包", tmp_path / "執行目錄"
     packaged.mkdir()
+    working.mkdir()
+    arguments = [str(book), *map(str, pdfs), "--out", str(packaged / "out"), "--install-root", str(packaged)]
 
-    finished = subprocess.run(
-        [str(exe), backup_package.CHECK_BACKUP, str(book), *map(str, pdfs), "--out", str(packaged / "out")],
-        cwd=packaged,
-        timeout=300,
-    )
+    finished = subprocess.run([str(exe), backup_package.CHECK_BACKUP, *arguments], cwd=working, timeout=300)
 
     assert finished.returncode == code == EXIT[CheckStatus.PASS]
     [source_result] = (run / "out").glob("*.xlsx")
@@ -232,3 +247,18 @@ def test_packaged_executable_checks_the_same_as_the_source(tmp_path, monkeypatch
     for name in CONFIG_RECORDS:  # 打包進去的設定檔和專案的一模一樣
         assert packaged_record[name]["sha256"] == source_record[name]["sha256"], name
     assert packaged_record["inputs"] == source_record["inputs"]
+    assert not any(working.iterdir())  # 核對紀錄不寫執行目錄
+
+
+@pytest.mark.skipif(not os.environ.get(EXE_ENV), reason=f"沒有設定 {EXE_ENV}（打包好的執行檔）；CI 沒有打包")
+def test_packaged_folder_has_the_assets_including_the_mail_template() -> None:
+    bundle = Path(os.environ[EXE_ENV]).parent / "_internal"
+    templates = [p for p in (ROOT / "src" / "sp_workflow" / "assets").glob("*.xlsx") if not p.name.startswith("~$")]
+    assert templates  # 寄信範本（TS IIS 信件寄送格式）
+
+    for package in ("sp_workflow", "fcn_checker"):
+        for source in (ROOT / "src" / package / "assets").iterdir():
+            if source.is_file() and not source.name.startswith("~$"):
+                bundled = bundle / package / "assets" / source.name
+                assert bundled.is_file(), bundled
+                assert bundled.read_bytes() == source.read_bytes(), bundled

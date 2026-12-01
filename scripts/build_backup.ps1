@@ -20,7 +20,8 @@ try {
     # 打包用的虛擬環境放 build\ 底下（不進 Git），和正式安裝的 .venv 分開，打包時不用關掉 FCN Workflow
     $venv = Join-Path $repo 'build\backup-venv'
     $python = Join-Path $venv 'Scripts\python.exe'
-    if ($Clean -or -not (Test-Path -LiteralPath $python)) {
+    $fresh = $Clean -or -not (Test-Path -LiteralPath $python)
+    if ($fresh) {
         $pythonCommand = Get-Command py -ErrorAction SilentlyContinue
         if ($pythonCommand) { $pythonExe = $pythonCommand.Source; $pythonArgs = @('-3') }
         else { $pythonExe = (Get-Command python -ErrorAction Stop).Source; $pythonArgs = @() }
@@ -29,16 +30,22 @@ try {
         & $pythonExe @pythonArgs -m venv --clear $venv
         if ($LASTEXITCODE -ne 0) { throw '無法建立打包用的虛擬環境。' }
     }
-    # 套件與 PyInstaller 的版本都鎖在 constraints.txt；PyInstaller 只在 dev 相依套件
-    & $python -m pip install --quiet --disable-pip-version-check -c constraints.txt -e '.[dev]'
-    if ($LASTEXITCODE -ne 0) { throw '套件安裝失敗。' }
+    # 套件與 PyInstaller 的版本都鎖在 constraints.txt；PyInstaller 只在 dev 相依套件。
+    # 退回（-UseVersion）只切換版本：虛擬環境已經有了就不重裝（editable 安裝，讀的是專案的原始碼）。
+    if ($fresh -or -not $UseVersion) {
+        & $python -m pip install --quiet --disable-pip-version-check -c constraints.txt -e '.[dev]'
+        if ($LASTEXITCODE -ne 0) { throw '套件安裝失敗。' }
+    }
 
     $release = $Entry -eq 'src\sp_workflow\backup_package.py'  # 只有備援入口會發佈（試驗視窗不發佈）
     if ($UseVersion) {
         if (-not $PublishTo) { throw '要給發佈資料夾（-PublishTo 或環境變數 SPW_BACKUP_PUBLISH_DIR）。' }
         & $python -m sp_workflow.backup_release use $UseVersion --to $PublishTo
-        if ($LASTEXITCODE -ne 0) { throw '切換版本失敗。' }
-        exit 0
+        # 結束碼同發佈：1 沒換、2 已換但啟動檔沒寫好、3 不確定（backup_release 的說明）
+        if ($LASTEXITCODE -eq 1) { Write-Host '沒有切換（原因見上面；公槽上的目前版本沒有換）。' -ForegroundColor Yellow }
+        elseif ($LASTEXITCODE -eq 2) { Write-Host '已切換版本，但有步驟沒做完（原因見上面）。' -ForegroundColor Yellow }
+        elseif ($LASTEXITCODE -ne 0) { Write-Host '切換沒有完成、不確定做到哪裡（原因見上面）；用 list 確認公槽上的目前版本。' -ForegroundColor Yellow }
+        exit $LASTEXITCODE
     }
 
     # 版本資訊：commit、有沒有未 commit 的修改、打包時間；視窗標題與核對紀錄用這一份。
@@ -107,10 +114,11 @@ try {
     } else {
         # 只從 main 發佈：backup_release 先 git fetch origin main，打包的 commit 要等於 origin/main
         & $python -m sp_workflow.backup_release publish $out --to $PublishTo --repo $repo
-        if ($LASTEXITCODE -ne 0) {
-            Write-Host '只打包、沒有發佈（原因見上面；公槽上的目前版本沒有換）。' -ForegroundColor Yellow
-            exit 1
-        }
+        $code = $LASTEXITCODE
+        if ($code -eq 1) { Write-Host '只打包、沒有發佈（原因見上面；公槽上的目前版本沒有換）。' -ForegroundColor Yellow }
+        elseif ($code -eq 2) { Write-Host '已發佈並切換到新版本，但之後的步驟沒做完（原因見上面）。' -ForegroundColor Yellow }
+        elseif ($code -ne 0) { Write-Host '發佈沒有完成、不確定做到哪裡（原因見上面）；用 list 確認公槽上的目前版本。' -ForegroundColor Yellow }
+        if ($code -ne 0) { exit $code }
     }
 } catch {
     Write-Host ''
