@@ -8,6 +8,8 @@ import openpyxl
 
 from sp_workflow.mail_drafts import (
     BUNDLED_MAIL_TEMPLATE,
+    PRICE_COLUMNS,
+    PRICE_ROW,
     SUMMARY_COLUMNS,
     SUMMARY_ROW,
     TERMS_COLUMNS,
@@ -28,6 +30,8 @@ def test_bundled_template_is_shipped_and_has_the_mail_format() -> None:
     assert ws["A1"].value == "TDCC"
     assert ws["A4"].value == "Product"
     assert ws["A5"].value is None  # 範例交易資料不隨專案發佈
+    assert ws["A10"].value == "BBG Code"  # 價格表（#620），最多 5 個標的，值列空白
+    assert all(ws.cell(row, column).value is None for row in range(11, 16) for column in range(1, 6))
 
 
 def test_unset_template_uses_the_bundled_format(tmp_path: Path) -> None:
@@ -41,9 +45,10 @@ def test_configured_template_overrides_the_bundled_format(tmp_path: Path) -> Non
 
 
 def test_declared_columns_match_the_bundled_template() -> None:
-    """信件表的欄只宣告一次（#499）：表頭和內建範本第 1、4 列一欄一欄對得上，右邊沒有多的欄。"""
+    """信件表的欄只宣告一次（#499）：表頭和內建範本第 1、4、10 列（價格表，#620）一欄一欄對得上，右邊沒有多的欄。"""
     sheet = openpyxl.load_workbook(BUNDLED_MAIL_TEMPLATE).worksheets[0]
-    for columns, row in ((SUMMARY_COLUMNS, SUMMARY_ROW - 1), (TERMS_COLUMNS, TERMS_ROW - 1)):
+    tables = ((SUMMARY_COLUMNS, SUMMARY_ROW - 1), (TERMS_COLUMNS, TERMS_ROW - 1), (PRICE_COLUMNS, PRICE_ROW - 1))
+    for columns, row in tables:
         headers = [sheet.cell(row, column).value for column in range(1, len(columns) + 2)]
         assert [h.strip() for h in headers[:-1]] == [c.header for c in columns]
         assert headers[-1] is None

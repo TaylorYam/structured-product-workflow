@@ -1,5 +1,5 @@
-"""寄信格式範本（#411、#499）：貼進範本的值逐格固定；四個日期寫進 Excel 後要跟資料庫
-同一天，不能被時區換算成前一天。資料全部虛構。"""
+"""寄信格式範本（#411、#499、#620）：貼進範本的值逐格固定；四個日期寫進 Excel 後要跟資料庫
+同一天，不能被時區換算成前一天；價格表只貼有標的的列。資料全部虛構。"""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from sp_workflow.mail_drafts import BUNDLED_MAIL_TEMPLATE, OutlookDrafter
+from sp_workflow.mail_drafts import BUNDLED_MAIL_TEMPLATE, PRICE_COLUMNS, OutlookDrafter, PriceLine
 
 DATE_COLUMNS = {
     2: "trade_date",
@@ -21,6 +21,7 @@ DATE_COLUMNS = {
     4: "final_valuation_date",
     5: "maturity_date",
 }
+PRICE_HEADERS = {(10, c): column.header for c, column in enumerate(PRICE_COLUMNS, 1)}  # 價格表表頭每次都寫（#620）
 
 
 def sample_template_product() -> dict:
@@ -54,6 +55,7 @@ class FakeSheet:
 
     def __init__(self) -> None:
         self.values: dict[tuple[int, int], object] = {}
+        self.cleared: list[str] = []
 
     def Cells(self, row: int, column: int):  # noqa: N802 — 對應 COM 方法名稱
         sheet = self
@@ -72,10 +74,12 @@ class FakeSheet:
         return types.SimpleNamespace(ColumnWidth=None)
 
     def Range(self, address: str):  # noqa: N802
-        return types.SimpleNamespace(ClearContents=lambda: None, Copy=lambda *args: None)
+        return types.SimpleNamespace(ClearContents=lambda: self.cleared.append(address), Copy=lambda *args: None)
 
 
-def fill_template(tmp_path: Path, product: dict, branches: tuple[str, ...], risk_level: str) -> FakeSheet:
+def fill_template(
+    tmp_path: Path, product: dict, branches: tuple[str, ...], risk_level: str, prices: tuple[PriceLine, ...] = ()
+) -> FakeSheet:
     """用假的 Excel 跑一次 `_open_template`，回傳記下寫入值的工作表。"""
     sheet = FakeSheet()
     workbook = types.SimpleNamespace(Worksheets=lambda index: sheet, Save=lambda: None)
@@ -83,7 +87,9 @@ def fill_template(tmp_path: Path, product: dict, branches: tuple[str, ...], risk
     win32com = types.SimpleNamespace(DispatchEx=lambda name: excel)
     template = tmp_path / "template.xlsx"
     template.write_bytes(b"not opened")
-    _, _, _, temp_dir = OutlookDrafter._open_template(win32com, template, "000000000000", product, branches, risk_level)
+    _, _, _, temp_dir = OutlookDrafter._open_template(
+        win32com, template, "000000000000", product, branches, risk_level, prices
+    )
     shutil.rmtree(temp_dir)
     return sheet
 
@@ -114,6 +120,7 @@ def test_template_cells_are_filled_from_the_declared_columns(tmp_path: Path) -> 
         (5, 16): 60.0,
         (7, 1): "分公司 1",
         (8, 1): "北區",
+        **PRICE_HEADERS,
     }
     branches = ("北區", "南區", "東區", "西區", "中區")
     product = {
@@ -137,7 +144,75 @@ def test_template_cells_are_filled_from_the_declared_columns(tmp_path: Path) -> 
         (5, 16): "-",
         **{(7, c): f"分公司 {c}" for c in range(1, 6)},
         **{(8, c): b for c, b in enumerate(branches, 1)},
+        **PRICE_HEADERS,
     }
+
+
+def test_template_price_table_is_cleared_then_filled_per_underlying(tmp_path: Path) -> None:
+    """#620：先清掉範本價格表的值列，再一個標的一列寫 BBG Code、Initial Price、KO、K、KI。"""
+    lines = (
+        PriceLine("AAA UW", Decimal("150.5"), Decimal("150.5"), Decimal("120.4"), Decimal("97.825")),
+        PriceLine("BBB UW", Decimal("80"), None, Decimal("64"), None),
+    )
+
+    sheet = fill_template(tmp_path, sample_template_product(), ("北區",), "RR3", lines)
+
+    assert "A11:E15" in sheet.cleared
+    assert {k: v for k, v in sheet.values.items() if k[0] >= 10} == {
+        **PRICE_HEADERS,
+        **dict(zip(((11, c) for c in range(1, 6)), ("AAA UW", 150.5, 150.5, 120.4, 97.825), strict=True)),
+        **dict(zip(((12, c) for c in range(1, 6)), ("BBB UW", 80.0, "-", 64.0, "-"), strict=True)),
+    }
+
+
+class FakeSelection:
+    """假的 Word 選取範圍：記下打的字與貼上的表。"""
+
+    def __init__(self, sheet: FakePasteSheet) -> None:
+        self.sheet = sheet
+        self.typed: list[str] = []
+
+    def WholeStory(self) -> None:  # noqa: N802 — 對應 COM 方法名稱
+        pass
+
+    def Delete(self) -> None:  # noqa: N802
+        pass
+
+    def TypeText(self, text: str) -> None:  # noqa: N802
+        self.typed.append(text)
+
+    def TypeParagraph(self) -> None:  # noqa: N802
+        pass
+
+    def PasteExcelTable(self, *args: bool) -> None:  # noqa: N802
+        self.typed.append(f"表 {self.sheet.copied[-1]}")
+
+
+class FakePasteSheet:
+    def __init__(self) -> None:
+        self.copied: list[str] = []
+
+    def Range(self, address: str):  # noqa: N802
+        return types.SimpleNamespace(Copy=lambda: self.copied.append(address))
+
+
+@pytest.mark.parametrize(
+    ("branches", "prices", "tables"),
+    [
+        (2, 3, ["A1:G2", "A4:P5", "A7:B8", "A10:E13"]),
+        (1, 5, ["A1:G2", "A4:P5", "A7:A8", "A10:E15"]),
+        (0, 0, ["A1:G2", "A4:P5"]),
+    ],
+)
+def test_paste_puts_the_price_table_after_the_branches(branches: int, prices: int, tables: list[str]) -> None:
+    """#620：價格表貼在分公司表下面，只貼表頭與有標的的列。"""
+    sheet = FakePasteSheet()
+    selection = FakeSelection(sheet)
+    editor = types.SimpleNamespace(Application=types.SimpleNamespace(Selection=selection))
+
+    OutlookDrafter._paste_template(sheet, editor, branches, prices)
+
+    assert selection.typed == ["FYI", *(f"表 {t}" for t in tables)]
 
 
 def test_template_dates_are_utc_midnight_of_the_database_date(tmp_path: Path) -> None:
