@@ -261,9 +261,19 @@ def fill_generic(source: Path, result: Path, backup: Path, target: Path, paths: 
         book = read_backup(backup)
     except IngestionError as exc:
         raise GenericBackfillError(f"{str(exc).splitlines()[0]}，整份不處理") from exc
-    except (BackupBookError, ImportConfigError) as exc:
-        raise GenericBackfillError(f"{exc}；整份不處理") from exc
+    except BackupBookError as exc:
+        raise GenericBackfillError(f"{_book_problem(exc, backup)}，整份不處理") from exc
+    except ImportConfigError as exc:
+        raise GenericBackfillError(f"{exc}，整份不處理") from exc
     except OSError as exc:
         why = exc.strerror or type(exc).__name__  # 只寫檔名與原因，不印完整路徑
         raise GenericBackfillError(f"讀不到備援檔 {backup.name}（{why}），整份不處理") from exc
     return backfill(ResultFileValues(result, fmt, later_strikes(book, config)), source, target, fmt)
+
+
+def _book_problem(exc: BackupBookError, backup: Path) -> str:
+    """`read_backup` 的訊息給作業人員看：完整路徑只留檔名，去掉結尾的「整份不讀」（呼叫端接「整份不處理」）。"""
+    text = str(exc)
+    for full in {str(backup), str(backup.resolve())}:
+        text = text.replace(full, backup.name)
+    return text.removesuffix("，整份不讀")

@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import re
 from pathlib import Path
 
 import openpyxl
@@ -19,7 +20,7 @@ from backup_synth import write_backup
 from order_synth import A as ORDER_A
 from order_synth import B as ORDER_B
 from order_synth import sheet_line
-from sp_workflow.backup_book import read_backup
+from sp_workflow.backup_book import OPEN_SHEET, read_backup
 from sp_workflow.backup_source import fill_generic, later_strikes
 from sp_workflow.generic_backfill import (
     NOT_FOUND,
@@ -215,8 +216,13 @@ def test_fill_generic_reads_the_result_file_and_the_backup_without_a_database(tm
     assert prices_of(out[ORDER_A], 1) == [100, 80, 65, 100], "同一天開盤價：不動"
 
     (tmp_path / "壞.xlsx").write_text("不是 Excel", encoding="utf-8")
-    with pytest.raises(GenericBackfillError, match="整份不處理"):
-        fill_generic(source, result, tmp_path / "壞.xlsx", tmp_path / "out2.xlsx", PATHS)
+    missing = write_backup(tmp_path / "缺頁.xlsx", drop=[OPEN_SHEET])
+    for broken, what in ((tmp_path / "壞.xlsx", "打不開備援檔：壞.xlsx"), (missing, f"缺少分頁：{OPEN_SHEET}")):
+        with pytest.raises(GenericBackfillError, match=re.escape(what)) as caught:
+            fill_generic(source, result, broken, tmp_path / "out2.xlsx", PATHS)
+        message = str(caught.value)
+        assert str(tmp_path) not in message, "只寫檔名，不印完整路徑"
+        assert message.endswith("，整份不處理") and "整份不讀" not in message, "結尾只有一個「整份不處理」"
     assert not (tmp_path / "out2.xlsx").exists()
 
 
