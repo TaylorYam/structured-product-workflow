@@ -12,10 +12,11 @@
   正在執行的檔案一個都不覆蓋：開著視窗的人繼續用舊版，重開（雙擊啟動檔）就是新版。
 - 只留目前版本與上一版；更舊的先改名成 `<版本>.deleting` 再刪。還有人開著時改名會失敗，就留到下次發佈再刪。
 - 退回：`use <版本>` 把 `current.txt` 改回那個資料夾（資料夾要還在、裡面要有執行檔）。
-- 打包時有沒 commit 的修改（`build_info.json` 的 `dirty`）不發佈。
+- 只從 main 發佈：發佈前 `git fetch origin main`，打包的 commit（`build_info.json` 的 `sha`）要等於 `origin/main`；
+  不等於、讀不到 `origin/main`，或打包時有沒 commit 的修改（`dirty`）都不發佈，公槽不動。
 
 用法：
-    python -m sp_workflow.backup_release publish <打包資料夾> --to <發佈資料夾>
+    python -m sp_workflow.backup_release publish <打包資料夾> --to <發佈資料夾> [--repo <專案資料夾>]
     python -m sp_workflow.backup_release use <版本> --to <發佈資料夾>
     python -m sp_workflow.backup_release list --to <發佈資料夾>
 """
@@ -26,6 +27,7 @@ import argparse
 import os
 import re
 import shutil
+import subprocess
 import sys
 import uuid
 from collections.abc import Sequence
@@ -160,13 +162,46 @@ def retire(root: Path, keep: set[str]) -> tuple[list[str], list[str]]:
     return removed, busy
 
 
-def publish(build: Path, root: Path) -> PublishReceipt:
-    """把打包資料夾 `build`（`dist\\FCN備援核對\\`）發佈成新版本並切換；只留目前與上一版。"""
+def origin_main(repo: Path) -> str:
+    """`git fetch origin main` 後 `origin/main` 的完整 commit；讀不到時 ReleaseError（不發佈）。"""
+    flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+
+    def git(*args: str) -> str:
+        try:
+            done = subprocess.run(
+                ["git", "-C", str(repo), *args],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=120,
+                creationflags=flags,
+            )
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise ReleaseError(f"讀不到 origin/main（git {args[0]}：{e}），不發佈。") from e
+        if done.returncode != 0:
+            why = (done.stderr or done.stdout).strip().splitlines()
+            raise ReleaseError(f"讀不到 origin/main（git {args[0]}：{why[-1] if why else done.returncode}），不發佈。")
+        return done.stdout.strip()
+
+    git("fetch", "--quiet", "origin", "main")
+    return git("rev-parse", "--verify", "origin/main^{commit}")
+
+
+def publish(build: Path, root: Path, *, main_sha: str) -> PublishReceipt:
+    """把打包資料夾 `build`（`dist\\FCN備援核對\\`）發佈成新版本並切換；只留目前與上一版。
+
+    `main_sha` 是 `origin/main` 最新的 commit（`origin_main`）：打包的 commit 不是它就不發佈。"""
     info = read_build_info(build / "_internal")
     if info is None:
         raise ReleaseError(f"{build} 不是打包好的備援核對（找不到 _internal\\{BUILD_INFO}）。")
     if info.dirty:
         raise ReleaseError("打包時有沒 commit 的修改，不發佈；commit 後重新打包。")
+    if info.sha != main_sha:
+        raise ReleaseError(
+            f"只能從 main 發佈：打包的 commit 是 {info.commit}，origin/main 最新的是 {main_sha[:7]}。"
+            "切到 main、git pull 後重新打包（公槽上的目前版本沒有換）。"
+        )
     if not VERSION.fullmatch(info.version):
         raise ReleaseError(f"版本名稱不對：{info.version}")
     if not _has_executable(build):
@@ -197,6 +232,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     publishing = commands.add_parser("publish", help="發佈打包資料夾成新版本並切換")
     publishing.add_argument("build", type=Path, help="打包資料夾（dist\\FCN備援核對）")
+    publishing.add_argument(
+        "--repo", type=Path, default=Path.cwd(), help="專案資料夾（比對 origin/main；預設執行目錄）"
+    )
     using = commands.add_parser("use", help="切換到公槽上已有的版本（退回）")
     using.add_argument("version")
     listing = commands.add_parser("list", help="列出公槽上的版本")
@@ -208,7 +246,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             stream.reconfigure(encoding="utf-8", errors="replace")
     try:
         if args.command == "publish":
-            print("\n".join(publish(args.build, args.to).lines()))
+            print("\n".join(publish(args.build, args.to, main_sha=origin_main(args.repo)).lines()))
         elif args.command == "use":
             previous = switch(args.to, args.version)
             write_launcher(args.to)

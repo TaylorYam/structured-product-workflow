@@ -5,7 +5,7 @@
 
 - 設定檔（`--config-dir`、`--builtin-config-dir`、`--review-standard`）用打包進去的 `config/`，不看執行目錄。
 - 每個人自己的資料（`--install-root`：上次選的資料夾與備援檔、視窗大小、使用紀錄、核對紀錄）放本機的
-  `%LOCALAPPDATA%\\FCN備援核對\\`，公槽上的版本資料夾只讀。
+  `%APPDATA%\\FCN備援核對\\`（Roaming：登出後仍保留），公槽上的版本資料夾只讀。
 - 視窗標題顯示打包的版本（`build_info.json` 的 commit 與打包時間）；核對紀錄的 `program_commit` 由
   `fcn_checker.version` 讀同一份。
 
@@ -75,9 +75,9 @@ def read_build_info(root: Path) -> BuildInfo | None:
 
 
 def default_install_root(environ: Mapping[str, str] = os.environ) -> Path:
-    """每個人自己的資料夾：`%LOCALAPPDATA%\\FCN備援核對`；沒有 LOCALAPPDATA 時放使用者家目錄底下。"""
-    base = environ.get("LOCALAPPDATA")
-    return (Path(base) if base else Path.home() / "AppData" / "Local") / APP_NAME
+    """每個人自己的資料夾：`%APPDATA%\\FCN備援核對`（Roaming，登出後不會被清掉）；沒有 APPDATA 時放使用者家目錄底下。"""
+    base = environ.get("APPDATA")
+    return (Path(base) if base else Path.home() / "AppData" / "Roaming") / APP_NAME
 
 
 def packaged_argv(argv: Sequence[str], bundle: Path, environ: Mapping[str, str] = os.environ) -> list[str]:

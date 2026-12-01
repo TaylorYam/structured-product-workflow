@@ -1,6 +1,6 @@
 """打包的備援核對入口（#612 第二步、ADR 0035）：`sp_workflow.backup_package`。
 
-- 沒給的啟動參數補上：設定檔用打包進去的 `config/`，每個人的資料放 `%LOCALAPPDATA%\\FCN備援核對`。
+- 沒給的啟動參數補上：設定檔用打包進去的 `config/`，每個人的資料放 `%APPDATA%\\FCN備援核對`（Roaming）。
 - 視窗標題顯示打包的版本；核對紀錄的 `program_commit` 讀同一份 `build_info.json`（打包時有沒 commit 的修改就不算）。
 - 打包後 Word 轉檔子程式改用執行檔本身加 `--word-worker`。
 - `--check-backup` 用打包進去的設定檔跑備援核對；設了 `SPW_BACKUP_EXE`（打包好的執行檔）時，執行檔和原始碼跑同一批
@@ -47,14 +47,16 @@ def write_info(folder: Path, **changes: object) -> Path:
 
 def test_packaged_argv_uses_the_bundled_config_and_a_local_user_folder(tmp_path) -> None:
     bundle = tmp_path / "公槽" / "20261201-103000-0123456" / "_internal"
-    local = tmp_path / "使用者" / "AppData" / "Local"
+    roaming = tmp_path / "使用者" / "AppData" / "Roaming"
 
-    args = backup_app.parse_args(packaged_argv([], bundle, {"LOCALAPPDATA": str(local)}))
+    args = backup_app.parse_args(
+        packaged_argv([], bundle, {"APPDATA": str(roaming), "LOCALAPPDATA": str(tmp_path / "Local")})
+    )
 
     assert args.config_dir == bundle / "config"
     assert args.builtin_config_dir == bundle / "config"
     assert args.review_standard == bundle / "config" / "review_standard.toml"
-    assert args.install_root == local / APP_NAME  # 每個人自己的設定與核對紀錄不放公槽
+    assert args.install_root == roaming / APP_NAME  # 不放公槽，也不放登出會被清掉的 LOCALAPPDATA
 
 
 def test_packaged_argv_keeps_the_arguments_that_were_given(tmp_path) -> None:
@@ -62,7 +64,7 @@ def test_packaged_argv_keeps_the_arguments_that_were_given(tmp_path) -> None:
     other = tmp_path / "另一位作業人員"
 
     args = backup_app.parse_args(
-        packaged_argv([f"--install-root={other}", "--config-dir", str(tmp_path)], bundle, {"LOCALAPPDATA": "x"})
+        packaged_argv([f"--install-root={other}", "--config-dir", str(tmp_path)], bundle, {"APPDATA": "x"})
     )
 
     assert args.install_root == other
@@ -70,10 +72,10 @@ def test_packaged_argv_keeps_the_arguments_that_were_given(tmp_path) -> None:
     assert args.builtin_config_dir == bundle / "config"
 
 
-def test_without_localappdata_the_user_folder_is_under_home(monkeypatch, tmp_path) -> None:
+def test_without_appdata_the_user_folder_is_under_home(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
-    assert backup_package.default_install_root({}) == tmp_path / "AppData" / "Local" / APP_NAME
+    assert backup_package.default_install_root({}) == tmp_path / "AppData" / "Roaming" / APP_NAME
 
 
 # ---------- 版本 ----------
@@ -134,12 +136,12 @@ def test_main_opens_the_backup_window_with_packaged_arguments(monkeypatch, tmp_p
     opened: list[tuple[list[str], str]] = []
     monkeypatch.setattr(backup_package, "bundle_root", lambda: bundle)
     monkeypatch.setattr(backup_app, "main", lambda argv, *, version: opened.append((argv, version)))
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
 
     assert backup_package.main([]) == 0
 
     [(argv, label)] = opened
-    assert backup_app.parse_args(argv).install_root == tmp_path / "Local" / APP_NAME
+    assert backup_app.parse_args(argv).install_root == tmp_path / "Roaming" / APP_NAME
     assert label == "版本 0123456（打包 2026-12-01 10:30）"
 
 

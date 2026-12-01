@@ -301,7 +301,7 @@ DELETE FROM mailbox.person WHERE name = 'Amy';  -- 她的別名會一起刪除
 
 維護者不在、沒有資料庫時，其他作業人員用當天的[備援檔](docs/backup-workbook.md)做準備、核對、放回（[ADR 0035](docs/adr/0035-database-free-backup-check.md)、[#615](https://github.com/TaylorYam/structured-product-workflow/issues/615)）。全程不連資料庫：沒有 `.env`、沒有 PostgreSQL 也能開，不問密碼、不留步驟紀錄。
 
-開啟：作業人員雙擊公槽發佈資料夾裡的 `FCN備援核對.cmd`（可以在桌面建捷徑指向它；打包與發佈見下面「備援核對打包與發佈」，[#612](https://github.com/TaylorYam/structured-product-workflow/issues/612)）。那台電腦不用裝 Python、PostgreSQL，也不用放專案。視窗標題後面寫打包的版本，例：`版本 1a2b3c4（打包 2026-12-01 10:30）`。每個人自己的設定（上次選的資料夾、備援檔、視窗大小、使用紀錄）與核對紀錄放在自己電腦的 `%LOCALAPPDATA%\FCN備援核對\`（底下的 `.local/` 與 `runtime/核對紀錄/`），兩個人同時用互不影響；公槽上的版本資料夾只讀。核對紀錄的 `program_commit` 記打包時的 commit。開發時用指令 `spw-backup`（參數同 `spw-panel`，例：`spw-backup --install-root <資料夾>`，上次選的資料夾、備援檔與視窗大小記在它底下的 `.local/`，核對紀錄寫在它底下的 `runtime/核對紀錄/`）。
+開啟：作業人員雙擊公槽發佈資料夾裡的 `FCN備援核對.cmd`（可以在桌面建捷徑指向它；打包與發佈見下面「備援核對打包與發佈」，[#612](https://github.com/TaylorYam/structured-product-workflow/issues/612)）。那台電腦不用裝 Python、PostgreSQL，也不用放專案。視窗標題後面寫打包的版本，例：`版本 1a2b3c4（打包 2026-12-01 10:30）`。每個人自己的設定（上次選的資料夾、備援檔、視窗大小、使用紀錄）與核對紀錄放在自己的使用者資料夾 `%APPDATA%\FCN備援核對\`（底下的 `.local/` 與 `runtime/核對紀錄/`；Roaming，登出後不會被清掉，不放公槽），兩個人同時用互不影響；公槽上的版本資料夾只讀。要放別處時，啟動檔或執行檔後面加 `--install-root <資料夾>`。核對紀錄的 `program_commit` 記打包時的 commit。開發時用指令 `spw-backup`（參數同 `spw-panel`，例：`spw-backup --install-root <資料夾>`，上次選的資料夾、備援檔與視窗大小記在它底下的 `.local/`，核對紀錄寫在它底下的 `runtime/核對紀錄/`）。
 
 1. 視窗標題與頁首寫「FCN 備援核對（不寫資料庫）」，只有「1 準備」「2 核對」「3 放回」三步，沒有「維護」「分析」選單；正式的 FCN Workflow 視窗不變。
 2. 頁首兩列：根目錄（同正式視窗）與「備援檔」。按備援檔旁的「選擇…」選當天的備援檔；還沒選時旁邊用紅字提醒。
@@ -318,7 +318,7 @@ DELETE FROM mailbox.person WHERE name = 'Amy';  -- 她的別名會一起刪除
 
 更新步驟（維護者，在專案資料夾；需要 Python 3.11 以上）：
 
-1. `git pull`（沒有未 commit 的修改）
+1. 在 `main` 上 `git pull`（沒有未 commit 的修改）
 2. `powershell -ExecutionPolicy Bypass -File scripts\build_backup.ps1`
 3. 完成：指令打包後自己放到公槽並切換版本，最後寫「已發佈並切換到 <版本>（上一版：…）」。
 
@@ -335,7 +335,7 @@ DELETE FROM mailbox.person WHERE name = 'Amy';  -- 她的別名會一起刪除
 - 版本資料夾名稱是打包時間加 commit 前 7 碼。發佈時先複製成 `<版本>.partial`，複製完才改名，最後才改 `current.txt`；不覆蓋任何正在執行的檔案。開著視窗的人繼續用舊版，關掉再雙擊 `FCN備援核對.cmd` 就是新版。
 - 只留目前與上一版；更舊的版本還有人開著時先不刪，下次發佈再刪。
 - 退回：`powershell -ExecutionPolicy Bypass -File scripts\build_backup.ps1 -UseVersion <版本資料夾名稱>`（不打包，只改 `current.txt`；作業人員重開後生效）。列出公槽上的版本：`build\backup-venv\Scripts\python.exe -m sp_workflow.backup_release list --to <發佈資料夾>`。
-- 有未 commit 的修改時照樣打包（寫「有未 commit 的修改」），但不發佈。加 `-NoPublish`，或沒有設定發佈資料夾時，只打包成 `dist\FCN備援核對\`（雙擊裡面的 `FCN備援核對.exe` 試用）。
+- 只從 `main` 發佈：發佈前先 `git fetch origin main`，打包的 commit 要等於 `origin/main` 最新的 commit。在別的 branch、本機比 `origin/main` 新或舊、或讀不到 `origin/main` 時，照樣打包但不發佈，寫出原因（公槽上的目前版本不變）。有未 commit 的修改時也一樣只打包、不發佈。加 `-NoPublish`，或沒有設定發佈資料夾時，只打包成 `dist\FCN備援核對\`（雙擊裡面的 `FCN備援核對.exe` 試用）。
 - 打包的內容：指令在 `build\backup-venv` 建一個打包專用的虛擬環境（和正式安裝的 `.venv` 分開，FCN Workflow 開著也能打包），照 `constraints.txt` 裝好套件與 PyInstaller（只在 `dev` 相依套件），用 PyInstaller 的資料夾模式把 Python、套件、`config/*.toml` 與兩個套件的 `assets/` 打包成 `dist\FCN備援核對\`（約 80 MB）。`build\` 與 `dist\` 都不進 Git。`config/` 與 `assets/` 只帶 Git 管理的檔案（`git ls-files`），本機的 `*.bak`、沒進 Git 的設定檔與 Excel 暫存檔 `~$*.xlsx` 不會帶進去，所以要在 git clone 下來的專案資料夾執行。
 - 打包用的是 `py -3` 找到的 Python（沒有 `py` 時用 `python`），這個版本會整個打包進去。CI 會檢查 Python 3.11～3.15 在 Windows 都裝得到 PyInstaller 與它的相依套件；換 Python 版本後要加 `-Clean` 重建打包用的虛擬環境。
 - 打包後自己確認沒漏掉設定檔或資料檔：把環境變數 `SPW_BACKUP_EXE` 設成 `dist\FCN備援核對\FCN備援核對.exe`，再跑 `pytest tests/checker/test_backup_package.py`。執行檔和原始碼跑同一批合成樣本，核對結果檔、結束碼與設定檔的 hash 都要相同（執行檔的 `--check-backup <備援檔> <PDF…> --out <資料夾>` 用打包進去的設定檔核對，給維護者驗證用）。
@@ -661,7 +661,7 @@ Usage log ([#479](https://github.com/TaylorYam/structured-product-workflow/issue
 
 When the maintainer is away and there is no database, other operators use that day's [backup workbook](docs/backup-workbook.md) to prepare, check, and return ([ADR 0035](docs/adr/0035-database-free-backup-check.md), [#615](https://github.com/TaylorYam/structured-product-workflow/issues/615)). It never connects to the database: it opens without `.env` or PostgreSQL, asks for no password, and leaves no step records.
 
-Opening: operators double-click `FCN備援核對.cmd` in the release folder on the shared drive (a desktop shortcut to it works too; packaging and releasing are under "Backup check packaging and release" below, [#612](https://github.com/TaylorYam/structured-product-workflow/issues/612)). That computer needs neither Python nor PostgreSQL nor the project. The window title ends with the packaged version, for example `版本 1a2b3c4（打包 2026-12-01 10:30）` (commit and packaging time). Each person's settings (last chosen folders, the backup workbook, window size, usage log) and check records live on their own computer in `%LOCALAPPDATA%\FCN備援核對\` (its `.local/` and `runtime/核對紀錄/`), so two people using it at once do not affect each other; the version folders on the shared drive are only read. The check record's `program_commit` is the packaged commit. During development run `spw-backup` (same options as `spw-panel`, for example `spw-backup --install-root <folder>`; the last chosen folders, the backup workbook, and the window size are remembered in its `.local/`, and check records go to its `runtime/核對紀錄/`).
+Opening: operators double-click `FCN備援核對.cmd` in the release folder on the shared drive (a desktop shortcut to it works too; packaging and releasing are under "Backup check packaging and release" below, [#612](https://github.com/TaylorYam/structured-product-workflow/issues/612)). That computer needs neither Python nor PostgreSQL nor the project. The window title ends with the packaged version, for example `版本 1a2b3c4（打包 2026-12-01 10:30）` (commit and packaging time). Each person's settings (last chosen folders, the backup workbook, window size, usage log) and check records live in their own user folder `%APPDATA%\FCN備援核對\` (its `.local/` and `runtime/核對紀錄/`; roaming, so it survives sign-out, and never on the shared drive), so two people using it at once do not affect each other; the version folders on the shared drive are only read. To keep them elsewhere, add `--install-root <folder>` after the launcher or executable. The check record's `program_commit` is the packaged commit. During development run `spw-backup` (same options as `spw-panel`, for example `spw-backup --install-root <folder>`; the last chosen folders, the backup workbook, and the window size are remembered in its `.local/`, and check records go to its `runtime/核對紀錄/`).
 
 1. The window title and header read 「FCN 備援核對（不寫資料庫）」 (backup check, writes no database). There are only three steps, 「1 準備」, 「2 核對」, and 「3 放回」, and no 維護 or 分析 menu; the regular FCN Workflow window is unchanged.
 2. The header has two rows: the root folder (as in the regular window) and 「備援檔」. Press 「選擇…」 beside it to choose that day's backup workbook; until one is chosen, a red note beside it says so.
@@ -678,7 +678,7 @@ First-time setup (maintainer): create a release folder on the shared drive, for 
 
 Update steps (maintainer, in the project folder; needs Python 3.11 or later):
 
-1. `git pull` (with no uncommitted changes)
+1. `git pull` on `main` (with no uncommitted changes)
 2. `powershell -ExecutionPolicy Bypass -File scripts\build_backup.ps1`
 3. Done: after packaging, the script copies the package to the shared drive and switches versions, ending with 「已發佈並切換到 <version>（上一版：…）」 (released and switched, with the previous version).
 
@@ -695,7 +695,7 @@ The release folder (`sp_workflow.backup_release`):
 - A version folder is named after the packaging time plus the first 7 characters of the commit. A release first copies to `<version>.partial`, renames it when the copy is complete, and only then rewrites `current.txt`; no running file is ever overwritten. Anyone with the window open keeps the old version; closing it and double-clicking `FCN備援核對.cmd` again opens the new one.
 - Only the current and previous versions are kept; an older version still open on someone's computer is left in place and removed at the next release.
 - Rollback: `powershell -ExecutionPolicy Bypass -File scripts\build_backup.ps1 -UseVersion <version folder name>` (no packaging, only `current.txt` changes; operators get it when they reopen). To list the versions on the shared drive: `build\backup-venv\Scripts\python.exe -m sp_workflow.backup_release list --to <release folder>`.
-- With uncommitted changes the script still packages (and says so) but does not release. With `-NoPublish`, or when no release folder is set, it only packages into `dist\FCN備援核對\` (double-click `FCN備援核對.exe` there to try it).
+- Releases come only from `main`: before releasing the script runs `git fetch origin main`, and the packaged commit must equal the latest `origin/main`. On another branch, when the local commit is ahead of or behind `origin/main`, or when `origin/main` cannot be read, it still packages but does not release and says why (the current version on the shared drive stays). The same applies with uncommitted changes. With `-NoPublish`, or when no release folder is set, it only packages into `dist\FCN備援核對\` (double-click `FCN備援核對.exe` there to try it).
 - What is packaged: the script creates a packaging-only virtual environment in `build\backup-venv` (separate from the installed `.venv`, so packaging works while FCN Workflow is open), installs the packages and PyInstaller (a `dev` dependency only) from `constraints.txt`, and runs PyInstaller in folder mode to package Python, the packages, `config/*.toml`, and both packages' `assets/` into `dist\FCN備援核對\` (about 80 MB). `build\` and `dist\` stay out of Git. Only Git-tracked files from `config/` and `assets/` are bundled (`git ls-files`); local `*.bak` files, untracked settings files, and Excel's `~$*.xlsx` lock files are left out, so run it in a git clone of the project.
 - Packaging uses the Python found by `py -3` (or `python` without `py`), and that version is bundled whole. CI checks that PyInstaller and its dependencies install on Windows for Python 3.11–3.15; after switching Python versions, rebuild the packaging environment with `-Clean`.
 - To confirm after packaging that no settings or data file is missing: set the environment variable `SPW_BACKUP_EXE` to `dist\FCN備援核對\FCN備援核對.exe` and run `pytest tests/checker/test_backup_package.py`. The executable and the source check the same synthetic samples, and the result workbook, exit code, and settings-file hashes must match (the executable's `--check-backup <backup workbook> <PDFs…> --out <folder>` checks with the bundled settings, for the maintainer's verification).

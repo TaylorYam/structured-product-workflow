@@ -2,6 +2,7 @@
 # 用法（在專案資料夾）：powershell -ExecutionPolicy Bypass -File scripts\build_backup.ps1
 # 產物在 dist\<Name>\（不進 Git）。給了發佈資料夾（-PublishTo，或環境變數 SPW_BACKUP_PUBLISH_DIR）時，
 # 打包完新增一個版本資料夾到那裡並切換（sp_workflow.backup_release），作業人員雙擊那裡的 FCN備援核對.cmd。
+# 只從 main 發佈：打包的 commit 要等於 origin/main 最新的 commit（發佈前 git fetch），否則只打包、不發佈。
 # 退回上一版：-UseVersion <版本資料夾名稱>（不打包，只切換）。
 # 試驗視窗（第一步）：-Entry src\sp_workflow\backup_pilot.py -Name FCN備援試驗（只打包、不發佈）。
 param(
@@ -104,8 +105,12 @@ try {
     } elseif (-not $PublishTo) {
         Write-Host '沒有給發佈資料夾，只打包。要發佈到公槽：加 -PublishTo <公槽上的發佈資料夾>，或把它設成環境變數 SPW_BACKUP_PUBLISH_DIR。'
     } else {
-        & $python -m sp_workflow.backup_release publish $out --to $PublishTo
-        if ($LASTEXITCODE -ne 0) { throw '發佈到公槽失敗（公槽上的目前版本沒有換）。' }
+        # 只從 main 發佈：backup_release 先 git fetch origin main，打包的 commit 要等於 origin/main
+        & $python -m sp_workflow.backup_release publish $out --to $PublishTo --repo $repo
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host '只打包、沒有發佈（原因見上面；公槽上的目前版本沒有換）。' -ForegroundColor Yellow
+            exit 1
+        }
     }
 } catch {
     Write-Host ''
