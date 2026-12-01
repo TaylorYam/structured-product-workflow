@@ -29,6 +29,8 @@ GENERIC_MEMORY = "generic_backfill"  # 回填通用上次選的資料夾
 
 
 class ReturnTab(Tab):
+    MAIL_PAGE = "6 寄信草稿"  # 帶入通過 TDCC 的那一頁（完成訊息寫的名稱；備援視窗的步驟編號不同，#617）
+
     def __init__(
         self,
         notebook: ttk.Notebook,
@@ -202,4 +204,4 @@ class ReturnTab(Tab):
         if not self.on_returned(tdccs):
             return "寄信草稿頁沒有帶入（正在處理，或保留原本的 TDCC）。"
         self.next_button.offer()
-        return f"已把通過的 TDCC {len(tdccs)} 筆帶到「6 寄信草稿」。"
+        return f"已把通過的 TDCC {len(tdccs)} 筆帶到「{self.MAIL_PAGE}」。"
