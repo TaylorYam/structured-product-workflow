@@ -3,13 +3,18 @@
 
 和正式的 FCN Workflow（`sp_workflow.app`）同一個外殼與分頁，只放四步，沒有「維護」「分析」選單，正式視窗不變：
 - 視窗標題與頁首寫「FCN 備援核對（不寫資料庫）」，和正式視窗分得開。
-- 最上方兩列：根目錄（同正式視窗）與備援檔。選過的備援檔記在 `--install-root` 底下的 `.local/`（同上次選的資料夾；
-  打包後是每個人本機的使用者資料夾，見 #612）。
+- 最上方兩列：根目錄（同正式視窗）與備援檔。
+- 記住路徑（#633）：根目錄、備援檔、準備頁的輸出位置與寄信草稿頁的結果清單位置，選好就記在每個人本機的設定
+  （`%APPDATA%\\FCN備援核對\\.local\\`；啟動時有傳 `--install-root` 就放它底下的 `.local/`），下次開視窗自動帶入。
+  記住的路徑已經找不到時（搬走、改名、公槽沒連上）那一欄留空、準備頁的提示條請作業人員重選，其他欄照常帶入；
+  記住的值不刪，連得上時下次照常帶入。程式不帶任何預設路徑。
 - 核對頁的條件來源固定是備援檔（`BackupChoice` → `backup_source.BackupSource`），不出現「資料庫」選項：沒選備援檔時
   載入預覽會提示先選；換備援檔時預覽與結果失效（同換檔）；讀不了或格式不對時顯示備援檔讀取（#613）的訊息。
   存檔照舊存進批次資料夾，不寫回資料庫（畫面寫 `NO_WRITE_BACK`）。風險等級待算的原因寫在核對頁的狀態列。
 - 準備、放回照現行，但從不登入資料庫（`NoDatabase`）：不讀 `.env`、不問密碼、不留步驟紀錄。
 - 放回頁沒有「回填通用」（要連資料庫）；放回完成後把通過的 TDCC 連同放回用的核對結果檔帶到寄信草稿頁（同正式視窗）。
+- 核對存檔後，放回頁與寄信草稿頁的「核對結果檔」都帶入剛存的那份（#633；仍可按「選擇…」換）。剛開視窗、
+  還沒核對時寄信草稿頁的核對結果檔是空的，不帶舊檔。
 - 寄信草稿頁（`BackupMailTab`，#617）：寄信條件、收件人與副本、範本填值同正式視窗，商品資料讀核對結果檔「回填後」，
   FC 與信箱讀最上方的備援檔（`backup_mail`）；範本用內建的，只建草稿、不寄出。
 - 打包的執行檔（#612，`sp_workflow.backup_package`）在視窗標題後面加上打包的版本（commit 與打包時間）。
@@ -19,7 +24,7 @@ from __future__ import annotations
 
 import argparse
 import tkinter as tk
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import TYPE_CHECKING
@@ -39,10 +44,11 @@ from fcn_checker.ui import (
     set_windows_app_id,
 )
 from sp_workflow import usage_log
-from sp_workflow.app import StepSidebar, WindowSize, _memory_under, _style_shell, batch_folder, parse_args
+from sp_workflow.app import StepSidebar, WindowSize, _style_shell, batch_folder, parse_args
 from sp_workflow.backup_mail import create_backup_drafts
+from sp_workflow.backup_package import default_install_root
 from sp_workflow.backup_source import NO_WRITE_BACK, BackupSource
-from sp_workflow.local_settings import FolderMemory
+from sp_workflow.local_settings import FILE_NAME, FolderMemory
 from sp_workflow.preparation import PrepareReceipt
 from sp_workflow.tabs.base import BackgroundFactory, DatabaseLogin, RootFolder
 from sp_workflow.tabs.mail import MailDraftTab
@@ -58,6 +64,14 @@ if TYPE_CHECKING:
 
 BACKUP_TITLE = "FCN 備援核對（不寫資料庫）"
 BACKUP_KEY = "backup_book"  # 上次選的備援檔（記在 .local/ 的上次選的資料夾紀錄）
+ROOT_KEY, OUT_KEY, MAIL_OUT_KEY = "root", "out", "mail_out"  # 同正式視窗的根目錄、準備輸出位置、寄信結果清單位置
+# 開視窗時帶入的記住路徑（#633）：(紀錄的名稱, 畫面上的欄名, 要是檔案還是資料夾)
+REMEMBERED = (
+    (ROOT_KEY, "根目錄", Path.is_dir),
+    (BACKUP_KEY, "備援檔", Path.is_file),
+    (OUT_KEY, "輸出位置", Path.is_dir),
+    (MAIL_OUT_KEY, "結果清單位置", Path.is_dir),
+)
 WINDOW_FILE = "backup_window.json"  # 視窗大小；和正式視窗的分開記
 STEP_GROUPS = (("備援流程", 4),)
 MISSING_BACKUP = "請先在視窗最上方按「選擇…」選當天的備援檔，再載入預覽。"
@@ -66,6 +80,17 @@ CHECK_DESCRIPTION = (
     "再開始核對。上手由 PDF 檔名前三碼決定。按「儲存核對結果」才會寫出核對結果檔；備援核對不寫回資料庫。"
     "錯誤清單上的說明書請交由人工核對。"
 )
+
+
+def backup_memory(install_root: Path | None) -> FolderMemory:
+    """備援視窗的個人設定（#633）：`--install-root` 底下的 `.local/`；沒傳時用每個人本機的 `%APPDATA%\\FCN備援核對\\`
+    （同打包的執行檔）。不帶任何預設路徑：還沒選過的欄位就是空的。"""
+    return FolderMemory((install_root or default_install_root()) / ".local" / FILE_NAME, defaults={})
+
+
+def stale_remembered(remembered: Mapping[str, str]) -> list[str]:
+    """記住的路徑裡已經找不到的（檔案或資料夾不在、公槽沒連上）：回傳紀錄的名稱，照 `REMEMBERED` 的順序。"""
+    return [key for key, _label, exists in REMEMBERED if remembered.get(key) and not exists(Path(remembered[key]))]
 
 
 class NoDatabase(DatabaseLogin):
@@ -293,6 +318,7 @@ class BackupWindow:
             lambda: self.session.paths,
             background=background,
         )
+        self._prefill(memory.load())
         tabs = self.notebook.tabs()
         for number, tab in enumerate(tabs, 1):
             self.notebook.tab(tab, text=f"{number} {self.notebook.tab(tab, 'text')}")
@@ -331,6 +357,28 @@ class BackupWindow:
 
         self.backup_var.trace_add("write", show_missing)
         show_missing()
+
+    def _prefill(self, remembered: Mapping[str, str]) -> None:
+        """開視窗時帶入記住的路徑（#633）：找不到的那幾欄留空、準備頁的提示條請作業人員重選，其他欄照常帶入。
+        記住的值不刪（公槽暫時沒連上時，下次開還會帶入）。之後輸出位置與結果清單位置一改就記住（根目錄與備援檔
+        由「變更…」「選擇…」記住）。"""
+        stale = stale_remembered(remembered)
+        fields = {ROOT_KEY: self.root_folder.var, OUT_KEY: self.prepare.out_var, MAIL_OUT_KEY: self.mail.out_var}
+        for key in stale:
+            if key in fields:
+                fields[key].set("")
+        if stale:
+            labels = "、".join(label for key, label, _exists in REMEMBERED if key in stale)
+            self.prepare.hint.show(
+                f"上次記住的{labels}已經找不到（可能搬走、改名或公槽沒連上），已留空；請按旁邊的按鈕重新選擇。"
+            )
+        for key in (OUT_KEY, MAIL_OUT_KEY):
+            fields[key].trace_add("write", lambda *_args, key=key: self._remember(key, fields[key].get()))
+
+    def _remember(self, key: str, value: str) -> None:
+        """輸出位置或結果清單位置改了就記住；清空時不記（留著上次的）。"""
+        if value.strip():
+            self.memory.remember(**{key: value.strip()})
 
     def page_name(self, page: tk.Misc) -> str:
         """分頁編好號的名稱，例：「1 準備」。"""
@@ -380,8 +428,10 @@ class BackupWindow:
         )
 
     def _check_saved(self, result: Path) -> None:
-        """核對存檔：放回頁帶入剛存的核對結果檔與這批的批次資料夾。"""
+        """核對存檔：放回頁帶入剛存的核對結果檔與這批的批次資料夾；寄信草稿頁的核對結果檔也帶入同一份（#633，
+        可按「選擇…」換；放回完成時再帶一次放回用的那份）。"""
         self.returning.receive(result, batch_folder(self.session), from_page=self.page_name(self.check))
+        self.mail.result_var.set(str(result))
 
     def restore_size(self) -> None:
         self.size.restore(self.master, self.pixels)
@@ -415,8 +465,9 @@ class BackupWindow:
 def build_backup_window(
     master: tk.Tk, args: argparse.Namespace, *, background: BackgroundFactory = Background, version: str = ""
 ) -> BackupWindow:
-    """依啟動參數組備援視窗：上次選的資料夾與備援檔 → 條件來源是備援檔的核對工作階段 → 視窗。不讀 `.env`。"""
-    memory = _memory_under(args.install_root)
+    """依啟動參數組備援視窗：個人設定（`backup_memory`）與備援檔 → 條件來源是備援檔的核對工作階段 → 視窗。
+    不讀 `.env`。"""
+    memory = backup_memory(args.install_root)
     session: PanelSession | None = None
     choice = BackupChoice(memory, lambda: session.paths)  # 設定檔位置跟著核對工作階段
     session = PanelSession(
@@ -430,7 +481,8 @@ def build_backup_window(
 
 
 def main(argv: list[str] | None = None, *, version: str = "") -> None:
-    """`spw-backup`：開 FCN 備援核對視窗；參數同 `spw-panel`（`--install-root` 決定 .local/ 與核對紀錄的位置）。
+    """`spw-backup`：開 FCN 備援核對視窗；參數同 `spw-panel`（`--install-root` 決定 .local/ 與核對紀錄的位置；
+    沒傳時個人設定放 `%APPDATA%\\FCN備援核對\\.local\\`）。
 
     `version` 是打包的版本，打包的入口（`sp_workflow.backup_package`）傳入，顯示在視窗標題。"""
     args = parse_args(argv, description=f"{BACKUP_TITLE}：不連資料庫，用當天的備援檔做準備、核對、放回。")
