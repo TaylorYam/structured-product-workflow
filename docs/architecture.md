@@ -58,7 +58,7 @@ flowchart TD
 
 ### 備援核對入口（`sp_workflow.backup_app`）
 
-維護者不在、沒有資料庫時的另一個入口（`spw-backup`，[ADR 0035](adr/0035-database-free-backup-check.md)、#615）：同一個外殼（`sp_workflow.app` 的頁首、步驟欄、視窗大小）與同一組分頁，只放「1 準備」「2 核對」「3 放回」「4 寄信草稿」（#617），沒有「維護」「分析」選單；正式的 FCN Workflow 視窗不變。標題與頁首寫「FCN 備援核對（不寫資料庫）」。頁首多一列「備援檔」，選過的檔記在 `--install-root` 底下的 `.local/`。
+維護者不在、沒有資料庫時的另一個入口（`spw-backup`，[ADR 0035](adr/0035-database-free-backup-check.md)、#615）：同一個外殼（`sp_workflow.app` 的頁首、步驟欄、視窗大小）與同一組分頁，只放「1 準備」「2 核對」「3 放回」「4 寄信草稿」（#617），沒有「維護」「分析」選單；正式的 FCN Workflow 視窗不變。標題與頁首寫「FCN 備援核對（不寫資料庫）」。頁首多一列「備援檔」。根目錄、備援檔、「1 準備」的輸出位置與「4 寄信草稿」的結果清單位置選好就記在每個人的個人設定（`--install-root` 底下的 `.local/`；沒傳時 `%APPDATA%\FCN備援核對\.local\`），下次開視窗帶入；記住的位置找不到時那一欄留空並提示重選，其他欄照常帶入（#633）。核對存檔後，放回與寄信草稿兩頁的核對結果檔都帶入剛存的那份。
 
 - 資料庫登入換成永遠沒有連線設定的 `NoDatabase`：不讀 `.env`、不問密碼，準備、放回照現行做、不留步驟紀錄。
 - 核對頁（`fcn_checker.panel.CheckTab`，外殼給 `fixed_source`）的條件來源固定是 `BackupChoice`：`DatabaseSource` 的備援實作，載入預覽時用選的備援檔建 `backup_source.BackupSource` 算條件（#614），沒選時提示先選；換備援檔時核對頁清除預覽與結果（`condition_source_changed`），讀取後備援檔被改過由來源快照擋下（同其他來源）。存檔照舊存進批次資料夾，寫回是 `NO_WRITE_BACK`。
@@ -111,7 +111,7 @@ Analysis and UI helpers: the market brief `sp_workflow.market_brief` (#467, #471
 
 ### Backup check entry (`sp_workflow.backup_app`)
 
-A second entry point for when the maintainer is away and there is no database (`spw-backup`, [ADR 0035](adr/0035-database-free-backup-check.md), #615): the same shell (`sp_workflow.app`'s header, step sidebar, and window size) and the same tabs, but only "1 準備", "2 核對", "3 放回", and "4 寄信草稿" (#617), with no 維護 or 分析 menu; the regular FCN Workflow window is unchanged. The title and header read 「FCN 備援核對（不寫資料庫）」. The header has an extra 「備援檔」 row, and the chosen workbook is remembered in `.local/` under `--install-root`.
+A second entry point for when the maintainer is away and there is no database (`spw-backup`, [ADR 0035](adr/0035-database-free-backup-check.md), #615): the same shell (`sp_workflow.app`'s header, step sidebar, and window size) and the same tabs, but only "1 準備", "2 核對", "3 放回", and "4 寄信草稿" (#617), with no 維護 or 分析 menu; the regular FCN Workflow window is unchanged. The title and header read 「FCN 備援核對（不寫資料庫）」. The header has an extra 「備援檔」 row. The root folder, the backup workbook, the output folder on 「1 準備」, and the draft-list folder on 「4 寄信草稿」 are remembered in each person's settings as soon as they are chosen (`.local/` under `--install-root`, or `%APPDATA%\FCN備援核對\.local\` without it) and prefilled at the next launch; a remembered location that can no longer be found is left blank with a prompt to choose it again, while the others still prefill (#633). After the check is saved, both the return and mail-draft tabs fill in that result workbook.
 
 - The database login is `NoDatabase`, which never has connection settings: it reads no `.env` and asks for no password, and preparation and returning work as today without step records.
 - The check tab (`fcn_checker.panel.CheckTab`, given `fixed_source` by the shell) always uses `BackupChoice` as its condition source: the backup implementation of `DatabaseSource`, which builds a `backup_source.BackupSource` from the chosen workbook when the preview loads (#614) and asks for a workbook when none is chosen. Choosing another workbook clears the check tab's preview and results (`condition_source_changed`), and a workbook changed after reading is caught by the source snapshot as with other sources. Saving still goes into the batch folder, and the write-back is `NO_WRITE_BACK`.

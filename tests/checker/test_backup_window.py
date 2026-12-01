@@ -5,6 +5,8 @@
 - 沒選備援檔不能載入預覽；換備援檔時預覽與結果失效；讀不了或格式不對時顯示備援檔讀取的訊息。
 - 風險等級待算的原因寫在核對頁的狀態列（備援核對沒有進度、人工維護畫面）。
 - 選過的備援檔記在 `--install-root` 底下的 `.local/`。
+- 根目錄、備援檔、輸出位置、結果清單位置選好就記住，下次開視窗帶入；找不到的那欄留空並提示重選（#633）。
+- 核對存檔後，寄信草稿頁的核對結果檔帶入剛存的那份；剛開視窗時不帶舊檔（#633）。
 資料全部虛構（tests/checker/barc_synth.py、tests/backup_synth.py）。
 """
 
@@ -24,7 +26,15 @@ from fcn_checker.batch import Category
 from fcn_checker.condition_source import BACKUP_STEM
 from fcn_checker.panel import CheckTab
 from sp_workflow import app, backup_app, database, mail_drafts
-from sp_workflow.backup_app import BACKUP_KEY, BACKUP_TITLE, MISSING_BACKUP, BackupWindow, build_backup_window
+from sp_workflow.backup_app import (
+    BACKUP_KEY,
+    BACKUP_TITLE,
+    MISSING_BACKUP,
+    BackupWindow,
+    backup_memory,
+    build_backup_window,
+    stale_remembered,
+)
 from sp_workflow.backup_book import ORDER_SHEET
 from sp_workflow.backup_source import NO_WRITE_BACK
 from sp_workflow.local_settings import FILE_NAME
@@ -33,6 +43,7 @@ from sp_workflow.returning import RETURNED, ReturnOutcome, ReturnReceipt
 from sp_workflow.step_records import Recorded
 from sp_workflow.tabs import base as tabs_base
 from sp_workflow.tabs import returning as tabs_returning
+from sp_workflow.tabs.base import set_if_chosen
 from sp_workflow.window_actions import ReturnResult
 from test_backup_source import OTHER, backup_of, pdfs_of, spec, trade_line
 from window_synth import texts
@@ -116,6 +127,7 @@ def test_backup_window_runs_every_step_without_a_database(
     assert window.returning.result_var.get() == str(result)
     assert window.returning.batch_var.get() == str(batch)
     assert window.returning.hint.text.get().startswith("已帶入「2 核對」剛存的核對結果檔")
+    assert window.mail.result_var.get() == str(result), "寄信草稿頁也帶入剛存的核對結果檔（#633）"
 
     window.returning.start()  # 3 放回
 
@@ -413,3 +425,112 @@ def test_mail_drafts_get_the_result_file_the_return_started_with(
 
     assert window.mail.tdcc_text.get("1.0", tk.END).split() == [tdcc]
     assert window.mail.result_var.get() == str(used)
+
+
+def reopen(tk_root, install: Path, immediate) -> tuple[tk.Toplevel, BackupWindow]:
+    """關掉後重開一次備援視窗（同一個 `--install-root`）。"""
+    again = tk.Toplevel(tk_root)
+    again.withdraw()
+    return again, open_window(again, install, immediate)
+
+
+def test_chosen_paths_are_prefilled_on_the_next_launch(
+    master, tk_root, tmp_path, immediate, no_database, monkeypatch
+) -> None:
+    """選好根目錄、備援檔、輸出位置、結果清單位置後（還沒按開始），下次開視窗都帶入；核對結果檔不帶舊檔（#633）。"""
+    install, root, out, listed = (tmp_path / name for name in ("安裝", "商品", "批次", "清單"))
+    for folder in (install, root, out, listed):
+        folder.mkdir()
+    book = write_backup(tmp_path / "備援檔.xlsx")
+    window = open_window(master, install, immediate)
+    monkeypatch.setattr(tabs_base, "ask_dir", lambda title, current: str(root))
+    window.root_folder.change()  # 頁首「變更…」
+    window.use_backup(book)
+    set_if_chosen(window.prepare.out_var, lambda: str(out))  # 欄位旁的「選擇…」
+    set_if_chosen(window.mail.out_var, lambda: str(listed))
+    window._check_saved(tmp_path / "核對結果.xlsx")  # 這一回合的核對結果檔不記到下次
+    window.close()
+    reopened, again = reopen(tk_root, install, immediate)
+
+    try:
+        assert again.root_folder.var.get() == str(root)
+        assert again.backup_var.get() == str(book) and again.choice.path == book
+        assert again.prepare.out_var.get() == str(out)
+        assert again.mail.out_var.get() == str(listed)
+        assert again.mail.result_var.get() == "", "剛開視窗、還沒核對時不帶舊的核對結果檔"
+        assert again.prepare.hint.text.get() == "", "全部都找得到時不提示"
+    finally:
+        reopened.destroy()
+
+
+def test_missing_remembered_paths_are_left_blank_and_the_rest_still_prefill(
+    master, tk_root, tmp_path, immediate, no_database
+) -> None:
+    """記住的根目錄與輸出位置已經找不到：那兩欄留空並提示重選；備援檔與結果清單位置照常帶入；記住的值不刪。"""
+    install, listed = tmp_path / "安裝", tmp_path / "清單"
+    listed.mkdir()
+    book = write_backup(tmp_path / "備援檔.xlsx")
+    gone_root, gone_out = tmp_path / "搬走的商品", tmp_path / "搬走的批次"
+    memory = backup_memory(install)
+    memory.remember(root=str(gone_root), out=str(gone_out), mail_out=str(listed), **{BACKUP_KEY: str(book)})
+
+    window = open_window(master, install, immediate)
+
+    assert window.root_folder.var.get() == "" and window.prepare.out_var.get() == ""
+    assert window.backup_var.get() == str(book) and window.mail.out_var.get() == str(listed)
+    hint = window.prepare.hint.text.get()
+    assert "上次記住的根目錄、輸出位置已經找不到" in hint and "重新選擇" in hint, hint
+    assert "尚未設定：準備、寄信草稿要用" in texts(master, ttk.Label), "根目錄旁照舊紅字提醒"
+    saved = memory.load()
+    assert saved["root"] == str(gone_root) and saved["out"] == str(gone_out), "公槽暫時沒連上時下次還能帶入"
+
+
+def test_a_missing_backup_is_named_in_the_hint(master, tmp_path, immediate, no_database) -> None:
+    """記住的備援檔已經不在：備援檔留空（核對頁寫還沒選），提示條寫出備援檔。"""
+    backup_memory(tmp_path).remember(**{BACKUP_KEY: str(tmp_path / "不在的備援檔.xlsx")})
+
+    window = open_window(master, tmp_path, immediate)
+
+    assert window.choice.path is None and window.backup_var.get() == ""
+    assert "上次記住的備援檔已經找不到" in window.prepare.hint.text.get()
+
+
+def test_stale_remembered_checks_files_and_folders(tmp_path) -> None:
+    """備援檔要是檔案、其他要是資料夾；沒記過的不算找不到。"""
+    folder, book = tmp_path / "資料夾", tmp_path / "備援檔.xlsx"
+    folder.mkdir()
+    book.write_bytes(b"")
+
+    assert stale_remembered({}) == []
+    assert stale_remembered({"root": str(folder), BACKUP_KEY: str(book), "out": str(folder)}) == []
+    assert stale_remembered({"root": str(book), BACKUP_KEY: str(folder), "mail_out": str(tmp_path / "沒有")}) == [
+        "root",
+        BACKUP_KEY,
+        "mail_out",
+    ]
+
+
+def test_settings_default_to_appdata_without_an_install_root(tmp_path, monkeypatch) -> None:
+    """沒傳 `--install-root`：個人設定放 `%APPDATA%\\FCN備援核對\\.local\\`；傳了就放它底下。不帶任何預設路徑。"""
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+
+    assert backup_memory(None).path == tmp_path / "Roaming" / "FCN備援核對" / ".local" / FILE_NAME
+    assert backup_memory(tmp_path / "別處").path == tmp_path / "別處" / ".local" / FILE_NAME
+    assert backup_memory(None).defaults == {}, "還沒選過的欄位是空的，不帶寫死的路徑"
+
+
+def test_the_result_file_from_the_check_can_still_be_changed(
+    master, tmp_path, immediate, no_database, monkeypatch
+) -> None:
+    """核對存檔帶入寄信草稿頁的核對結果檔後，仍可按「選擇…」換成別份；再存一次核對就帶入新的那份。"""
+    window = open_window(master, tmp_path, immediate)
+    first, other, second = (tmp_path / name for name in ("第一份.xlsx", "別份.xlsx", "第二份.xlsx"))
+    window._check_saved(first)
+    assert window.mail.result_var.get() == str(first)
+    monkeypatch.setattr(backup_app.filedialog, "askopenfilename", lambda **kwargs: str(other))
+
+    set_if_chosen(window.mail.result_var, window.mail._ask_result)  # 欄位旁的「選擇…」
+
+    assert window.mail.result_var.get() == str(other)
+    window._check_saved(second)
+    assert window.mail.result_var.get() == str(second)
