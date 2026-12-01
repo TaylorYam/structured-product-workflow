@@ -1,31 +1,39 @@
-"""回填通用（#364）：ELN 通用回補格式的 Excel 以 TDCC 從資料庫回填 ISIN、比價日；期初定價 VWAP 或 Strike date 不是
-交易日（明日開盤價，#598）的列另回填各標的價格。
+"""回填通用（#364）：ELN 通用回補格式的 Excel 以 TDCC 回填 ISIN、比價日；期初定價 VWAP 或 Strike date 不是交易日
+（明日開盤價，#598）的列另回填各標的價格。
+
+回填值從哪裡來是一個小接口（`ValueSource`，#616）：每格怎麼決定只在這裡寫一份，來源有兩個實作。
+- `DatabaseValues`（正式視窗，`backfill_generic`）：以 TDCC 讀資料庫（`product_store.read_many`）。
+- `ResultFileValues`（備援核對，不連資料庫，ADR 0035）：讀核對結果檔「回填後」那一列（表 → 資料庫欄的對映用
+  `reference_values` 的 `cell_value`、`sheet_underlying`、`sheet_dates`）。核對結果檔沒有 Strike date：明日開盤價的
+  Strike date 由呼叫端從備援檔的起單建檔算好傳進來（`backup_source.later_strikes`）。
 
 ELN 通用回補格式的版面同核對結果檔「回填後」（沒有分公司欄）。表頭依參考條件表格式找（只看第一張工作表、`TDCC Code`
 那一列，`fcn_checker.orders.reference.locate`），欄位依欄名對、不看欄位字母；缺回填要用的欄時整份不處理。
-- 每列以 TDCC 讀資料庫（`product_store.read_many`）：`ISIN Code` ← ISIN；`比價日_1`～`比價日_12` ← 比價日（不需要填的
-  期別寫空值寫法）；`期初定價` 是 VWAP 的列，以及資料庫的 Strike date 和 Trade date 不同的列（明日開盤價，ADR 0011、
-  #598：交易日當天還拿不到價格；不看表上的期初定價），`UL_n` 四個價格欄 ← 資料庫同代號標的的價格（依代號配對、不看順序；
-  資料庫空白的價格，例如 KI 型態 NONE 的下限價，寫空值寫法）。
+- 每列以 TDCC 向來源要這檔的回填值（`FillValues`）：`ISIN Code` ← ISIN；`比價日_1`～`比價日_12` ← 比價日（不需要填的
+  期別寫空值寫法）；`期初定價` 是 VWAP 的列，以及來源的 Strike date 和 Trade date 不同的列（明日開盤價，ADR 0011、
+  #598：交易日當天還拿不到價格；不看表上的期初定價），`UL_n` 四個價格欄 ← 來源同代號標的的價格（依代號配對、不看順序；
+  來源空白的價格，例如 KI 型態 NONE 的下限價，寫空值寫法）。
 - 每格沿用核對回填的決策（`fcn_checker.backfill`）：表上空白（含 `#VALUE!` 這類錯誤值）→ 回填；已有相同值 → 不動；
-  已有不同值 → 保留原值、原因寫出來；要回填的價格欄（VWAP、明日開盤價）已有不同值時以資料庫覆寫。日期沿用表上既有日期格的顯示格式。
-- 例外（#418）：`比價日_n` 表上是空值寫法（`-`）、資料庫有日期時以資料庫覆寫（回補表常照每日觀察的填法在每期觀察商品的
+  已有不同值 → 保留原值、原因寫出來；要回填的價格欄（VWAP、明日開盤價）已有不同值時以來源覆寫。日期沿用表上既有日期格的顯示格式。
+- 例外（#418）：`比價日_n` 表上是空值寫法（`-`）、來源有日期時以來源覆寫（回補表常照每日觀察的填法在每期觀察商品的
   中間期別先寫 `-`），覆寫的格子另外列出（`GenericLine.overwritten`），不算不一致。
-- 資料庫找不到這檔（例如 FCN_Stepdown 這類還不支援的商品）、還沒有那一項（還沒核對寫回）或標的代號對不到 → 那幾格維持空白，
-  原因寫出來。
+- 來源找不到這檔（例如 FCN_Stepdown 這類還不支援的商品、核對結果檔沒有這檔）、還沒有那一項（還沒核對寫回）或標的代號
+  對不到 → 那幾格維持空白，原因寫出來（原因裡寫「資料庫」或「核對結果檔」，`ValueSource.name`）。
 - 回填的格子在合併儲存格裡時先拆開那一塊。
-- 寫到呼叫端選的檔（預設另存新檔，也可以選原檔覆蓋；`file_tools.save_export`，寫不進去時丟 `FileWriteError`）。只讀資料庫，不改資料。
-傳入的 `conn` 由 `database.connect` 建立，資料表版本已確認（#200），這裡不再檢查。
+- 寫到呼叫端選的檔（預設另存新檔，也可以選原檔覆蓋；`file_tools.save_export`，寫不進去時丟 `FileWriteError`）。
+  只讀來源，不改資料。
+傳入的 `conn` 由 `database.connect` 建立，資料表版本已確認（#200），這裡不再檢查。這個 module 不 import `psycopg`
+（備援核對也用）。
 """
 
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 import openpyxl
 from openpyxl.cell.cell import Cell, MergedCell
@@ -39,23 +47,33 @@ from fcn_checker.orders.reference import (
     autocall_date_key,
     header_columns,
     header_names,
+    load_reference_sheet,
     locate,
     normalize_cell,
     price_key,
     underlying_key,
 )
-from fcn_checker.result_file import date_format
+from fcn_checker.result_file import FILLED_SHEET, date_format
 from fcn_checker.rules.reference import VWAP
 from sp_workflow.database import OperatorError
 from sp_workflow.file_tools import save_export
+from sp_workflow.product_record import UnderlyingPrice
 from sp_workflow.product_store import Stored, read_many
+from sp_workflow.reference_values import cell_value, sheet_dates, sheet_underlying
 
 if TYPE_CHECKING:
     import psycopg
 
     from fcn_checker.config import ReferenceFormat
+    from fcn_checker.orders.reference import OrderRecord, ReferenceSheet
 
-NOT_FOUND = "資料庫沒有這檔，維持空白"
+DATABASE, RESULT_FILE = "資料庫", "核對結果檔"  # 回填值的來源（原因裡的寫法）
+NOT_FOUND = f"{DATABASE}沒有這檔，維持空白"
+RESULT_NOT_FOUND = f"{RESULT_FILE}沒有這檔，維持空白"
+RESULT_REPEATED = f"{RESULT_FILE}這檔有好幾列、值不同，維持空白"
+_MISSING = frozenset((NOT_FOUND, RESULT_NOT_FOUND, RESULT_REPEATED))  # 整列沒填的原因（`GenericLine.found`）
+UNKNOWN_STRIKE = "備援檔的「起單建檔」沒有這檔或算不出 Strike date，看不出是不是明日開盤價，價格欄不動"
+_OPEN = "open"  # 參考條件表格式 [values.initial_pricing] 的開盤價
 _FILLED_FIELDS = ("isin", *(autocall_date_key(n) for n in range(1, SLOTS + 1)))
 _VWAP_FIELDS = tuple(
     key
@@ -71,7 +89,7 @@ class GenericBackfillError(OperatorError):
 
 @dataclass(frozen=True)
 class GenericLine:
-    """表上一列的結果：回填（含覆寫）幾格，維持空白或不一致的原因，以及比價日「-」改成資料庫日期的格子（#418）。"""
+    """表上一列的結果：回填（含覆寫）幾格，維持空白或不一致的原因，以及比價日「-」改成來源日期的格子（#418）。"""
 
     tdcc: str
     product: str
@@ -81,7 +99,7 @@ class GenericLine:
 
     @property
     def found(self) -> bool:
-        return NOT_FOUND not in self.reasons
+        return not _MISSING.intersection(self.reasons)
 
 
 @dataclass(frozen=True)
@@ -104,22 +122,117 @@ class GenericReceipt:
 
     @property
     def with_overwrites(self) -> int:
-        """有比價日「-」改成資料庫日期的列（#418）。"""
+        """有比價日「-」改成來源日期的列（#418）。"""
         return sum(bool(line.overwritten) for line in self.lines)
 
 
 @dataclass(frozen=True)
-class _Fill:
-    """一列裡要回填的一格。"""
+class FillValues:
+    """來源裡一檔的回填值。"""
 
-    column: int
-    expected: Any  # ISIN、日期、價格或空值寫法
-    overwrite: bool  # 價格欄（VWAP、明日開盤價）：已有不同值時以資料庫覆寫
-    overwrite_dash: bool = False  # 比價日：表上是空值寫法（`-`）、資料庫有日期時覆寫並列出（#418）
+    isin: str | None  # None：還沒有 ISIN
+    autocall: Mapping[int, dt.date | None] | None  # 比價日 1～12（None 的期別不需要填，寫空值寫法）；None：還沒有比價日
+    prices: tuple[UnderlyingPrice, ...]  # 各標的的四個價格（依代號配對）；還沒有進場價的 `initial` 是 None
+    later_strike: dt.date | None  # Strike date 和 Trade date 不同時（明日開盤價，#598）的 Strike date；其他 None
+    notes: tuple[str, ...] = ()  # 來源另外要寫的原因（例：看不出是不是明日開盤價）
+
+
+class ValueSource(Protocol):
+    """回填值從哪裡來（#616）：`read` 回傳 TDCC → 回填值，或那一檔整列不填的原因（`missing` 以外的寫法）；
+    來源沒有的 TDCC 不在結果裡（原因是 `missing`）。`name` 是原因裡的來源寫法。"""
+
+    name: str
+    missing: str
+
+    def read(self, tdccs: Sequence[str]) -> Mapping[str, FillValues | str]: ...
+
+
+class DatabaseValues:
+    """回填值取資料庫（正式視窗，#364）。"""
+
+    name, missing = DATABASE, NOT_FOUND
+
+    def __init__(self, conn: psycopg.Connection) -> None:
+        self.conn = conn
+
+    def read(self, tdccs: Sequence[str]) -> dict[str, FillValues | str]:
+        return {
+            tdcc: FillValues(stored.isin, stored.autocall, tuple(stored.prices), _later_strike(stored))
+            for tdcc, stored in read_many(self.conn, tdccs).items()
+        }
+
+
+class ResultFileValues:
+    """回填值取核對結果檔「回填後」那一列（備援核對，#616、ADR 0035）。
+
+    `strikes` 是備援檔起單建檔裡每一檔（TDCC）的明日開盤價 Strike date（不是明日開盤價時 None，
+    `backup_source.later_strikes`）；不在裡面、表上期初定價是開盤價的列不填價格欄並寫原因（`UNKNOWN_STRIKE`）。"""
+
+    name, missing = RESULT_FILE, RESULT_NOT_FOUND
+
+    def __init__(self, path: Path, fmt: ReferenceFormat, strikes: Mapping[str, dt.date | None]) -> None:
+        self.path = Path(path)
+        self.fmt = fmt
+        self.strikes = strikes
+
+    def read(self, tdccs: Sequence[str]) -> dict[str, FillValues | str]:
+        sheet = self._sheet()
+        out: dict[str, FillValues | str] = {}
+        for tdcc in tdccs:
+            found = [self._values(record) for record in sheet.find(tdcc)]
+            if found:
+                out[tdcc] = found[0] if all(v == found[0] for v in found) else RESULT_REPEATED
+        return out
+
+    def _sheet(self) -> ReferenceSheet:
+        """「回填後」；不是核對結果檔或讀不了時丟 `GenericBackfillError`。"""
+        name = self.path.name
+        if not self.path.is_file():
+            raise GenericBackfillError(f"找不到核對結果檔 {name}，整份不處理")
+        try:
+            sheet = load_reference_sheet(self.path, self.fmt)
+        except IngestionError as exc:
+            why = str(exc).removesuffix("，整批不核對")
+            raise GenericBackfillError(f"核對結果檔 {name} 讀不了：{why}，整份不處理") from exc
+        if sheet.sheet != FILLED_SHEET:
+            raise GenericBackfillError(
+                f"{name} 的第一張工作表是「{sheet.sheet}」不是「{FILLED_SHEET}」，不像核對結果檔，整份不處理"
+            )
+        return sheet
+
+    def _values(self, record: OrderRecord) -> FillValues:
+        fmt = self.fmt
+        isin = cell_value(record, "isin", fmt)
+        raw_dates = [record.get(autocall_date_key(n)) for n in range(1, SLOTS + 1)]
+        blank_date = any(found is None or found.value is None for found in raw_dates)  # 空值寫法以外的空白：還沒回填
+        prices = tuple(
+            sheet_underlying(record, i, str(code), fmt)
+            for i in range(1, UNDERLYING_SLOTS + 1)
+            if (code := cell_value(record, underlying_key(i), fmt)) is not None
+        )
+        tdcc = record.product_code.value or ""
+        notes: tuple[str, ...] = ()
+        if (
+            tdcc not in self.strikes
+            and fmt.initial_pricing_values.get(cell_value(record, "initial_pricing", fmt)) == _OPEN
+        ):
+            notes = (UNKNOWN_STRIKE,)
+        return FillValues(
+            None if isin is None else str(isin),
+            None if blank_date else sheet_dates(record, fmt),
+            prices,
+            self.strikes.get(tdcc),
+            notes,
+        )
 
 
 def backfill_generic(conn: psycopg.Connection, source: Path, target: Path, fmt: ReferenceFormat) -> GenericReceipt:
     """讀 `source`、以資料庫回填，寫到 `target`；回傳每列的結果（依表上順序）。"""
+    return backfill(DatabaseValues(conn), source, target, fmt)
+
+
+def backfill(values: ValueSource, source: Path, target: Path, fmt: ReferenceFormat) -> GenericReceipt:
+    """讀 `source`、以 `values` 的回填值回填，寫到 `target`；回傳每列的結果（依表上順序）。"""
     try:
         book = openpyxl.load_workbook(source)
     except Exception as exc:
@@ -144,9 +257,12 @@ def backfill_generic(conn: psycopg.Connection, source: Path, target: Path, fmt: 
         for r in range(layout.first_data_row, sheet.max_row + 1)
         if (tdcc := _text(sheet.cell(row=r, column=key).value))
     ]
-    products = read_many(conn, sorted({tdcc for _, tdcc in rows}))
+    found = values.read(sorted({tdcc for _, tdcc in rows}))
     dates = date_format(sheet, layout.first_data_row)
-    lines = tuple(_fill_row(sheet, r, tdcc, columns, headers, products.get(tdcc), fmt, dates) for r, tdcc in rows)
+    lines = tuple(
+        _fill_row(sheet, r, tdcc, columns, headers, found.get(tdcc, values.missing), values.name, fmt, dates)
+        for r, tdcc in rows
+    )
     save_export(book, target)
     return GenericReceipt(target, lines)
 
@@ -165,13 +281,24 @@ def _columns(sheet: Worksheet, by_header: Mapping[str, list[int]], fmt: Referenc
     return found
 
 
+@dataclass(frozen=True)
+class _Fill:
+    """一列裡要回填的一格。"""
+
+    column: int
+    expected: Any  # ISIN、日期、價格或空值寫法
+    overwrite: bool  # 價格欄（VWAP、明日開盤價）：已有不同值時以來源覆寫
+    overwrite_dash: bool = False  # 比價日：表上是空值寫法（`-`）、來源有日期時覆寫並列出（#418）
+
+
 def _fill_row(
     sheet: Worksheet,
     row: int,
     tdcc: str,
     columns: Mapping[str, int],
     headers: Mapping[int, str],
-    stored: Stored | None,
+    found: FillValues | str,
+    where: str,
     fmt: ReferenceFormat,
     dates: str,
 ) -> GenericLine:
@@ -179,26 +306,28 @@ def _fill_row(
         return normalize_cell(sheet.cell(row=row, column=columns[std]).value) if std in columns else None
 
     product = _text(value("product"))
-    if stored is None:
-        return GenericLine(tdcc, product, 0, (NOT_FOUND,))
+    if isinstance(found, str):
+        return GenericLine(tdcc, product, 0, (found,))
     empty = fmt.empty_value
     fills: list[_Fill] = []
     reasons: list[str] = []
-    if stored.isin:
-        fills.append(_Fill(columns["isin"], stored.isin, overwrite=False))
+    if found.isin:
+        fills.append(_Fill(columns["isin"], found.isin, overwrite=False))
     else:
-        reasons.append("資料庫還沒有 ISIN")
-    if stored.autocall is None:
-        reasons.append("資料庫還沒有比價日")
+        reasons.append(f"{where}還沒有 ISIN")
+    if found.autocall is None:
+        reasons.append(f"{where}還沒有比價日")
     else:
         for n in range(1, SLOTS + 1):
-            day = stored.autocall.get(n)
+            day = found.autocall.get(n)
             column = columns[autocall_date_key(n)]
             fills.append(_Fill(column, empty if day is None else day, overwrite=False, overwrite_dash=day is not None))
     if fmt.initial_pricing_values.get(value("initial_pricing")) == VWAP:
-        fills += _price_fills(value, columns, stored, empty, reasons, "VWAP 價格")
-    elif (later := _later_strike(stored)) is not None:
-        fills += _price_fills(value, columns, stored, empty, reasons, f"Strike date {later.isoformat()} 的價格")
+        fills += _price_fills(value, columns, found, empty, reasons, where, "VWAP 價格")
+    elif (later := found.later_strike) is not None:
+        fills += _price_fills(value, columns, found, empty, reasons, where, f"Strike date {later.isoformat()} 的價格")
+    else:
+        reasons += found.notes
     filled = 0
     overwritten: list[str] = []
     for f in fills:
@@ -207,9 +336,9 @@ def _fill_row(
         if current is not None and current == f.expected:
             continue
         if f.overwrite_dash and current == empty:  # 覆寫：往下寫入
-            overwritten.append(f"{headers[f.column]} 表上是 {empty}，改成資料庫的 {_shown(f.expected)}")
+            overwritten.append(f"{headers[f.column]} 表上是 {empty}，改成{where}的 {_shown(f.expected)}")
         elif current is not None and not f.overwrite:
-            reasons.append(f"{headers[f.column]} 表上是 {_shown(current)}、資料庫是 {_shown(f.expected)}，保留原值")
+            reasons.append(f"{headers[f.column]} 表上是 {_shown(current)}、{where}是 {_shown(f.expected)}，保留原值")
             continue
         cell = _writable(sheet, row, f.column)
         cell.value = f.expected
@@ -228,14 +357,15 @@ def _later_strike(stored: Stored) -> dt.date | None:
 def _price_fills(
     value: Callable[[str], Any],
     columns: Mapping[str, int],
-    stored: Stored,
+    found: FillValues,
     empty: str,
     reasons: list[str],
+    where: str,
     pending: str,
 ) -> list[_Fill]:
-    """要回填價格的列：表上每檔標的依代號對到資料庫的價格；對不到或資料庫還沒有進場價（原因寫「還沒有 `pending`」）的
+    """要回填價格的列：表上每檔標的依代號對到來源的價格；對不到或來源還沒有進場價（原因寫「還沒有 `pending`」）的
     那一檔不填。"""
-    prices = {price.code.strip().upper(): price for price in stored.prices}
+    prices = {price.code.strip().upper(): price for price in found.prices}
     fills = []
     for i in range(1, UNDERLYING_SLOTS + 1):
         code = value(underlying_key(i))
@@ -243,9 +373,9 @@ def _price_fills(
             continue
         price = prices.get(str(code).strip().upper())
         if price is None:
-            reasons.append(f"UL_{i} {code} 資料庫這檔沒有這個標的")
+            reasons.append(f"UL_{i} {code} {where}這檔沒有這個標的")
         elif price.initial is None:
-            reasons.append(f"UL_{i} {code} 資料庫還沒有 {pending}")
+            reasons.append(f"UL_{i} {code} {where}還沒有 {pending}")
         else:
             for col in PRICE_COLUMNS:
                 amount = getattr(price, col)
