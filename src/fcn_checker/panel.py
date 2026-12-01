@@ -734,12 +734,10 @@ class CheckTab(ttk.Frame):
         if getattr(self, name) is _STARTING:  # 還沒做完（一般的 Background）
             setattr(self, name, future)
 
-    def _after(self, name: str, finish: Callable[[object], None], failure: str, future: Future | None = None) -> None:
-        """背景工作完成後在主執行緒呼叫 finish；IngestionError 顯示原因並清除結果。
-        `future` 是做完的那一件（沒給時用欄位 name 記著的）。"""
+    def _after(self, name: str, finish: Callable[[object], None], failure: str, future: Future) -> None:
+        """背景工作 `future` 完成後在主執行緒呼叫 finish；IngestionError 顯示原因並清除結果。"""
         if self.closed or getattr(self, name) is None:
             return
-        future = future if future is not None else getattr(self, name)
         setattr(self, name, None)
         try:
             finish(future.result())

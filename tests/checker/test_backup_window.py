@@ -17,6 +17,7 @@ from tkinter import messagebox, simpledialog, ttk
 
 import pytest
 
+import fcn_checker.panel
 from backup_synth import write_backup
 from fcn_checker.batch import Category
 from fcn_checker.condition_source import BACKUP_STEM
@@ -26,9 +27,9 @@ from sp_workflow.backup_app import BACKUP_KEY, BACKUP_TITLE, MISSING_BACKUP, Bac
 from sp_workflow.backup_book import ORDER_SHEET
 from sp_workflow.backup_source import NO_WRITE_BACK
 from sp_workflow.local_settings import FILE_NAME
-from sp_workflow.preparation import LIST_NAME
+from sp_workflow.preparation import LIST_NAME, PENDING_SUFFIX
 from sp_workflow.tabs import base as tabs_base
-from test_backup_source import backup_of, pdfs_of, spec
+from test_backup_source import OTHER, backup_of, pdfs_of, spec, trade_line
 from window_synth import texts
 
 
@@ -233,6 +234,97 @@ def test_pending_risk_level_reasons_show_on_the_check_tab(master, tmp_path, imme
     window.check.start_check()
 
     assert f"{s.product_code} 風險等級待算" in window.check.status.get()
+
+
+def test_pending_risk_level_reasons_stay_after_release_and_saving(
+    master, tmp_path, immediate, no_database, monkeypatch
+) -> None:
+    """人工放行、取消放行與存檔後，狀態列換成新的一句，待算的原因照樣接在後面（#615 審查）。"""
+    s = spec()
+    window = open_window(master, tmp_path, immediate)
+    window.use_backup(backup_of(tmp_path, s, ratings=[]))
+    check = window.check
+    check._select_pdfs(pdfs_of(tmp_path, s))
+    check.load()
+    check.start_check()
+    note = f"{s.product_code} 風險等級待算（RR 轉人工覆核）："
+    releasable = tuple(i for i in window.session.outcome.batch.items if not window.session.release_problem(i))
+    assert releasable and all(i.category != Category.PASSED for i in releasable), "RR 待算轉人工覆核、可以放行"
+    monkeypatch.setattr(fcn_checker.panel.messagebox, "askyesno", lambda *a, **k: True)
+    monkeypatch.setattr(fcn_checker.panel.ConfirmDialog, "ask", classmethod(lambda cls, *a, **k: True))
+
+    check.toggle_release(releasable)
+
+    assert all(i.released for i in releasable) and note in check.status.get(), check.status.get()
+
+    check.toggle_release(releasable)  # 取消放行
+
+    assert not any(i.released for i in releasable) and note in check.status.get(), check.status.get()
+
+    out = tmp_path / "結果"
+    out.mkdir()
+    monkeypatch.setattr(fcn_checker.panel.filedialog, "askdirectory", lambda **k: str(out))
+    check.save()  # PDF 不在批次資料夾：選資料夾
+
+    status = check.status.get()
+    assert list(out.glob(f"{BACKUP_STEM}_核對結果_*.xlsx")) and NO_WRITE_BACK in status and note in status, status
+
+
+def test_return_puts_back_a_failed_product_as_pending_with_its_error_file(
+    master, tmp_path, immediate, no_database
+) -> None:
+    """同一批一檔通過、一檔沒通過（交易明細沒有這檔，不核對）：通過的用標準檔名放回，沒通過的加「_待確認」並寫錯訊檔。"""
+    good, failed = spec(), spec(product_code=OTHER)
+    root = tmp_path / "商品"
+    good_folder, failed_folder = product_folder(root, good), product_folder(root, failed)
+    book = backup_of(tmp_path, good, failed, trades=[trade_line(good.product_code)])
+    window = open_window(master, tmp_path / "安裝", immediate)
+    window.root_folder.var.set(str(root))
+    (tmp_path / "批次").mkdir()
+    window.prepare.out_var.set(str(tmp_path / "批次"))
+    window.prepare._set_tdccs(f"{good.product_code}\n{OTHER}")
+    window.prepare.start()
+    window.use_backup(book)
+    window.check.load()
+    window.check.start_check()
+    window.check.save()
+    assert window.returning.result_var.get(), window.check.status.get()
+
+    window.returning.start()
+
+    status = window.returning.status_var.get()
+    assert (good_folder / f"{good.product_code}_TS.pdf").is_file(), status
+    assert (failed_folder / f"{OTHER}_TS{PENDING_SUFFIX}.pdf").is_file(), status
+    assert not (failed_folder / f"{OTHER}_TS.pdf").exists()
+    assert list(failed_folder.glob(f"{OTHER}_錯誤訊息_*.xlsx")), "錯訊檔同正式視窗"
+    assert "1 個含「_待確認」檔" in status and "共 1 筆" in status, status
+    rows = [window.returning.table.item(i, "values") for i in window.returning.table.get_children()]
+    assert {r[0] for r in rows} == {good.product_code, OTHER}
+
+
+def test_choosing_a_backup_through_the_file_dialog(master, tmp_path, immediate, no_database, monkeypatch) -> None:
+    """按備援檔旁的「選擇…」：選好的檔寫進頁首、核對頁的條件來源與 .local/；下次從同一個資料夾開始選。"""
+    (tmp_path / "備援").mkdir()
+    book = write_backup(tmp_path / "備援" / "備援檔.xlsx")
+    window = open_window(master, tmp_path, immediate)
+    asked = []
+
+    def choose(**kwargs):
+        asked.append(kwargs)
+        return str(book)
+
+    monkeypatch.setattr(backup_app.filedialog, "askopenfilename", choose)
+
+    window.backup_button.invoke()
+
+    assert window.choice.path == book and window.backup_var.get() == str(book)
+    assert window.source_text.get() == f"備援檔：{book.name}"
+    assert json.loads((tmp_path / ".local" / FILE_NAME).read_text(encoding="utf-8"))[BACKUP_KEY] == str(book)
+    assert asked[0]["initialdir"] is None and asked[0]["title"] == "選擇當天的備援檔"
+
+    window.backup_button.invoke()
+
+    assert asked[1]["initialdir"] == str(book.parent)
 
 
 def test_the_regular_check_tab_still_offers_both_sources(master, tmp_path) -> None:
