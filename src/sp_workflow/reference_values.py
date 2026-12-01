@@ -3,7 +3,8 @@
 - 資料庫 → 表：`sheet_values`（核對讀資料庫，`check_source.condition_row` 再加上評等、風險等級、打勾欄與 UF、分公司欄）。
 - 表 → 資料庫：`cell_value`（空白與空值寫法都是 None）、`sheet_prices`／`sheet_underlying`（一檔標的的四個價格）、
   `sheet_dates`（比價日）、`ko_type`／`barrier_type`（KO(Freq)＋KO(memo)、KI(Freq) 的代碼 → 型態）、`upfront_field`
-  （UF → 畫面的 Upfront / NotePrice）。舊商品補資料（`legacy_backfill`）、回補 FCN 以外商品（`product_backfill`）用。
+  （UF → 畫面的 Upfront / NotePrice）。舊商品補資料（`legacy_backfill`）、回補 FCN 以外商品（`product_backfill`）用；
+  `sheet_columns`（一列 → 商品條件的欄）給備援的寄信草稿讀核對結果檔「回填後」（`backup_mail`，#617）。
 
 代碼表的來源仍是 `product_record.KO_CODES`／`KI_CODES`，UF 的換算是 `product_record.invert_upfront`；KI(Freq) 的
 「-」（空值寫法）就是沒有 KI（Barrier Type NONE）。表的排法、`OrderRecord`、`Table` 不在這裡（ADR 0013、#445）。
@@ -17,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from fcn_checker.backfill_values import LOOKBACK_END_DATE, SLOTS
 from fcn_checker.fields import PRICE_COLUMNS, PRICE_FIELDS, PriceField
 from fcn_checker.orders.reference import UNDERLYING_SLOTS, autocall_date_key, price_key, underlying_key
+from fcn_checker.products import product_name
 from sp_workflow.product_record import KI_CODES, KO_CODES, NO_BARRIER, UnderlyingPrice, invert_upfront
 
 if TYPE_CHECKING:
@@ -74,6 +76,57 @@ def sheet_underlying(
     """表上 UL_n 的價格 → 資料庫的一列標的價格（代碼用資料庫的寫法 `code`）；`ignored` 的價格（鍵）不讀，空白。"""
     prices = sheet_prices(record, seq, fmt)
     return UnderlyingPrice(seq, code, **{pf.key: None if pf.key in ignored else v for pf, v in prices.items()})
+
+
+# 表上的標準欄位 → 資料庫商品條件的欄（照搬的；KO／KI 型態與代碼、整數欄、UF 在 `sheet_columns` 換算）
+_COPIED_COLUMNS = {
+    "currency": "currency",
+    "denomination": "denomination",
+    "trade_date": "trade_date",
+    "issue_date": "issue_date",
+    "final_valuation_date": "final_valuation_date",
+    "maturity_date": "maturity_date",
+    "initial_pricing": "initial_pricing",
+    "ko_pct": "ko_pct",
+    "strike_pct": "strike_pct",
+    "ki_pct": "ki_pct",
+    "coupon_pa_pct": "coupon_pct",
+    COUPON_BARRIER_KEY: "coupon_barrier_pct",
+    KO_STEP_KEY: "ko_step_pct",
+    PARTICIPATION_KEY: "participation_pct",
+    LOOKBACK_KEY: "lookback_end_date",
+    **{underlying_key(i): f"underlying_{i}" for i in range(1, UNDERLYING_SLOTS + 1)},
+}
+_WHOLE_COLUMNS = {"tenor_months": "tenor_months", "first_callable_period": "non_call_months"}
+
+
+def sheet_columns(record: OrderRecord, fmt: ReferenceFormat, upfront: object) -> dict[str, Any]:
+    """表上一列 → 資料庫商品條件的欄（`product_record.PRODUCT_COLUMNS` 的一部分，`sheet_values` 的反方向）：只有表上有的欄
+    才有鍵（例：核對結果檔「回填後」沒有配息門檻、Strike date）。空白與空值寫法是 None；Product 用商品規則的寫法；
+    KO(Freq)＋KO(memo) → KO Type 與兩個代碼，KI(Freq) → Barrier Type 與代碼；天期、Non-Call 是整數；
+    `upfront` 是表上 UF 欄的值（UF 不是標準欄位，呼叫端直接讀格子；資料庫存的就是 UF）。備援的寄信草稿用（#617）。"""
+    values: dict[str, Any] = {}
+    if record.has("product"):
+        product = cell_value(record, "product", fmt)
+        values["product"] = product_name(product) or product
+    for key, column in _COPIED_COLUMNS.items():
+        if record.has(key):
+            values[column] = cell_value(record, key, fmt)
+    for key, column in _WHOLE_COLUMNS.items():
+        if record.has(key):
+            value = cell_value(record, key, fmt)
+            whole = isinstance(value, Decimal) and value == value.to_integral_value()
+            values[column] = int(value) if whole else value
+    if record.has("ko_observation") and record.has("ko_memory"):
+        codes = (cell_value(record, "ko_observation", fmt), cell_value(record, "ko_memory", fmt))
+        values["ko_freq"], values["ko_memory"] = codes
+        values["ko_type"] = ko_type(*codes)
+    if record.has("ki_type"):
+        code = cell_value(record, "ki_type", fmt)
+        values["barrier_type"] = barrier_type(code, fmt.empty_value)
+        values["ki_freq"] = KI_CODES.get(values["barrier_type"], code)
+    values["upfront_pct"] = None if upfront in (None, fmt.empty_value) else upfront
+    return values
 
 
 def sheet_dates(record: OrderRecord, fmt: ReferenceFormat) -> dict[int, Any]:

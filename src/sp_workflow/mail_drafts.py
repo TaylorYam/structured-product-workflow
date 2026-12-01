@@ -1,20 +1,26 @@
 """寄信草稿：為核對通過的商品（FCN、FCN_Express、Super Bull、BEN、DACN，#302、#310、#373、#367）在 Outlook 建立 TS／IIS 草稿給承作的 FC（#29，需求更新見 #29 留言）。
 
-對外只有 `create_drafts`。資料全部讀最小 FCN 資料庫（#32、#35），不讀 Excel。每檔 TDCC 都要符合：
-1. 資料庫有這檔的商品條件（沒有缺信裡要用的必填欄，#114）與交易列；
+對外是 `create_drafts`（正式視窗：讀最小 FCN 資料庫，#32、#35）與 `draft_from`（任一個資料來源）。讀資料是一個小接口
+`MailSource`（#617）：整批的信箱與結果清單的「資料來源」（`MailBatch`），每檔的商品欄位、分公司、FC 名字、風險等級、
+價格表（`MailFacts`）。資料庫是 `DatabaseMail`；備援核對（不連資料庫，ADR 0035）是 `backup_mail.BackupMail`，讀核對結果檔
+「回填後」與備援檔。寄信條件、收件人與副本規則、範本填值、結果清單只在這裡寫一份。每檔 TDCC 都要符合：
+1. 來源有這檔的商品條件（沒有缺信裡要用的必填欄，#114；有發行日）與交易列；
 2. 根目錄底下找得到剛好一個商品資料夾，裡面有 `<TDCC>_TS.pdf` 與 `<TDCC>_IIS.pdf`
    （準備與放回工具只會以標準檔名放回核對通過的文件，所以這就代表核對通過）；
 3. 交易列上的 FC1、FC2（#420；略過 PB）都對得到信箱（不分大小寫、別名）。
 只有 PB 承作時「不需寄送」；每日匯入略過的不支援商品標「不支援的商品類型」。符合的一檔建一封草稿：收件人是 FC1、FC2，副本是信箱的固定副本（已在收件人的不重複）。
+信箱沒有任何固定副本時由來源決定（`MailSource.no_fixed_cc`）：資料庫整批不做；備援檔每檔標待處理、原因寫進結果清單。
 風險等級寫自算風險等級（#239、ADR 0023，回填的是 RR4）；待算或還沒算過時寫「待確認」，照樣建草稿，結果清單的原因寫出來，
 請寄出前補上（不自動寫 RR4，以免 2026-10-30 以後交易的商品寫錯等級）。
 信件內文是寄信格式範本（Excel，未設定時用內建範本，#279）填好值後貼上的表：摘要、條件、分公司，與每個標的的
 價格表（#620：BBG Code、Initial Price、KO、K、KI，KO／K／KI 的表頭附這檔的百分比）；信件表每一欄的表頭與取值只在 `SUMMARY_COLUMNS`／`TERMS_COLUMNS`／
-`PRICE_COLUMNS` 宣告一次，沒有範本時報錯、不退回 HTML 內文（#499）。價格是資料庫的標的價格（核對條件算的）；還沒算出
+`PRICE_COLUMNS` 宣告一次，沒有範本時報錯、不退回 HTML 內文（#499）。價格是資料庫的標的價格（核對條件算的；備援是
+核對結果檔「回填後」的 UL 價格）；還沒算出
 的標的價格表留空白，照樣建草稿，結果清單提醒寄出前補上。
 只建草稿、不寄出；同一檔重跑會再建一封；某一檔出錯只影響那一檔。結果寫成 `寄信草稿清單_<日期時間>.xlsx`，
-並記錄用的是哪一次每日匯入。商品資料夾只讀。
-傳入的 `conn` 由 `database.connect` 建立，資料表版本已確認（#200），這裡不再檢查。
+「資料來源」頁記錄用的是哪一次每日匯入（備援是備援檔與核對結果檔的檔名）。商品資料夾只讀。
+傳入的 `conn` 由 `database.connect` 建立，資料表版本已確認（#200），這裡不再檢查。這個 module 不 import `psycopg`
+（備援核對也用）。
 """
 
 from __future__ import annotations
@@ -27,7 +33,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from openpyxl.utils import get_column_letter
 
@@ -106,6 +112,77 @@ class DraftReceipt:
     unreadable_dirs: tuple[Path, ...] = ()
 
 
+@dataclass(frozen=True)
+class MailBatch:
+    """來源整批的資料：信箱、結果清單「資料來源」頁的列（項目, 值）與最近一次每日匯入（備援沒有，None）。"""
+
+    mailbox: Mailbox
+    info: tuple[tuple[str, object], ...]
+    last_import: ImportInfo | None = None
+
+
+@dataclass(frozen=True)
+class MailFacts:
+    """來源裡一檔要寄信的資料；沒有的那一項寫出原因（給結果清單）。"""
+
+    product: dict[str, Any] | None  # 商品條件（`product_record.PRODUCT_COLUMNS` → 值）；None：來源沒有這檔
+    no_product: str  # `product` 是 None 的原因
+    fc_names: tuple[str, ...]  # 交易列順序，每列先 FC1 再 FC2（含 PB）
+    no_trades: str  # 沒有 FC 名字的原因
+    branches: tuple[str, ...] = ()  # 分公司，依序
+    risk: RiskLevel | None = None  # 自算風險等級；還沒算過時 None
+    other_product: str | None = None  # 每日匯入略過的不支援商品種類
+    prices: tuple[PriceLine, ...] = ()  # 價格表，一個標的一列（#620）
+
+
+class MailSource(Protocol):
+    """寄信草稿讀資料的接口（#617）：`batch` 整批讀一次（整批不能用時丟 `OperatorError`），`facts` 每檔一次
+    （出錯只影響那一檔）。`no_fixed_cc`：信箱沒有固定副本時丟 `MailDraftError`（整批不做），或回傳寫進每檔原因的一句。"""
+
+    def batch(self) -> MailBatch: ...
+
+    def facts(self, tdcc: str) -> MailFacts: ...
+
+    def no_fixed_cc(self) -> str: ...
+
+
+class DatabaseMail:
+    """寄信資料讀資料庫（正式視窗，#29）。"""
+
+    def __init__(self, conn: psycopg.Connection) -> None:
+        self.conn = conn
+
+    def batch(self) -> MailBatch:
+        with self.conn.transaction():
+            mailbox = load_mailbox(self.conn)
+        last_import = latest_import(self.conn)
+        return MailBatch(mailbox, _import_rows(last_import), last_import)
+
+    def facts(self, tdcc: str) -> MailFacts:
+        conn = self.conn
+        with conn.transaction():
+            stored = read(conn, tdcc)
+            # FC1、FC2 都是收件人（#420）：依交易列順序，每列先 FC1 再 FC2
+            fc_names = tuple(n for row in conn.execute(
+                "SELECT fc_name, fc2_name FROM workflow.trade_row WHERE tdcc = %s ORDER BY row_seq", (tdcc,)
+            ) for n in row if n is not None)  # fmt: skip
+            other = conn.execute("SELECT product FROM workflow.other_product WHERE tdcc = %s", (tdcc,)).fetchone()
+            risk = risk_level_of(conn, tdcc)
+        return MailFacts(
+            product=None if stored is None else stored.columns,
+            no_product="資料庫沒有這檔的商品條件（還沒匯入起單資料）",
+            fc_names=fc_names,
+            no_trades="資料庫沒有這檔的交易列",
+            branches=() if stored is None else tuple(branch for branch, _ in stored.branches),
+            prices=() if stored is None else price_lines(stored),
+            risk=risk,
+            other_product=None if other is None else other[0],
+        )
+
+    def no_fixed_cc(self) -> str:
+        raise MailDraftError("信箱沒有任何固定副本（mailbox.person 的 fixed_cc），請先設定")
+
+
 MAIL_TEMPLATE_ENV = "SPW_MAIL_TEMPLATE"
 BUNDLED_MAIL_TEMPLATE = Path(__file__).resolve().parent / "assets" / "TS IIS信件寄送格式.xlsx"
 
@@ -133,10 +210,24 @@ def create_drafts(
     now: dt.datetime | None = None,
     template_path: Path | None = None,
 ) -> DraftReceipt:
-    """依輸入順序處理每個 TDCC；回傳結果清單路徑、逐檔結果與最近一次每日匯入。
+    """依輸入順序處理每個 TDCC（資料讀資料庫）；回傳結果清單路徑、逐檔結果與最近一次每日匯入。
 
     drafter 預設用 Outlook 建草稿（只有真的要建時才會啟動 Outlook）。
     """
+    return draft_from(DatabaseMail(conn), text, root, out_parent, drafter=drafter, now=now, template_path=template_path)
+
+
+def draft_from(
+    source: MailSource,
+    text: str,
+    root: Path,
+    out_parent: Path,
+    *,
+    drafter: Drafter | None = None,
+    now: dt.datetime | None = None,
+    template_path: Path | None = None,
+) -> DraftReceipt:
+    """依輸入順序處理每個 TDCC，資料讀 `source`；回傳結果清單路徑、逐檔結果與最近一次每日匯入（備援是 None）。"""
     tokens = parse_tdccs(text)
     if not tokens:
         raise MailDraftError("沒有輸入 TDCC")
@@ -144,12 +235,9 @@ def create_drafts(
         raise MailDraftError(f"根目錄不存在：{root}")
     if not out_parent.is_dir():
         raise MailDraftError(f"結果清單的位置不存在：{out_parent}")
-    with conn.transaction():
-        mailbox = load_mailbox(conn)
-    last_import = latest_import(conn)
-    fixed_cc = _order_fixed_cc(tuple(p for p in mailbox.people if p.fixed_cc))
-    if not fixed_cc:
-        raise MailDraftError("信箱沒有任何固定副本（mailbox.person 的 fixed_cc），請先設定")
+    batch = source.batch()
+    fixed_cc = _order_fixed_cc(tuple(p for p in batch.mailbox.people if p.fixed_cc))
+    no_cc = "" if fixed_cc else source.no_fixed_cc()  # 資料庫在這裡整批停下
     stamp = f"{(now or dt.datetime.now()):%Y%m%d-%H%M%S}"
     list_path = out_parent / f"寄信草稿清單_{stamp}.xlsx"
     if list_path.exists():
@@ -166,9 +254,10 @@ def create_drafts(
         try:
             outcome = _draft_one(
                 tdcc,
-                conn,
-                mailbox,
+                source.facts(tdcc),
+                batch.mailbox,
                 fixed_cc,
+                no_cc,
                 folders.get(tdcc, []),
                 unreadable,
                 make_draft,
@@ -177,36 +266,30 @@ def create_drafts(
         except Exception as exc:  # 一檔出錯（資料、內文、資料庫）只影響這一檔，結果清單照樣寫出
             outcome = DraftOutcome(tdcc, FAILED, reason=f"處理失敗：{exc}")
         outcomes.append(outcome)
-    _write_list(list_path, outcomes, last_import, unreadable)
-    return DraftReceipt(list_path, tuple(outcomes), last_import, tuple(unreadable))
+    _write_list(list_path, outcomes, batch.info, unreadable)
+    return DraftReceipt(list_path, tuple(outcomes), batch.last_import, tuple(unreadable))
 
 
 def _draft_one(
     tdcc: str,
-    conn: psycopg.Connection,
+    facts: MailFacts,
     mailbox: Mailbox,
     fixed_cc: Sequence[Any],
+    no_cc: str,
     folders: Sequence[Path],
     unreadable: Sequence[Path],
     make_draft: Drafter,
     template_path: Path | None,
 ) -> DraftOutcome:
-    with conn.transaction():
-        stored = read(conn, tdcc)
-        product = None if stored is None else stored.columns
-        branches = [] if stored is None else [branch for branch, _ in stored.branches]
-        prices = () if stored is None else price_lines(stored)
-        # FC1、FC2 都是收件人（#420）：依交易列順序，每列先 FC1 再 FC2
-        fc_names = [n for row in conn.execute(
-            "SELECT fc_name, fc2_name FROM workflow.trade_row WHERE tdcc = %s ORDER BY row_seq", (tdcc,)
-        ) for n in row if n is not None]  # fmt: skip
-        other = conn.execute("SELECT product FROM workflow.other_product WHERE tdcc = %s", (tdcc,)).fetchone()
-        risk = risk_level_of(conn, tdcc)
-    if product is None and not fc_names and other is not None:
-        return DraftOutcome(tdcc, PENDING, reason=f"不支援的商品類型：{other[0]}（目前只做 {SUPPORTED_PRODUCTS}）")
+    """一檔的寄信條件與收件人、副本；`no_cc` 是信箱沒有固定副本時寫進原因的一句（備援）。"""
+    product, fc_names = facts.product, facts.fc_names
+    if product is None and not fc_names and facts.other_product is not None:
+        return DraftOutcome(
+            tdcc, PENDING, reason=f"不支援的商品類型：{facts.other_product}（目前只做 {SUPPORTED_PRODUCTS}）"
+        )
     problems = []
     if product is None:
-        problems.append("資料庫沒有這檔的商品條件（還沒匯入起單資料）")
+        problems.append(facts.no_product)
     else:
         missing = missing_fields(product, _MAIL_REQUIRED)
         if missing:
@@ -214,7 +297,7 @@ def _draft_one(
         if product["issue_date"] is None:
             problems.append("商品資料還沒有發行日（等核對回填）")
     if not fc_names:
-        problems.append("資料庫沒有這檔的交易列")
+        problems.append(facts.no_trades)
     names = list(dict.fromkeys(n for n in fc_names if not is_pb(n)))
     if fc_names and not names:
         return DraftOutcome(tdcc, NOT_NEEDED, reason="只有 PB 承作，不需寄送")
@@ -225,13 +308,15 @@ def _draft_one(
     attachments, folder_problem = _attachments(tdcc, folders, unreadable)
     if folder_problem:
         problems.append(folder_problem)
+    if no_cc:
+        problems.append(no_cc)
     if problems:
         return DraftOutcome(tdcc, PENDING, reason="；".join(problems))
 
     to = list(dict.fromkeys(p for p in people if p is not None))
     cc = [p for p in fixed_cc if p not in to]
-    level, note = risk_text(risk)
-    price_note = prices_text(prices)
+    level, note = risk_text(facts.risk)
+    price_note = prices_text(facts.prices)
     draft = Draft(
         tdcc=tdcc,
         to=tuple(p.email for p in to),
@@ -240,9 +325,9 @@ def _draft_one(
         attachments=attachments,
         template_path=template_path,
         template_product=product,
-        template_branches=tuple(branches),
+        template_branches=facts.branches,
         risk_level=level,
-        template_prices=prices,
+        template_prices=facts.prices,
     )
     to_names, cc_names = tuple(p.name for p in to), tuple(p.name for p in cc)
     try:
@@ -595,8 +680,20 @@ def _excel_date(value: dt.date) -> dt.datetime:
 # ---------- 結果清單 ----------
 
 
+def _import_rows(last_import: ImportInfo | None) -> tuple[tuple[str, object], ...]:
+    """結果清單「資料來源」頁的列：最近一次每日匯入（資料庫）。"""
+    if last_import is None:
+        return (("最近一次每日匯入", "沒有匯入紀錄"),)
+    return (
+        ("最近一次每日匯入", f"{last_import.imported_at:%Y-%m-%d %H:%M:%S}"),
+        ("匯入編號", last_import.run_id),
+        ("每日更新檔", last_import.file_name),
+        ("SHA-256", last_import.sha256),
+    )
+
+
 def _write_list(
-    path: Path, outcomes: Sequence[DraftOutcome], last_import: ImportInfo | None, unreadable: Sequence[Path]
+    path: Path, outcomes: Sequence[DraftOutcome], info_rows: Sequence[tuple[str, object]], unreadable: Sequence[Path]
 ) -> None:
     book = table_book(
         "寄信草稿清單",
@@ -606,13 +703,8 @@ def _write_list(
         style=tdcc_as_text,
     )
     info = book.create_sheet("資料來源")
-    if last_import is None:
-        info.append(["最近一次每日匯入", "沒有匯入紀錄"])
-    else:
-        info.append(["最近一次每日匯入", f"{last_import.imported_at:%Y-%m-%d %H:%M:%S}"])
-        info.append(["匯入編號", last_import.run_id])
-        info.append(["每日更新檔", last_import.file_name])
-        info.append(["SHA-256", last_import.sha256])
+    for row in info_rows:
+        info.append(list(row))
     info.append(["讀不到的資料夾", len(unreadable)])
     for folder in unreadable:
         info.append([None, str(folder)])

@@ -1,6 +1,7 @@
-"""備援核對視窗（#615、ADR 0035）：不連資料庫的入口，只有準備、核對、放回。
+"""備援核對視窗（#615、#617、ADR 0035）：不連資料庫的入口，只有準備、核對、放回、寄信草稿。
 
-- 沒有 PostgreSQL、`.env` 沒有密碼也不問：選備援檔 → 準備 → 預覽 → 核對 → 存檔 → 放回（`ImmediateBackground`）。
+- 沒有 PostgreSQL、`.env` 沒有密碼也不問：選備援檔 → 準備 → 預覽 → 核對 → 存檔 → 放回 → 寄信草稿
+  （`ImmediateBackground`；草稿用假的建立器，不碰 Outlook）。
 - 沒選備援檔不能載入預覽；換備援檔時預覽與結果失效；讀不了或格式不對時顯示備援檔讀取的訊息。
 - 風險等級待算的原因寫在核對頁的狀態列（備援核對沒有進度、人工維護畫面）。
 - 選過的備援檔記在 `--install-root` 底下的 `.local/`。
@@ -22,13 +23,17 @@ from backup_synth import write_backup
 from fcn_checker.batch import Category
 from fcn_checker.condition_source import BACKUP_STEM
 from fcn_checker.panel import CheckTab
-from sp_workflow import app, backup_app, database
+from sp_workflow import app, backup_app, database, mail_drafts
 from sp_workflow.backup_app import BACKUP_KEY, BACKUP_TITLE, MISSING_BACKUP, BackupWindow, build_backup_window
 from sp_workflow.backup_book import ORDER_SHEET
 from sp_workflow.backup_source import NO_WRITE_BACK
 from sp_workflow.local_settings import FILE_NAME
 from sp_workflow.preparation import LIST_NAME, PENDING_SUFFIX
+from sp_workflow.returning import RETURNED, ReturnOutcome, ReturnReceipt
+from sp_workflow.step_records import Recorded
 from sp_workflow.tabs import base as tabs_base
+from sp_workflow.tabs import returning as tabs_returning
+from sp_workflow.window_actions import ReturnResult
 from test_backup_source import OTHER, backup_of, pdfs_of, spec, trade_line
 from window_synth import texts
 
@@ -67,8 +72,8 @@ def product_folder(root: Path, s) -> Path:
     return folder
 
 
-def test_backup_window_runs_prepare_check_and_return_without_a_database(
-    master, tmp_path, immediate, no_database
+def test_backup_window_runs_every_step_without_a_database(
+    master, tmp_path, immediate, no_database, monkeypatch
 ) -> None:
     install = tmp_path / "安裝"
     install.mkdir()
@@ -116,18 +121,44 @@ def test_backup_window_runs_prepare_check_and_return_without_a_database(
 
     assert (folder / f"{s.product_code}_TS.pdf").is_file(), window.returning.status_var.get()
     assert (folder / f"{s.product_code}_IIS.pdf").is_file()
-    assert "共 1 筆" in window.returning.status_var.get()
+    assert "已把通過的 TDCC 1 筆帶到「4 寄信草稿」" in window.returning.status_var.get()
     assert any((install / "runtime" / "核對紀錄").rglob("*.json")), "核對紀錄寫在安裝資料夾底下"
+    mail = window.mail
+    assert mail.tdcc_text.get("1.0", tk.END).split() == [s.product_code]
+    assert mail.result_var.get() == str(result), "放回用的核對結果檔一起帶入"
+    assert mail.hint.text.get().startswith("已帶入「3 放回」通過的 TDCC 1 筆")
+    drafts = []
+    monkeypatch.setattr(mail_drafts, "OutlookDrafter", lambda: drafts.append)
+    (tmp_path / "清單").mkdir()
+    mail.out_var.set(str(tmp_path / "清單"))
+    asked = []
+    monkeypatch.setattr(messagebox, "askyesno", lambda title, question, **k: asked.append(question) or True)
+
+    mail.start()  # 4 寄信草稿
+
+    [question] = asked  # 同正式視窗：建草稿前先確認用的是哪兩份檔
+    assert f"備援檔：{book.name}" in question and f"核對結果檔：{result.name}" in question
+    assert str(tmp_path) not in question, "只寫檔名"
+    [listed] = (tmp_path / "清單").glob("寄信草稿清單_*.xlsx")
+    assert [d.tdcc for d in drafts] == [s.product_code], mail.status_var.get()
+    assert drafts[0].to == ("amy@example.com",) and drafts[0].cc == ("bob@example.com",), "收件人、副本讀備援檔信箱"
+    assert drafts[0].attachments == (folder / f"{s.product_code}_TS.pdf", folder / f"{s.product_code}_IIS.pdf")
+    assert f"備援檔：{book.name}；核對結果檔：{result.name}。" in mail.status_var.get()
 
 
-def test_backup_window_has_only_three_steps_and_says_it_writes_no_database(
+def test_backup_window_has_only_four_steps_and_says_it_writes_no_database(
     master, tmp_path, immediate, no_database
 ) -> None:
     window = open_window(master, tmp_path, immediate)
 
     assert master.title() == BACKUP_TITLE
     assert BACKUP_TITLE in texts(master, ttk.Label)
-    assert [window.notebook.tab(t, "text") for t in window.notebook.tabs()] == ["1 準備", "2 核對", "3 放回"]
+    assert [window.notebook.tab(t, "text") for t in window.notebook.tabs()] == [
+        "1 準備",
+        "2 核對",
+        "3 放回",
+        "4 寄信草稿",
+    ]
     assert str(master.cget("menu")) == "", "沒有「維護」「分析」選單"
     assert texts(window.check, ttk.Radiobutton) == [], "核對頁不出現「資料庫」選項"
     assert window.session.use_database, "條件來源固定是工作階段的來源（備援檔）"
@@ -297,7 +328,7 @@ def test_return_puts_back_a_failed_product_as_pending_with_its_error_file(
     assert (failed_folder / f"{OTHER}_TS{PENDING_SUFFIX}.pdf").is_file(), status
     assert not (failed_folder / f"{OTHER}_TS.pdf").exists()
     assert list(failed_folder.glob(f"{OTHER}_錯誤訊息_*.xlsx")), "錯訊檔同正式視窗"
-    assert "1 個含「_待確認」檔" in status and "共 1 筆" in status, status
+    assert "1 個含「_待確認」檔" in status and "已把通過的 TDCC 1 筆帶到「4 寄信草稿」" in status, status
     rows = [window.returning.table.item(i, "values") for i in window.returning.table.get_children()]
     assert {r[0] for r in rows} == {good.product_code, OTHER}
 
@@ -333,3 +364,52 @@ def test_the_regular_check_tab_still_offers_both_sources(master, tmp_path) -> No
 
     assert isinstance(window.check, CheckTab) and window.check.fixed_source is None
     assert texts(window.check, ttk.Radiobutton)[:2] == ["資料庫（依 PDF 的 TDCC）", "Excel 參考條件表"]
+
+
+def test_mail_drafts_need_a_result_file_and_a_backup(master, tmp_path, immediate, no_database, monkeypatch) -> None:
+    """寄信草稿頁：沒選核對結果檔或備援檔時先提示，不開始；正式視窗的寄信草稿頁不變（說明寫資料庫）。"""
+    window = open_window(master, tmp_path, immediate)
+    mail = window.mail
+    (tmp_path / "商品").mkdir()
+    window.root_folder.var.set(str(tmp_path / "商品"))
+    mail.out_var.set(str(tmp_path))
+    mail._set_tdccs(spec().product_code)
+    shown = []
+    monkeypatch.setattr(messagebox, "showerror", lambda title, message, **kw: shown.append(message))
+
+    mail.start()
+    mail.result_var.set(str(tmp_path / "核對結果.xlsx"))
+    mail.start()
+
+    assert shown == ["請先選擇核對結果檔（商品資料讀它的「回填後」）。", "請先在視窗最上方按「選擇…」選當天的備援檔。"]
+    assert not mail.working and mail.kpis.winfo_manager() == ""
+    window.choice.choose(tmp_path / "備援檔.xlsx")
+    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: False)
+    mail.start()  # 確認時按「否」：不建草稿
+
+    assert shown[2:] == [] and mail.status_var.get() == "已取消，沒有建立任何草稿。"
+    assert not mail.working and not any(tmp_path.glob("寄信草稿清單_*.xlsx"))
+    assert any("備援檔的承作 FC 與信箱" in t for t in texts(mail.frame, ttk.Label)), "說明寫備援檔，不寫資料庫"
+
+
+def test_mail_drafts_get_the_result_file_the_return_started_with(
+    master, tmp_path, immediate, no_database, monkeypatch
+) -> None:
+    """放回途中改了放回頁的核對結果檔欄位：寄信草稿頁拿的是放回開始時用的那一份（放回真正讀的）。"""
+    window = open_window(master, tmp_path, immediate)
+    used, tdcc = tmp_path / "用的.xlsx", spec().product_code
+
+    def fake_return(settings, batch, result):
+        assert result == used
+        window.returning.result_var.set(str(tmp_path / "別的.xlsx"))  # 放回途中被改
+        outcome = ReturnOutcome(tdcc, RETURNED, RETURNED)
+        return ReturnResult(ReturnReceipt(tmp_path / "放回清單.xlsx", (outcome,)), Recorded(skipped=True))
+
+    monkeypatch.setattr(tabs_returning, "run_return", fake_return)
+    window.returning.batch_var.set(str(tmp_path))
+    window.returning.result_var.set(str(used))
+
+    window.returning.start()
+
+    assert window.mail.tdcc_text.get("1.0", tk.END).split() == [tdcc]
+    assert window.mail.result_var.get() == str(used)
