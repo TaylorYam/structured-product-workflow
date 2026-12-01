@@ -12,6 +12,7 @@
 - 放回頁沒有「回填通用」（要連資料庫）；放回完成後把通過的 TDCC 連同放回用的核對結果檔帶到寄信草稿頁（同正式視窗）。
 - 寄信草稿頁（`BackupMailTab`，#617）：寄信條件、收件人與副本、範本填值同正式視窗，商品資料讀核對結果檔「回填後」，
   FC 與信箱讀最上方的備援檔（`backup_mail`）；範本用內建的，只建草稿、不寄出。
+- 打包的執行檔（#612，`sp_workflow.backup_package`）在視窗標題後面加上打包的版本（commit 與打包時間）。
 """
 
 from __future__ import annotations
@@ -219,15 +220,18 @@ class BackupWindow:
         choice: BackupChoice,
         *,
         background: BackgroundFactory = Background,
+        version: str = "",
     ) -> None:
-        """`session` 是核對的工作階段，條件來源是 `choice`（`build_backup_window` 組好）；`background` 同正式視窗。"""
+        """`session` 是核對的工作階段，條件來源是 `choice`（`build_backup_window` 組好）；`background` 同正式視窗。
+
+        `version` 是打包的版本（例：「版本 1a2b3c4（打包 2026-12-01 10:30）」），接在視窗標題後面；原始碼執行時空白。"""
         self.master = master
         self.memory = memory
         self.session = session
         self.choice = choice
         self.db = NoDatabase(master)
         self.size = WindowSize(memory.path.with_name(WINDOW_FILE))
-        master.title(BACKUP_TITLE)
+        master.title(f"{BACKUP_TITLE}　{version}" if version else BACKUP_TITLE)
         self.pixels = pixels = apply_style(master)
         _style_shell(master, pixels)
         _style_backup(master)
@@ -409,7 +413,7 @@ class BackupWindow:
 
 
 def build_backup_window(
-    master: tk.Tk, args: argparse.Namespace, *, background: BackgroundFactory = Background
+    master: tk.Tk, args: argparse.Namespace, *, background: BackgroundFactory = Background, version: str = ""
 ) -> BackupWindow:
     """依啟動參數組備援視窗：上次選的資料夾與備援檔 → 條件來源是備援檔的核對工作階段 → 視窗。不讀 `.env`。"""
     memory = _memory_under(args.install_root)
@@ -422,16 +426,18 @@ def build_backup_window(
         install_root=args.install_root,
         database=choice,
     )
-    return BackupWindow(master, memory, session, choice, background=background)
+    return BackupWindow(master, memory, session, choice, background=background, version=version)
 
 
-def main(argv: list[str] | None = None) -> None:
-    """`spw-backup`：開 FCN 備援核對視窗；參數同 `spw-panel`（`--install-root` 決定 .local/ 與核對紀錄的位置）。"""
+def main(argv: list[str] | None = None, *, version: str = "") -> None:
+    """`spw-backup`：開 FCN 備援核對視窗；參數同 `spw-panel`（`--install-root` 決定 .local/ 與核對紀錄的位置）。
+
+    `version` 是打包的版本，打包的入口（`sp_workflow.backup_package`）傳入，顯示在視窗標題。"""
     args = parse_args(argv, description=f"{BACKUP_TITLE}：不連資料庫，用當天的備援檔做準備、核對、放回。")
     enable_windows_dpi_awareness()
     set_windows_app_id()
     master = tk.Tk()
-    window = build_backup_window(master, args)
+    window = build_backup_window(master, args, version=version)
     window.restore_size()
     apply_window_icon(master)
     usage_log.install(master, window.memory.path.parent / usage_log.FOLDER_NAME)  # 同正式視窗，只記在本機

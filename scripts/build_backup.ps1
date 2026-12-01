@@ -1,10 +1,16 @@
-﻿# 把備援核對打包成不必安裝的執行檔資料夾（#612，ADR 0035）。
+﻿# 把備援核對打包成不必安裝的執行檔資料夾，並發佈到公槽（#612，ADR 0035）。
 # 用法（在專案資料夾）：powershell -ExecutionPolicy Bypass -File scripts\build_backup.ps1
-# 產物在 dist\<Name>\（不進 Git），整個資料夾複製到公槽；雙擊裡面的 <Name>.exe 執行。
-# 第一步只打包試驗視窗（sp_workflow.backup_pilot）；備援入口完成後（#615）改 -Entry 與 -Name。
+# 產物在 dist\<Name>\（不進 Git）。給了發佈資料夾（-PublishTo，或環境變數 SPW_BACKUP_PUBLISH_DIR）時，
+# 打包完新增一個版本資料夾到那裡並切換（sp_workflow.backup_release），作業人員雙擊那裡的 FCN備援核對.cmd。
+# 只從 main 發佈：打包的 commit 要等於 origin/main 最新的 commit（發佈前 git fetch），否則只打包、不發佈。
+# 退回上一版：-UseVersion <版本資料夾名稱>（不打包，只切換）。
+# 試驗視窗（第一步）：-Entry src\sp_workflow\backup_pilot.py -Name FCN備援試驗（只打包、不發佈）。
 param(
-    [string]$Entry = 'src\sp_workflow\backup_pilot.py',
-    [string]$Name = 'FCN備援試驗',
+    [string]$Entry = 'src\sp_workflow\backup_package.py',
+    [string]$Name = 'FCN備援核對',
+    [string]$PublishTo = $env:SPW_BACKUP_PUBLISH_DIR,  # 公槽上的發佈資料夾；不寫死在程式裡
+    [switch]$NoPublish,  # 只打包，不發佈
+    [string]$UseVersion,  # 不打包，把公槽切換到這個版本（退回）
     [switch]$Clean  # 重建打包用的虛擬環境
 )
 $ErrorActionPreference = 'Stop'
@@ -14,7 +20,8 @@ try {
     # 打包用的虛擬環境放 build\ 底下（不進 Git），和正式安裝的 .venv 分開，打包時不用關掉 FCN Workflow
     $venv = Join-Path $repo 'build\backup-venv'
     $python = Join-Path $venv 'Scripts\python.exe'
-    if ($Clean -or -not (Test-Path -LiteralPath $python)) {
+    $fresh = $Clean -or -not (Test-Path -LiteralPath $python)
+    if ($fresh) {
         $pythonCommand = Get-Command py -ErrorAction SilentlyContinue
         if ($pythonCommand) { $pythonExe = $pythonCommand.Source; $pythonArgs = @('-3') }
         else { $pythonExe = (Get-Command python -ErrorAction Stop).Source; $pythonArgs = @() }
@@ -23,19 +30,37 @@ try {
         & $pythonExe @pythonArgs -m venv --clear $venv
         if ($LASTEXITCODE -ne 0) { throw '無法建立打包用的虛擬環境。' }
     }
-    # 套件與 PyInstaller 的版本都鎖在 constraints.txt；PyInstaller 只在 dev 相依套件
-    & $python -m pip install --quiet --disable-pip-version-check -c constraints.txt -e '.[dev]'
-    if ($LASTEXITCODE -ne 0) { throw '套件安裝失敗。' }
+    # 套件與 PyInstaller 的版本都鎖在 constraints.txt；PyInstaller 只在 dev 相依套件。
+    # 退回（-UseVersion）只切換版本：虛擬環境已經有了就不重裝（editable 安裝，讀的是專案的原始碼）。
+    if ($fresh -or -not $UseVersion) {
+        & $python -m pip install --quiet --disable-pip-version-check -c constraints.txt -e '.[dev]'
+        if ($LASTEXITCODE -ne 0) { throw '套件安裝失敗。' }
+    }
 
-    # 版本資訊：commit、有沒有未 commit 的修改、打包日期；試驗視窗與核對紀錄顯示這一份
-    $commit = 'unknown'
+    $release = $Entry -eq 'src\sp_workflow\backup_package.py'  # 只有備援入口會發佈（試驗視窗不發佈）
+    if ($UseVersion) {
+        if (-not $PublishTo) { throw '要給發佈資料夾（-PublishTo 或環境變數 SPW_BACKUP_PUBLISH_DIR）。' }
+        & $python -m sp_workflow.backup_release use $UseVersion --to $PublishTo
+        # 結束碼同發佈：1 沒換、2 已換但啟動檔沒寫好、3 不確定（backup_release 的說明）
+        if ($LASTEXITCODE -eq 1) { Write-Host '沒有切換（原因見上面；公槽上的目前版本沒有換）。' -ForegroundColor Yellow }
+        elseif ($LASTEXITCODE -eq 2) { Write-Host '已切換版本，但有步驟沒做完（原因見上面）。' -ForegroundColor Yellow }
+        elseif ($LASTEXITCODE -ne 0) { Write-Host '切換沒有完成、不確定做到哪裡（原因見上面）；用 list 確認公槽上的目前版本。' -ForegroundColor Yellow }
+        exit $LASTEXITCODE
+    }
+
+    # 版本資訊：commit、有沒有未 commit 的修改、打包時間；視窗標題與核對紀錄用這一份。
+    # 版本資料夾名稱 = 打包時間＋短 commit（名稱排序就是時間順序）。有未 commit 的修改時不發佈。
+    $commit = 'unknown'; $sha = ''; $dirty = $false
     if (Get-Command git -ErrorAction SilentlyContinue) {
-        $head = (& git log -1 --format=%h 2>$null | Out-String).Trim()
+        $head = (& git log -1 --format=%H 2>$null | Out-String).Trim()
         if ($LASTEXITCODE -eq 0 -and $head) {
-            $commit = $head
-            if ((& git status --porcelain --untracked-files=no | Out-String).Trim()) { $commit += '+未commit修改' }
+            $sha = $head
+            $commit = $head.Substring(0, 7)
+            if ((& git status --porcelain --untracked-files=no | Out-String).Trim()) { $dirty = $true }
         }
     }
+    $now = Get-Date
+    $version = $now.ToString('yyyyMMdd-HHmmss') + '-' + $commit
     $work = Join-Path $repo 'build\pyinstaller'
     $stage = Join-Path $work 'stage'
     if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
@@ -59,7 +84,7 @@ try {
         [Console]::OutputEncoding = $previousEncoding
     }
     $info = Join-Path $stage 'build_info.json'
-    $json = @{ commit = $commit; built = (Get-Date -Format 'yyyy-MM-dd HH:mm') } | ConvertTo-Json -Compress
+    $json = @{ version = $version; commit = $commit; sha = $sha; dirty = $dirty; built = $now.ToString('yyyy-MM-dd HH:mm') } | ConvertTo-Json -Compress
     [IO.File]::WriteAllText($info, $json, (New-Object Text.UTF8Encoding $false))
 
     $dist = Join-Path $repo 'dist'
@@ -78,8 +103,23 @@ try {
     $out = Join-Path $dist $Name
     $size = (Get-ChildItem -LiteralPath $out -Recurse -File | Measure-Object -Property Length -Sum).Sum
     Write-Host ''
-    Write-Host ('打包完成（' + $commit + '）：' + $out)
-    Write-Host ('大小 {0:N0} MB；把整個資料夾複製到公槽，雙擊 {1}.exe 執行。' -f ($size / 1MB), $Name)
+    $mark = ''
+    if ($dirty) { $mark = '，有未 commit 的修改' }
+    Write-Host ('打包完成（' + $version + $mark + '）：' + $out)
+    Write-Host ('大小 {0:N0} MB。' -f ($size / 1MB))
+    if (-not $release -or $NoPublish) {
+        Write-Host ('沒有發佈；要試用就雙擊 ' + $Name + '.exe。')
+    } elseif (-not $PublishTo) {
+        Write-Host '沒有給發佈資料夾，只打包。要發佈到公槽：加 -PublishTo <公槽上的發佈資料夾>，或把它設成環境變數 SPW_BACKUP_PUBLISH_DIR。'
+    } else {
+        # 只從 main 發佈：backup_release 先 git fetch origin main，打包的 commit 要等於 origin/main
+        & $python -m sp_workflow.backup_release publish $out --to $PublishTo --repo $repo
+        $code = $LASTEXITCODE
+        if ($code -eq 1) { Write-Host '只打包、沒有發佈（原因見上面；公槽上的目前版本沒有換）。' -ForegroundColor Yellow }
+        elseif ($code -eq 2) { Write-Host '已發佈並切換到新版本，但之後的步驟沒做完（原因見上面）。' -ForegroundColor Yellow }
+        elseif ($code -ne 0) { Write-Host '發佈沒有完成、不確定做到哪裡（原因見上面）；用 list 確認公槽上的目前版本。' -ForegroundColor Yellow }
+        if ($code -ne 0) { exit $code }
+    }
 } catch {
     Write-Host ''
     Write-Host ('打包失敗：' + $_.Exception.Message) -ForegroundColor Red

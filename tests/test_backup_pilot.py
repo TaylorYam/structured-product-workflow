@@ -139,7 +139,10 @@ def test_build_script_bundles_config_and_assets_with_a_dev_only_packager() -> No
     for bundled in ("';config'", "';fcn_checker\\assets'", "';sp_workflow\\assets'"):
         assert bundled in script
     assert "git -c core.quotePath=false ls-files" in script  # 只帶 Git 管理的設定檔與資料檔
-    assert "src\\sp_workflow\\backup_pilot.py" in script
+    assert "[string]$Entry = 'src\\sp_workflow\\backup_package.py'" in script  # 第二步：預設打包備援入口
+    assert "-Entry src\\sp_workflow\\backup_pilot.py" in script  # 試驗視窗照樣打包得出來
+    assert "sp_workflow.backup_release publish" in script
+    assert "SPW_BACKUP_PUBLISH_DIR" in script  # 發佈資料夾由參數或環境變數給，不寫死
     assert any(dep.startswith("pyinstaller") for dep in project["optional-dependencies"]["dev"])
     assert not any(dep.startswith("pyinstaller") for dep in project["dependencies"])
     assert "\npyinstaller==" in constraints
