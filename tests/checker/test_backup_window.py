@@ -1,0 +1,335 @@
+"""備援核對視窗（#615、ADR 0035）：不連資料庫的入口，只有準備、核對、放回。
+
+- 沒有 PostgreSQL、`.env` 沒有密碼也不問：選備援檔 → 準備 → 預覽 → 核對 → 存檔 → 放回（`ImmediateBackground`）。
+- 沒選備援檔不能載入預覽；換備援檔時預覽與結果失效；讀不了或格式不對時顯示備援檔讀取的訊息。
+- 風險等級待算的原因寫在核對頁的狀態列（備援核對沒有進度、人工維護畫面）。
+- 選過的備援檔記在 `--install-root` 底下的 `.local/`。
+資料全部虛構（tests/checker/barc_synth.py、tests/backup_synth.py）。
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import tkinter as tk
+from pathlib import Path
+from tkinter import messagebox, simpledialog, ttk
+
+import pytest
+
+import fcn_checker.panel
+from backup_synth import write_backup
+from fcn_checker.batch import Category
+from fcn_checker.condition_source import BACKUP_STEM
+from fcn_checker.panel import CheckTab
+from sp_workflow import app, backup_app, database
+from sp_workflow.backup_app import BACKUP_KEY, BACKUP_TITLE, MISSING_BACKUP, BackupWindow, build_backup_window
+from sp_workflow.backup_book import ORDER_SHEET
+from sp_workflow.backup_source import NO_WRITE_BACK
+from sp_workflow.local_settings import FILE_NAME
+from sp_workflow.preparation import LIST_NAME, PENDING_SUFFIX
+from sp_workflow.tabs import base as tabs_base
+from test_backup_source import OTHER, backup_of, pdfs_of, spec, trade_line
+from window_synth import texts
+
+
+@pytest.fixture
+def no_database(monkeypatch):
+    """備援視窗不能連資料庫、不能問密碼、不能跳錯誤視窗；跳出的詢問記下來。"""
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("備援視窗不能連資料庫")
+
+    def no_prompt(*args, **kwargs):
+        raise AssertionError("備援視窗不能問資料庫密碼")
+
+    def no_error(*args, **kwargs):
+        raise AssertionError(f"不應跳出錯誤視窗：{args}")
+
+    monkeypatch.setattr(database, "connect", refuse)
+    monkeypatch.setattr(tabs_base, "settings_from_env", refuse)  # 連 .env 都不讀
+    monkeypatch.setattr(simpledialog, "askstring", no_prompt)
+    monkeypatch.setattr(messagebox, "showerror", no_error)
+
+
+def open_window(master, install: Path, immediate) -> BackupWindow:
+    args = app.parse_args(["--install-root", str(install)])
+    return build_backup_window(master, args, background=immediate)
+
+
+def product_folder(root: Path, s) -> Path:
+    """商品資料夾：上手檔名的說明書與投資人須知（準備時改成標準檔名）。"""
+    folder = root / "虛構上手" / s.product_code
+    folder.mkdir(parents=True)
+    built = pdfs_of(folder, s)
+    for pdf in built:
+        pdf.rename(folder / f"上手_{pdf.name}")
+    return folder
+
+
+def test_backup_window_runs_prepare_check_and_return_without_a_database(
+    master, tmp_path, immediate, no_database
+) -> None:
+    install = tmp_path / "安裝"
+    install.mkdir()
+    (install / ".env").write_text("PGDATABASE=spw_fake\nPGUSER=operator1\n", encoding="utf-8")  # 沒有密碼也不問
+    s = spec()
+    root = tmp_path / "商品"
+    folder = product_folder(root, s)
+    book = backup_of(tmp_path, s)
+    window = open_window(master, install, immediate)
+    window.root_folder.var.set(str(root))
+    (tmp_path / "批次").mkdir()
+    window.prepare.out_var.set(str(tmp_path / "批次"))
+    window.prepare._set_tdccs(s.product_code)
+
+    window.prepare.start()  # 1 準備
+
+    [batch] = (tmp_path / "批次").iterdir()
+    assert (batch / LIST_NAME).is_file(), window.prepare.status_var.get()
+    check = window.check
+    prepared = [window.prepare.table.item(i, "values") for i in window.prepare.table.get_children()]
+    names = [p.name for p in window.session.term_sheets]
+    assert names == [f"{s.product_code}_TS.pdf", f"{s.product_code}_IIS.pdf"], prepared
+    assert "在視窗最上方選好備援檔後" in check.hint.text.get()
+
+    check.load()  # 2 核對：還沒選備援檔
+
+    assert check.shown is None and check.status.get() == MISSING_BACKUP
+
+    assert window.use_backup(book)
+    check.load()
+
+    assert check.shown is not None, check.status.get()
+    check.start_check()
+    assert window.session.outcome is not None and check.has_result, check.status.get()
+    assert {i.category for i in window.session.outcome.batch.items} == {Category.PASSED}, check.status.get()
+    check.save()  # 直接存進批次資料夾
+
+    [result] = batch.glob(f"{BACKUP_STEM}_核對結果_*.xlsx")
+    assert NO_WRITE_BACK in check.status.get()
+    assert window.returning.result_var.get() == str(result)
+    assert window.returning.batch_var.get() == str(batch)
+    assert window.returning.hint.text.get().startswith("已帶入「2 核對」剛存的核對結果檔")
+
+    window.returning.start()  # 3 放回
+
+    assert (folder / f"{s.product_code}_TS.pdf").is_file(), window.returning.status_var.get()
+    assert (folder / f"{s.product_code}_IIS.pdf").is_file()
+    assert "共 1 筆" in window.returning.status_var.get()
+    assert any((install / "runtime" / "核對紀錄").rglob("*.json")), "核對紀錄寫在安裝資料夾底下"
+
+
+def test_backup_window_has_only_three_steps_and_says_it_writes_no_database(
+    master, tmp_path, immediate, no_database
+) -> None:
+    window = open_window(master, tmp_path, immediate)
+
+    assert master.title() == BACKUP_TITLE
+    assert BACKUP_TITLE in texts(master, ttk.Label)
+    assert [window.notebook.tab(t, "text") for t in window.notebook.tabs()] == ["1 準備", "2 核對", "3 放回"]
+    assert str(master.cget("menu")) == "", "沒有「維護」「分析」選單"
+    assert texts(window.check, ttk.Radiobutton) == [], "核對頁不出現「資料庫」選項"
+    assert window.session.use_database, "條件來源固定是工作階段的來源（備援檔）"
+    assert window.source_text.get() == "備援檔：還沒選（在視窗最上方選）"
+    assert window.returning.generic_button.winfo_manager() == "", "回填通用要連資料庫，備援視窗不放"
+    assert "尚未選擇：核對要用當天的備援檔" in texts(master, ttk.Label)
+
+
+def test_chosen_backup_is_remembered_under_the_install_root(master, tk_root, tmp_path, immediate, no_database) -> None:
+    book = write_backup(tmp_path / "備援檔.xlsx")
+    window = open_window(master, tmp_path, immediate)
+    window.use_backup(book)
+    window.close()
+    reopened = tk.Toplevel(tk_root)
+    reopened.withdraw()
+
+    try:
+        again = open_window(reopened, tmp_path, immediate)
+
+        assert again.choice.path == book and again.backup_var.get() == str(book)
+        assert again.source_text.get() == f"備援檔：{book.name}"
+        assert BACKUP_KEY in json.loads((tmp_path / ".local" / FILE_NAME).read_text(encoding="utf-8"))
+    finally:
+        reopened.destroy()
+
+
+def test_changing_the_backup_clears_the_preview_and_results(
+    master, tmp_path, immediate, no_database, monkeypatch
+) -> None:
+    s = spec()
+    book = backup_of(tmp_path, s)
+    other = shutil.copy(book, tmp_path / "另一份備援檔.xlsx")
+    window = open_window(master, tmp_path, immediate)
+    window.use_backup(book)
+    window.check._select_pdfs(pdfs_of(tmp_path, s))
+    window.check.load()
+    window.check.start_check()
+    assert window.session.has_unsaved_result
+    asked = []
+    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: asked.append(a) or False)
+
+    assert not window.use_backup(Path(other)), "沒存檔的結果，作業人員不同意就不換"
+    assert window.choice.path == book and window.session.outcome is not None and len(asked) == 1
+
+    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: True)
+    assert window.use_backup(Path(other))
+
+    assert window.session.preview is None and window.session.outcome is None
+    assert window.check.shown is None and not window.check.has_result
+    assert window.check.status.get() == "來源已更新，請重新載入預覽。"
+    window.check.load()
+    assert window.check.shown is not None
+
+
+def test_a_busy_check_tab_keeps_its_backup(master, tmp_path, immediate, no_database, monkeypatch) -> None:
+    window = open_window(master, tmp_path, immediate)
+    shown = []
+    monkeypatch.setattr(messagebox, "showinfo", lambda *a, **k: shown.append(a))
+    chosen = []
+    monkeypatch.setattr(backup_app.filedialog, "askopenfilename", lambda **k: chosen.append(k) or "")
+    window.check.pending = object()  # 正在讀預覽
+
+    window.choose_backup()
+
+    assert shown and chosen == [] and window.choice.path is None
+
+
+@pytest.mark.parametrize(
+    ("broken", "message"),
+    [
+        (lambda path: path.write_text("不是 Excel", encoding="utf-8"), "從備援檔讀核對條件失敗"),
+        (lambda path: write_backup(path, drop=[ORDER_SHEET]), ORDER_SHEET),
+    ],
+)
+def test_unreadable_backup_shows_the_reading_message(master, tmp_path, immediate, no_database, broken, message) -> None:
+    s = spec()
+    path = tmp_path / "壞掉的備援檔.xlsx"
+    broken(path)
+    window = open_window(master, tmp_path, immediate)
+    window.use_backup(path)
+    window.check._select_pdfs(pdfs_of(tmp_path, s))
+
+    window.check.load()
+
+    status = window.check.status.get()
+    assert window.check.shown is None
+    assert status.startswith("從備援檔讀核對條件失敗：") and message in status, status
+
+
+def test_pending_risk_level_reasons_show_on_the_check_tab(master, tmp_path, immediate, no_database) -> None:
+    """評等分頁沒有這家發行機構：風險等級待算，RR 轉人工覆核；原因寫在預覽與核對後的狀態列。"""
+    s = spec()
+    book = backup_of(tmp_path, s, ratings=[])
+    window = open_window(master, tmp_path, immediate)
+    window.use_backup(book)
+    window.check._select_pdfs(pdfs_of(tmp_path, s))
+
+    window.check.load()
+
+    preview_status = window.check.status.get()
+    assert f"{s.product_code} 風險等級待算（RR 轉人工覆核）：" in preview_status, preview_status
+    assert "評等" in preview_status.split("風險等級待算", 1)[1]
+
+    window.check.start_check()
+
+    assert f"{s.product_code} 風險等級待算" in window.check.status.get()
+
+
+def test_pending_risk_level_reasons_stay_after_release_and_saving(
+    master, tmp_path, immediate, no_database, monkeypatch
+) -> None:
+    """人工放行、取消放行與存檔後，狀態列換成新的一句，待算的原因照樣接在後面（#615 審查）。"""
+    s = spec()
+    window = open_window(master, tmp_path, immediate)
+    window.use_backup(backup_of(tmp_path, s, ratings=[]))
+    check = window.check
+    check._select_pdfs(pdfs_of(tmp_path, s))
+    check.load()
+    check.start_check()
+    note = f"{s.product_code} 風險等級待算（RR 轉人工覆核）："
+    releasable = tuple(i for i in window.session.outcome.batch.items if not window.session.release_problem(i))
+    assert releasable and all(i.category != Category.PASSED for i in releasable), "RR 待算轉人工覆核、可以放行"
+    monkeypatch.setattr(fcn_checker.panel.messagebox, "askyesno", lambda *a, **k: True)
+    monkeypatch.setattr(fcn_checker.panel.ConfirmDialog, "ask", classmethod(lambda cls, *a, **k: True))
+
+    check.toggle_release(releasable)
+
+    assert all(i.released for i in releasable) and note in check.status.get(), check.status.get()
+
+    check.toggle_release(releasable)  # 取消放行
+
+    assert not any(i.released for i in releasable) and note in check.status.get(), check.status.get()
+
+    out = tmp_path / "結果"
+    out.mkdir()
+    monkeypatch.setattr(fcn_checker.panel.filedialog, "askdirectory", lambda **k: str(out))
+    check.save()  # PDF 不在批次資料夾：選資料夾
+
+    status = check.status.get()
+    assert list(out.glob(f"{BACKUP_STEM}_核對結果_*.xlsx")) and NO_WRITE_BACK in status and note in status, status
+
+
+def test_return_puts_back_a_failed_product_as_pending_with_its_error_file(
+    master, tmp_path, immediate, no_database
+) -> None:
+    """同一批一檔通過、一檔沒通過（交易明細沒有這檔，不核對）：通過的用標準檔名放回，沒通過的加「_待確認」並寫錯訊檔。"""
+    good, failed = spec(), spec(product_code=OTHER)
+    root = tmp_path / "商品"
+    good_folder, failed_folder = product_folder(root, good), product_folder(root, failed)
+    book = backup_of(tmp_path, good, failed, trades=[trade_line(good.product_code)])
+    window = open_window(master, tmp_path / "安裝", immediate)
+    window.root_folder.var.set(str(root))
+    (tmp_path / "批次").mkdir()
+    window.prepare.out_var.set(str(tmp_path / "批次"))
+    window.prepare._set_tdccs(f"{good.product_code}\n{OTHER}")
+    window.prepare.start()
+    window.use_backup(book)
+    window.check.load()
+    window.check.start_check()
+    window.check.save()
+    assert window.returning.result_var.get(), window.check.status.get()
+
+    window.returning.start()
+
+    status = window.returning.status_var.get()
+    assert (good_folder / f"{good.product_code}_TS.pdf").is_file(), status
+    assert (failed_folder / f"{OTHER}_TS{PENDING_SUFFIX}.pdf").is_file(), status
+    assert not (failed_folder / f"{OTHER}_TS.pdf").exists()
+    assert list(failed_folder.glob(f"{OTHER}_錯誤訊息_*.xlsx")), "錯訊檔同正式視窗"
+    assert "1 個含「_待確認」檔" in status and "共 1 筆" in status, status
+    rows = [window.returning.table.item(i, "values") for i in window.returning.table.get_children()]
+    assert {r[0] for r in rows} == {good.product_code, OTHER}
+
+
+def test_choosing_a_backup_through_the_file_dialog(master, tmp_path, immediate, no_database, monkeypatch) -> None:
+    """按備援檔旁的「選擇…」：選好的檔寫進頁首、核對頁的條件來源與 .local/；下次從同一個資料夾開始選。"""
+    (tmp_path / "備援").mkdir()
+    book = write_backup(tmp_path / "備援" / "備援檔.xlsx")
+    window = open_window(master, tmp_path, immediate)
+    asked = []
+
+    def choose(**kwargs):
+        asked.append(kwargs)
+        return str(book)
+
+    monkeypatch.setattr(backup_app.filedialog, "askopenfilename", choose)
+
+    window.backup_button.invoke()
+
+    assert window.choice.path == book and window.backup_var.get() == str(book)
+    assert window.source_text.get() == f"備援檔：{book.name}"
+    assert json.loads((tmp_path / ".local" / FILE_NAME).read_text(encoding="utf-8"))[BACKUP_KEY] == str(book)
+    assert asked[0]["initialdir"] is None and asked[0]["title"] == "選擇當天的備援檔"
+
+    window.backup_button.invoke()
+
+    assert asked[1]["initialdir"] == str(book.parent)
+
+
+def test_the_regular_check_tab_still_offers_both_sources(master, tmp_path) -> None:
+    """正式視窗不變：核對頁照舊有「資料庫」與「Excel」兩個選項。"""
+    window = app.build_window(master, app.parse_args(["--install-root", str(tmp_path)]))
+
+    assert isinstance(window.check, CheckTab) and window.check.fixed_source is None
+    assert texts(window.check, ttk.Radiobutton)[:2] == ["資料庫（依 PDF 的 TDCC）", "Excel 參考條件表"]

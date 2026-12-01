@@ -262,6 +262,11 @@ class ReleasePlan(NamedTuple):
     skipped: tuple[tuple[BatchItem, str], ...]
 
 
+def _with_notes(message: str, source: ConditionSource) -> str:
+    """狀態列的一句再接上條件來源給作業人員看的補充說明（備援檔：風險等級待算的原因，#615），一則一行。"""
+    return "\n".join((message, *source.notes))
+
+
 class DatabaseSource(Protocol):
     """核對的資料庫來源（#68）；實作在 sp_workflow（核對程式不直接連資料庫）。
 
@@ -448,7 +453,9 @@ class PanelSession:
             raise
         self._preview = preview
         ready = sum(not r.problem for r in preview.rows)
-        self.message = f"預覽已載入：{ready}／{len(preview.rows)} 份可以核對。請確認商品代號與對到的列，再開始核對。"
+        self.message = self._noted(
+            f"預覽已載入：{ready}／{len(preview.rows)} 份可以核對。請確認商品代號與對到的列，再開始核對。"
+        )
         return preview
 
     def start_check(self) -> PanelOutcome:
@@ -464,7 +471,7 @@ class PanelSession:
             self.message = str(e)
             raise
         self._outcome = PanelOutcome(batch)
-        self.message = self._outcome.headline
+        self.message = self._noted(self._outcome.headline)
         return self._outcome
 
     def _current(self, *items: BatchItem) -> PanelOutcome:
@@ -519,7 +526,13 @@ class PanelSession:
         self._receipt = None  # 上一次儲存的核對結果檔不再是目前的結果
         self.write_back_error = ""  # 再儲存一次時會重新寫回
         stale = "上一次儲存的核對結果檔已不是目前的結果，請再儲存一次。" if was_saved else ""
-        self.message = stale + outcome.headline
+        self.message = self._noted(stale + outcome.headline)
+
+    def _noted(self, message: str) -> str:
+        """狀態列的一句接上目前預覽的條件來源補充說明（備援檔：風險等級待算的原因，#615）；
+        載入預覽、核對、人工放行或取消放行、存檔後都帶著。沒有預覽時照原樣。"""
+        preview = self._preview
+        return _with_notes(message, preview.source) if preview is not None else message
 
     def save(self, out_dir: Path | None, *, now: dt.datetime | None = None) -> SaveReceipt:
         """寫核對結果檔到 out_dir、核對紀錄到根目錄；out_dir 為 None 表示使用者取消。"""
@@ -567,10 +580,10 @@ class PanelSession:
         取代收據的第一行放在最前面（#443）。"""
         lines = receipt.summary.splitlines()
         if not (self.use_database and receipt.sources_unchanged):
-            return "\n".join(lines)
+            return self._noted("\n".join(lines))
         if receipt.result_file_error:
-            return "\n".join([self.message, *lines[1:]])
-        return "\n".join([*lines, self.message])
+            return self._noted("\n".join([self.message, *lines[1:]]))
+        return self._noted("\n".join([*lines, self.message]))
 
     @property
     def can_export_bundle(self) -> bool:

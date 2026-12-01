@@ -39,10 +39,10 @@
 
 ### 算出核對條件（#614）
 
-`sp_workflow.backup_source` 從備援檔在記憶體裡算出核對條件，交給現有的核對（`fcn-batch --backup <備援檔.xlsx> <PDF…>`）；不連資料庫、不寫回資料庫。規則與公式都呼叫現有的：商品條件照起單資料匯入的規則（`product_terms.import_columns`），核對條件用 `check_terms.calculate`，風險等級用 `risk_level.assess`，排列用 `check_source.condition_row` 與 `Table.of`；同一組資料放進資料庫與備援檔，排出的列逐欄相同。
+`sp_workflow.backup_source` 從備援檔在記憶體裡算出核對條件，交給現有的核對（`fcn-batch --backup <備援檔.xlsx> <PDF…>`，視窗版是備援核對視窗 `spw-backup` 的「2 核對」，#615）；不連資料庫、不寫回資料庫。規則與公式都呼叫現有的：商品條件照起單資料匯入的規則（`product_terms.import_columns`），核對條件用 `check_terms.calculate`，風險等級用 `risk_level.assess`，排列用 `check_source.condition_row` 與 `Table.of`；同一組資料放進資料庫與備援檔，排出的列逐欄相同。
 
 - **股價**：起單建檔的期初價格是「明日開盤價」時，進場價取日股開盤那一頁的開盤價，而且那一頁的日期要等於 Strike date；不等於（例如交易日隔天日本休市）、沒有那個代碼或開盤價衝突時不算、寫出原因。其他商品取 BBG_DATA（取價日要比 Strike date 晚，假日表檢查照舊）；VWAP 留空由 TS 回填。
-- **風險等級**：波動率取 BBG_DATA（比交易日晚一天，ADR 0035 已知），評等取評等分頁，ETF 清單只看設定檔（備用清單加補充 ETF）。
+- **風險等級**：波動率取 BBG_DATA（比交易日晚一天，ADR 0035 已知），評等取評等分頁，ETF 清單只看設定檔（備用清單加補充 ETF）。待算時 RR 轉人工覆核，原因（例：評等分頁沒有這家發行機構）寫在核對頁的狀態列與 `fcn-batch` 的輸出（#615）。
 - **不核對的那一份**（需人工覆核、不能人工放行，同批其他照常）：起單建檔沒有這檔或有問題（缺必填欄、好幾列不同…）、交易明細沒有這檔（或都已取消、交易列有問題）、明日開盤價取不到開盤價、BBG_DATA 的取價日沒有晚於 Strike date（交易當天的備援檔，提示用交易隔天的備援檔核對）、算出的核對條件不是「完成」（交叉比對有差異、缺股價…）。交叉比對的差異不能放行。
 - **輸出**：核對結果檔與回報包檔名開頭 `參考條件表_備援`，核對紀錄的來源記 `{"source": "備援檔", "file", "path", "sha256"}`（讀取前取的 sha256）；來源快照直接記這個 sha256，讀取之後備援檔有任何改變，核對、存檔與回報包前都會擋下、要求重新載入預覽。
 
@@ -85,10 +85,10 @@ The official sheet names are those in the first column above, as printed on the 
 
 ### Calculating check terms (#614)
 
-`sp_workflow.backup_source` calculates check terms from the backup workbook in memory and hands them to the existing checker (`fcn-batch --backup <backup.xlsx> <PDFs…>`), without connecting to or writing back to the database. Every rule and formula is the existing one: product terms follow the order-data import rules (`product_terms.import_columns`), check terms use `check_terms.calculate`, the risk level uses `risk_level.assess`, and rows are laid out by `check_source.condition_row` and `Table.of`; the same data in the database and in a backup workbook gives identical rows, column by column.
+`sp_workflow.backup_source` calculates check terms from the backup workbook in memory and hands them to the existing checker (`fcn-batch --backup <backup.xlsx> <PDFs…>`, or 「2 核對」 in the `spw-backup` backup check window, #615), without connecting to or writing back to the database. Every rule and formula is the existing one: product terms follow the order-data import rules (`product_terms.import_columns`), check terms use `check_terms.calculate`, the risk level uses `risk_level.assess`, and rows are laid out by `check_source.condition_row` and `Table.of`; the same data in the database and in a backup workbook gives identical rows, column by column.
 
 - **Prices**: when the order sheet's 期初價格 is 「明日開盤價」, the initial price comes from the 日股開盤 sheet, whose date must equal the Strike date; when it does not (for example, Japan is closed the day after the trade date), the code is missing, or its opening price conflicts, nothing is calculated and the reason is given. Other products use BBG_DATA (its 取價日 must be later than the Strike date, with the usual holiday-calendar checks); VWAP prices stay blank for the term sheet to fill.
-- **Risk level**: volatility comes from BBG_DATA (one day later than the trade date, a known gap in ADR 0035), ratings from the 評等 sheet, and the ETF list from the configuration only (the fallback list plus supplementary ETFs).
+- **Risk level**: volatility comes from BBG_DATA (one day later than the trade date, a known gap in ADR 0035), ratings from the 評等 sheet, and the ETF list from the configuration only (the fallback list plus supplementary ETFs). When it is pending, RR goes to manual review and the reason (for example, the issuer is missing from the 評等 sheet) is shown in the check tab's status line and in `fcn-batch`'s output (#615).
 - **Products not checked** (manual review, no manual release, the rest of the batch goes on): missing from the order sheet or with problems there (blank required fields, conflicting rows…), missing from 交易明細 (or all cancelled, or with bad trade rows), no usable opening price for a 明日開盤價 product, a BBG_DATA 取價日 not later than the Strike date (a backup workbook from the trade date; the reason asks for the next day's workbook), or calculated check terms that are not 「完成」 (cross-check differences, missing prices…). Cross-check differences cannot be released.
 - **Output**: result workbook and report bundle names start with `參考條件表_備援`; the check record stores the source as `{"source": "備援檔", "file", "path", "sha256"}` (the sha256 taken before reading); the source snapshot keeps that sha256, so any change to the workbook after reading stops checking, saving, and the report bundle until the preview is reloaded.
 

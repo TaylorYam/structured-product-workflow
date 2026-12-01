@@ -658,7 +658,7 @@ def failed_load(error: Exception):
         check._clear()  # 和 load() 一樣先清掉預覽，背景讀取再失敗
         check.pending = Future()
         check.pending.set_exception(error)
-        check._after("pending", check._show_preview, "預覽讀取失敗")
+        check._after("pending", check._show_preview, "預覽讀取失敗", check.pending)
 
     return run
 
@@ -688,7 +688,7 @@ def test_a_failed_check_keeps_the_setup_folded(master, tmp_path: Path) -> None:
     check.check_pending = Future()
     check.check_pending.set_exception(OSError("核對失敗"))
 
-    check._after("check_pending", check._show_outcome, "核對失敗")
+    check._after("check_pending", check._show_outcome, "核對失敗", check.check_pending)
 
     assert check.shown is not None and check.folded
 

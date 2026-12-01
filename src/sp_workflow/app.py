@@ -17,7 +17,7 @@ import argparse
 import re
 import sys
 import tkinter as tk
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from tkinter import messagebox, ttk
@@ -149,14 +149,21 @@ class StepSidebar(ttk.Frame):
 
     WIDTH = 208  # 96 DPI 下的像素
 
-    def __init__(self, parent: tk.Misc, notebook: ttk.Notebook, pixels: Callable[[float], int]) -> None:
+    def __init__(
+        self,
+        parent: tk.Misc,
+        notebook: ttk.Notebook,
+        pixels: Callable[[float], int],
+        groups: Sequence[tuple[str, int]] = STEP_GROUPS,
+    ) -> None:
+        """`groups`：步驟欄的分組（標題, 幾步）；備援視窗只有一組（#615）。"""
         super().__init__(parent, style="Sidebar.TFrame", padding=(pixels(10), pixels(16)), width=pixels(self.WIDTH))
         self.pack_propagate(False)
         self.notebook = notebook
         self.steps: dict[str, ttk.Button] = {}
         self.done: set[str] = set()
         tabs = list(notebook.tabs())
-        for group, (title, count) in enumerate(STEP_GROUPS):
+        for group, (title, count) in enumerate(groups):
             ttk.Label(self, text=title, style="SidebarTitle.TLabel").pack(
                 anchor="w", padx=pixels(10), pady=(pixels(18) if group else 0, pixels(6))
             )
@@ -185,6 +192,16 @@ class StepSidebar(ttk.Frame):
             if path.startswith(tab + "."):
                 (self.done.add if done else self.done.discard)(tab)
                 step.configure(image=done_mark(self) if done else "")
+
+
+def batch_folder(session: PanelSession) -> Path | None:
+    """核對的 PDF 都在同一個有準備清單的資料夾時，那就是這批的批次資料夾（#76）；不是時 None。
+
+    核對存檔直接存進這裡（#561），存好後也帶入放回頁；正式視窗與備援視窗（#615）共用。
+    """
+    folders = {pdf.parent for pdf in session.term_sheets}
+    batch = folders.pop() if len(folders) == 1 else None
+    return batch if batch is not None and (batch / LIST_NAME).is_file() else None
 
 
 class PanelWindow:
@@ -320,13 +337,7 @@ class PanelWindow:
         )
 
     def _batch_folder(self) -> Path | None:
-        """核對的 PDF 都在同一個有準備清單的資料夾時，那就是這批的批次資料夾（#76）；不是時 None。
-
-        核對存檔直接存進這裡（#561），存好後也帶入放回頁。
-        """
-        folders = {pdf.parent for pdf in self.session.term_sheets}
-        batch = folders.pop() if len(folders) == 1 else None
-        return batch if batch is not None and (batch / LIST_NAME).is_file() else None
+        return batch_folder(self.session)
 
     def _check_saved(self, result: Path) -> None:
         """核對存檔：放回頁帶入剛存的核對結果檔與這批的批次資料夾（#76）。"""
@@ -439,10 +450,11 @@ class PanelWindow:
         self.master.destroy()
 
 
-def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    """視窗的啟動參數（#129 前在 `fcn_checker.panel`）；`fcn-panel`、雙擊入口與 `spw-panel` 共用。"""
+def parse_args(argv: list[str] | None = None, *, description: str | None = None) -> argparse.Namespace:
+    """視窗的啟動參數（#129 前在 `fcn_checker.panel`）；`fcn-panel`、雙擊入口、`spw-panel` 與 `spw-backup`（#615）共用。"""
     parser = argparse.ArgumentParser(
-        description="FCN Workflow 視窗：每日匯入、起單資料、準備、核對、放回與寄信草稿；"
+        description=description
+        or "FCN Workflow 視窗：每日匯入、起單資料、準備、核對、放回與寄信草稿；"
         "核對時以參考條件表預覽並核對多份說明書 PDF，按儲存才寫出核對結果檔。"
     )
     parser.add_argument(

@@ -1,0 +1,347 @@
+"""FCN 備援核對視窗（#615、ADR 0035、路線圖 #611）：維護者不在、沒有資料庫時，其他作業人員用當天的備援檔做準備、核對、放回。
+
+和正式的 FCN Workflow（`sp_workflow.app`）同一個外殼與分頁，只放三步，沒有「維護」「分析」選單，正式視窗不變：
+- 視窗標題與頁首寫「FCN 備援核對（不寫資料庫）」，和正式視窗分得開。
+- 最上方兩列：根目錄（同正式視窗）與備援檔。選過的備援檔記在 `--install-root` 底下的 `.local/`（同上次選的資料夾；
+  打包後是每個人本機的使用者資料夾，見 #612）。
+- 核對頁的條件來源固定是備援檔（`BackupChoice` → `backup_source.BackupSource`），不出現「資料庫」選項：沒選備援檔時
+  載入預覽會提示先選；換備援檔時預覽與結果失效（同換檔）；讀不了或格式不對時顯示備援檔讀取（#613）的訊息。
+  存檔照舊存進批次資料夾，不寫回資料庫（畫面寫 `NO_WRITE_BACK`）。風險等級待算的原因寫在核對頁的狀態列。
+- 準備、放回照現行，但從不登入資料庫（`NoDatabase`）：不讀 `.env`、不問密碼、不留步驟紀錄。
+- 放回頁沒有「回填通用」（要連資料庫；改讀核對結果檔在 #616），也沒有下一步寄信草稿（#617）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import tkinter as tk
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+from typing import TYPE_CHECKING
+
+from fcn_checker.ingestion import IngestionError
+from fcn_checker.panel import CheckTab
+from fcn_checker.panel_workflow import PanelSession
+from fcn_checker.ui import (
+    BACKGROUND,
+    BORDER,
+    DANGER,
+    FONT,
+    Background,
+    apply_style,
+    apply_window_icon,
+    enable_windows_dpi_awareness,
+    set_windows_app_id,
+)
+from sp_workflow import usage_log
+from sp_workflow.app import StepSidebar, WindowSize, _memory_under, _style_shell, batch_folder, parse_args
+from sp_workflow.backup_source import NO_WRITE_BACK, BackupSource
+from sp_workflow.local_settings import FolderMemory
+from sp_workflow.preparation import PrepareReceipt
+from sp_workflow.returning import ReturnReceipt
+from sp_workflow.tabs.base import BackgroundFactory, DatabaseLogin, RootFolder
+from sp_workflow.tabs.prepare import PrepareTab
+from sp_workflow.tabs.returning import ReturnTab
+
+if TYPE_CHECKING:
+    from fcn_checker.batch import BatchOutcome
+    from fcn_checker.check_config import ConfigPaths
+    from fcn_checker.condition_source import ConditionSource
+    from fcn_checker.config import ReferenceFormat
+    from fcn_checker.saving import SaveReceipt
+
+BACKUP_TITLE = "FCN 備援核對（不寫資料庫）"
+BACKUP_KEY = "backup_book"  # 上次選的備援檔（記在 .local/ 的上次選的資料夾紀錄）
+WINDOW_FILE = "backup_window.json"  # 視窗大小；和正式視窗的分開記
+STEP_GROUPS = (("備援流程", 3),)
+MISSING_BACKUP = "請先在視窗最上方按「選擇…」選當天的備援檔，再載入預覽。"
+CHECK_DESCRIPTION = (
+    "選這批 PDF（同一檔商品的 _TS 與 _IIS 一起選），核對條件從視窗最上方選的備援檔算；先載入預覽確認每份對到的條件，"
+    "再開始核對。上手由 PDF 檔名前三碼決定。按「儲存核對結果」才會寫出核對結果檔；備援核對不寫回資料庫。"
+    "錯誤清單上的說明書請交由人工核對。"
+)
+
+
+class NoDatabase(DatabaseLogin):
+    """備援視窗的資料庫登入：永遠沒有連線設定。不讀 `.env`、不問密碼；準備、放回照樣做、不留步驟紀錄。"""
+
+    def __init__(self, master: tk.Misc) -> None:
+        super().__init__(master, Path())
+
+    def settings(self, *, quiet: bool = False) -> None:
+        return None
+
+    def log_in(self) -> bool:
+        return False
+
+    def current(self) -> None:
+        return None
+
+
+class BackupChoice:
+    """視窗最上方選的備援檔，也是核對頁的條件來源（`fcn_checker.panel_workflow.DatabaseSource` 的備援實作）。
+
+    `paths` 給設定檔位置（核對工作階段的 `ConfigPaths`）。開視窗時沿用上次選的備援檔（檔案還在才用）。"""
+
+    def __init__(self, memory: FolderMemory, paths: Callable[[], ConfigPaths]) -> None:
+        self.memory = memory
+        self.paths = paths
+        remembered = memory.load().get(BACKUP_KEY, "")
+        self.path: Path | None = Path(remembered) if remembered and Path(remembered).is_file() else None
+
+    def choose(self, path: Path) -> None:
+        self.path = path
+        self.memory.remember(**{BACKUP_KEY: str(path)})
+
+    @property
+    def text(self) -> str:
+        """核對頁「條件來源」那一列與收起時的摘要。"""
+        return f"備援檔：{self.path.name}" if self.path is not None else "備援檔：還沒選（在視窗最上方選）"
+
+    def conditions(self, term_sheets: Sequence[Path], fmt: ReferenceFormat) -> ConditionSource:
+        path = self.path  # 背景執行緒讀一次；換備援檔時外殼先確認核對頁沒在處理
+        if path is None:
+            raise IngestionError("backup_missing", MISSING_BACKUP)
+        return BackupSource(path, self.paths()).conditions(term_sheets, fmt)
+
+    def write_back(self, batch: BatchOutcome, receipt: SaveReceipt) -> str:
+        return NO_WRITE_BACK
+
+
+class BackupReturnTab(ReturnTab):
+    """放回頁：照現行放回；沒有「回填通用」（要連資料庫）與下一步寄信草稿（備援視窗還沒有寄信草稿）。"""
+
+    def __init__(self, notebook: ttk.Notebook, memory: FolderMemory, db: DatabaseLogin, **kwargs) -> None:
+        super().__init__(notebook, memory, db, on_returned=lambda _tdccs: False, on_next=lambda: None, **kwargs)
+        self.generic_button.pack_forget()
+
+    def _hand_off(self, receipt: ReturnReceipt) -> str:
+        """完成訊息的最後一句：通過的筆數（沒有寄信草稿頁可以帶入）。"""
+        passed = {o.tdcc for o in receipt.outcomes if not o.blocked and not o.pending}
+        if not passed:
+            return "沒有通過的 TDCC（TS、IIS 都用標準檔名放回或已在）。"
+        return f"通過的 TDCC（TS、IIS 都用標準檔名放回或已在）共 {len(passed)} 筆。"
+
+
+def _style_backup(master: tk.Misc) -> None:
+    """頁首的「備援核對（不寫資料庫）」用紅字，和正式視窗一眼分得開。"""
+    ttk.Style(master).configure("BackupTitle.TLabel", background=BACKGROUND, foreground=DANGER, font=(FONT, 12, "bold"))
+
+
+class BackupWindow:
+    """備援核對的整個視窗：頁首兩列（根目錄、備援檔）、步驟欄與準備、核對、放回三頁。"""
+
+    def __init__(
+        self,
+        master: tk.Tk,
+        memory: FolderMemory,
+        session: PanelSession,
+        choice: BackupChoice,
+        *,
+        background: BackgroundFactory = Background,
+    ) -> None:
+        """`session` 是核對的工作階段，條件來源是 `choice`（`build_backup_window` 組好）；`background` 同正式視窗。"""
+        self.master = master
+        self.memory = memory
+        self.session = session
+        self.choice = choice
+        self.db = NoDatabase(master)
+        self.size = WindowSize(memory.path.with_name(WINDOW_FILE))
+        master.title(BACKUP_TITLE)
+        self.pixels = pixels = apply_style(master)
+        _style_shell(master, pixels)
+        _style_backup(master)
+        top_bar = ttk.Frame(master, style="Header.TFrame", padding=(pixels(20), pixels(10)))
+        top_bar.pack(fill=tk.X)
+        top_bar.columnconfigure(1, weight=1)
+        ttk.Label(top_bar, text=BACKUP_TITLE, style="BackupTitle.TLabel").grid(
+            row=0, column=0, rowspan=2, sticky="w", padx=(0, pixels(32))
+        )
+        root_bar = ttk.Frame(top_bar, style="Header.TFrame")
+        root_bar.grid(row=0, column=1, sticky="ew")
+        self.root_folder = RootFolder(memory)
+        self.root_folder.build_bar(root_bar, pixels)
+        backup_bar = ttk.Frame(top_bar, style="Header.TFrame")
+        backup_bar.grid(row=1, column=1, sticky="ew", pady=(pixels(6), 0))
+        self.backup_var = tk.StringVar(value=str(choice.path) if choice.path is not None else "")
+        self.source_text = tk.StringVar(value=choice.text)
+        self._build_backup_bar(backup_bar)
+        tk.Frame(master, height=1, background=BORDER).pack(fill=tk.X)
+        body = ttk.Frame(master)
+        body.pack(fill=tk.BOTH, expand=True)
+        self.notebook = ttk.Notebook(body, style="Workflow.TNotebook")
+        self.prepare = PrepareTab(
+            self.notebook,
+            memory,
+            self.db,
+            self.root_folder,
+            on_prepared=self._prepared,
+            on_next=lambda: self.notebook.select(self.check),
+            background=background,
+        )
+        self.check = CheckTab(
+            self.notebook,
+            session,
+            pixels,
+            on_saved=self._check_saved,
+            result_folder=lambda: batch_folder(self.session),
+            fixed_source=self.source_text,
+            description=CHECK_DESCRIPTION,
+            background=background,
+        )
+        self.check.add_next_step("下一步：放回 →", lambda: self.notebook.select(self.returning.frame))
+        self.notebook.add(self.check, text="核對")
+        self.returning = BackupReturnTab(
+            self.notebook, memory, self.db, config_paths=lambda: self.session.paths, background=background
+        )
+        tabs = self.notebook.tabs()
+        for number, tab in enumerate(tabs, 1):
+            self.notebook.tab(tab, text=f"{number} {self.notebook.tab(tab, 'text')}")
+        self.pages = (self.prepare, self.returning)
+        for page, tab in (
+            (self.prepare.frame, self.prepare),
+            (self.check, self.check),
+            (self.returning.frame, self.returning),
+        ):
+            tab.show_step(f"步驟 {self.notebook.index(page) + 1}／{len(tabs)}")
+        self.sidebar = StepSidebar(body, self.notebook, pixels, STEP_GROUPS)
+        self.sidebar.pack(side=tk.LEFT, fill=tk.Y)
+        tk.Frame(body, width=1, background=BORDER).pack(side=tk.LEFT, fill=tk.Y)
+        self.notebook.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self.notebook.select(0)
+        self.sidebar.refresh()
+        master.protocol("WM_DELETE_WINDOW", self.close)
+
+    def _build_backup_bar(self, bar: ttk.Frame) -> None:
+        """頁首第二列：備援檔與「選擇…」（只能用按鈕換，避免打錯）；還沒選時旁邊用紅字提醒。"""
+        pixels = self.pixels
+        ttk.Label(bar, text="備援檔", style="Header.TLabel").pack(side=tk.LEFT)
+        ttk.Entry(bar, textvariable=self.backup_var, state="readonly", style="Path.TEntry").pack(
+            side=tk.LEFT, fill=tk.X, expand=True, padx=pixels(10)
+        )
+        self.backup_button = ttk.Button(bar, text="選擇…", command=self.choose_backup)
+        self.backup_button.pack(side=tk.RIGHT)
+        missing = ttk.Label(bar, text="尚未選擇：核對要用當天的備援檔", style="HeaderWarning.TLabel")
+
+        def show_missing(*_args: object) -> None:
+            if self.backup_var.get():
+                missing.pack_forget()
+            else:
+                missing.pack(side=tk.RIGHT, padx=(0, pixels(10)))
+
+        self.backup_var.trace_add("write", show_missing)
+        show_missing()
+
+    def page_name(self, page: tk.Misc) -> str:
+        """分頁編好號的名稱，例：「1 準備」。"""
+        return str(self.notebook.tab(page, "text"))
+
+    def choose_backup(self) -> None:
+        """換備援檔：核對頁在處理時不換；有還沒存檔的核對結果時先問。換了之後核對頁的預覽與結果失效。"""
+        if self.check.working:
+            messagebox.showinfo(BACKUP_TITLE, "核對頁正在處理，備援檔沒有換；處理完後再選。", parent=self.master)
+            return
+        current = self.choice.path
+        chosen = filedialog.askopenfilename(
+            parent=self.master,
+            title="選擇當天的備援檔",
+            initialdir=str(current.parent) if current is not None else None,
+            filetypes=[("Excel 備援檔", "*.xlsx *.xlsm"), ("全部檔案", "*.*")],
+        )
+        if not chosen:
+            return
+        self.use_backup(Path(chosen))
+
+    def use_backup(self, path: Path) -> bool:
+        """改用 `path` 這份備援檔（選檔對話框選好之後）；回傳是否換了。"""
+        if self.session.has_unsaved_result and not messagebox.askyesno(
+            BACKUP_TITLE,
+            "核對頁還有沒存檔的核對結果，換備援檔會清掉它。\n\n要換嗎？",
+            icon=messagebox.WARNING,
+            default=messagebox.NO,
+            parent=self.master,
+        ):
+            return False
+        self.choice.choose(path)
+        self.backup_var.set(str(path))
+        self.source_text.set(self.choice.text)
+        self.check.condition_source_changed()
+        return True
+
+    def _prepared(self, receipt: PrepareReceipt) -> bool:
+        """準備完成：放回頁帶入批次資料夾；核對頁帶入已準備的 PDF 並顯示提示條（同正式視窗，不切頁、不自動核對）。"""
+        self.returning.batch_var.set(str(receipt.batch_dir))
+        pdfs = receipt.prepared_pdfs
+        then = "" if self.choice.path is not None else "在視窗最上方選好備援檔後，"
+        return bool(pdfs) and self.check.receive_pdfs(
+            pdfs,
+            f"已帶入「{self.page_name(self.prepare.frame)}」的批次（{len(pdfs)} 份 PDF），"
+            f"{then}按「載入／重新載入預覽」：\n{receipt.batch_dir}",
+        )
+
+    def _check_saved(self, result: Path) -> None:
+        """核對存檔：放回頁帶入剛存的核對結果檔與這批的批次資料夾。"""
+        self.returning.receive(result, batch_folder(self.session), from_page=self.page_name(self.check))
+
+    def restore_size(self) -> None:
+        self.size.restore(self.master, self.pixels)
+
+    def _close_warning(self) -> tuple[str, tk.Misc] | None:
+        if self.check.working:
+            return "核對頁還在處理（讀檔、核對或存檔），關閉後要重新來。", self.check
+        if self.session.has_unsaved_result:
+            return "核對結果還沒儲存，關閉後要重新核對。", self.check
+        return None
+
+    def close(self) -> None:
+        """核對頁還在處理或有還沒存檔的核對結果時先問一次；關閉前記住視窗大小。"""
+        warning = self._close_warning()
+        if warning and not messagebox.askyesno(
+            BACKUP_TITLE,
+            f"{warning[0]}\n\n確定要關閉嗎？",
+            icon=messagebox.WARNING,
+            default=messagebox.NO,
+            parent=self.master,
+        ):
+            self.notebook.select(warning[1])
+            return
+        self.size.remember(self.master)
+        self.check.close()
+        for page in self.pages:
+            page.background.close()
+        self.master.destroy()
+
+
+def build_backup_window(
+    master: tk.Tk, args: argparse.Namespace, *, background: BackgroundFactory = Background
+) -> BackupWindow:
+    """依啟動參數組備援視窗：上次選的資料夾與備援檔 → 條件來源是備援檔的核對工作階段 → 視窗。不讀 `.env`。"""
+    memory = _memory_under(args.install_root)
+    session: PanelSession | None = None
+    choice = BackupChoice(memory, lambda: session.paths)  # 設定檔位置跟著核對工作階段
+    session = PanelSession(
+        args.review_standard,
+        args.config_dir,
+        builtin_config_dir=args.builtin_config_dir,
+        install_root=args.install_root,
+        database=choice,
+    )
+    return BackupWindow(master, memory, session, choice, background=background)
+
+
+def main(argv: list[str] | None = None) -> None:
+    """`spw-backup`：開 FCN 備援核對視窗；參數同 `spw-panel`（`--install-root` 決定 .local/ 與核對紀錄的位置）。"""
+    args = parse_args(argv, description=f"{BACKUP_TITLE}：不連資料庫，用當天的備援檔做準備、核對、放回。")
+    enable_windows_dpi_awareness()
+    set_windows_app_id()
+    master = tk.Tk()
+    window = build_backup_window(master, args)
+    window.restore_size()
+    apply_window_icon(master)
+    usage_log.install(master, window.memory.path.parent / usage_log.FOLDER_NAME)  # 同正式視窗，只記在本機
+    master.mainloop()
+
+
+if __name__ == "__main__":
+    main()

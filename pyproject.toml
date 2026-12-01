@@ -24,6 +24,7 @@ dev = [
 
 [project.scripts]
 spw-panel = "sp_workflow.app:main"
+spw-backup = "sp_workflow.backup_app:main"
 spw-db-migrate = "sp_workflow.database:migrate_main"
 fcn-batch = "fcn_checker.cli:main"
 fcn-panel = "fcn_checker.panel:main"
