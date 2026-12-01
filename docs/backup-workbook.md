@@ -28,7 +28,7 @@
 ### 各分頁的規則
 
 - **交易明細、BBG_DATA、起單建檔**：和每日匯入、起單資料讀單獨的檔案是同一個讀取端，規則一字不改（`daily_import.read_daily_sheets`、`order_terms.sheet_rows`）。
-- **日股開盤(需要再貼)**：代碼空白的列略過；取價日要是日期、開盤價要是數字（可以有千分位逗號）。整頁的取價日要是同一天，不只一天時整份不讀（使用者 2026-12-01 定案，不改成只略過那些列）。整頁都沒有代碼時沒有日期（那天沒有「明日開盤價」的商品就不用貼），缺價格由算核對條件的地方（#614）處理。同一個代碼好幾列：開盤價一樣算一筆，不一樣記成衝突、不能用。代碼只去頭尾空白（日股寫法如 `1111 JT`）。
+- **日股開盤(需要再貼)**：代碼空白的列略過；取價日要是日期、開盤價要是數字（可以有千分位逗號）。整頁的取價日要是同一天，不只一天時整份不讀（使用者 2026-12-01 定案，不改成只略過那些列）。整頁都沒有代碼時沒有日期（那天沒有「明日開盤價」的商品就不用貼），缺價格由算核對條件的地方（#614，見下面）處理。同一個代碼好幾列：開盤價一樣算一筆，不一樣記成衝突、不能用。代碼只去頭尾空白（日股寫法如 `1111 JT`）。
 - **信箱**：名字、信箱必填；信箱格式同資料庫的檢查（要像 `name@example.com`）；單位空白存成沒有；固定副本填「是」（也收 Y、V、TRUE、1），空白或「否」是不是。別名用「、」「,」「;」或換行分開。名字、別名不分大小寫不能重複。
 - **評等**：上手代碼是大寫英文字母、角色是「發行機構」或「保證機構」、名稱必填（同評等維護畫面）。評等寫法統一（`a－` → `A-`），格式不對的不收；`-`、`—` 或空白是沒有那家評等，三家至少要有一家。生效日空白或「最初」是第一批評等（不設起始日）；「-」不算空白，記成問題。同一個機構同一個生效日只能一列；同一個機構好幾列的名稱以第一列為準。
 
@@ -36,6 +36,15 @@
 
 - **整份不讀**（`BackupBookError`，是 `OperatorError`，訊息點名分頁）：打不開；缺分頁（一次列出全部）；同一個分頁兩種寫法；任何一頁的表頭不對；交易明細或 BBG_DATA 照每日匯入整份不匯入的情況（含 BBG_DATA 的 C1 不是日期、沒有任何股價）；起單建檔找不到表頭或少欄；日股開盤的取價日不只一天。
 - **個別列**（其他列照讀）：交易明細與 BBG_DATA 的問題同每日匯入記在 `DailyFile`（擋下、取消、股價不是數字、代碼衝突）；起單建檔的格子讀不懂記在那一檔的 `OrderRow.notes`；日股開盤、信箱、評等的問題記在 `BackupBook.problems`（分頁、列號、說明），那一列（或那個別名）不讀。
+
+### 算出核對條件（#614）
+
+`sp_workflow.backup_source` 從備援檔在記憶體裡算出核對條件，交給現有的核對（`fcn-batch --backup <備援檔.xlsx> <PDF…>`）；不連資料庫、不寫回資料庫。規則與公式都呼叫現有的：商品條件照起單資料匯入的規則（`product_terms.import_columns`），核對條件用 `check_terms.calculate`，風險等級用 `risk_level.assess`，排列用 `check_source.condition_row` 與 `Table.of`；同一組資料放進資料庫與備援檔，排出的列逐欄相同。
+
+- **股價**：起單建檔的期初價格是「明日開盤價」時，進場價取日股開盤那一頁的開盤價，而且那一頁的日期要等於 Strike date；不等於（例如交易日隔天日本休市）、沒有那個代碼或開盤價衝突時不算、寫出原因。其他商品取 BBG_DATA（取價日要比 Strike date 晚，假日表檢查照舊）；VWAP 留空由 TS 回填。
+- **風險等級**：波動率取 BBG_DATA（比交易日晚一天，ADR 0035 已知），評等取評等分頁，ETF 清單只看設定檔（備用清單加補充 ETF）。
+- **不核對的那一份**（需人工覆核、不能人工放行，同批其他照常）：起單建檔沒有這檔或有問題（缺必填欄、好幾列不同…）、交易明細沒有這檔（或都已取消、交易列有問題）、明日開盤價取不到開盤價、算出的核對條件不是「完成」（交叉比對有差異、缺股價…）。交叉比對的差異不能放行。
+- **輸出**：核對結果檔與回報包檔名開頭 `參考條件表_備援`，核對紀錄的來源記 `{"source": "備援檔", "file", "path", "sha256"}`（讀取前取的 sha256）；備援檔放進來源快照，存檔前確認沒變。
 
 ### 已定案（使用者 2026-12-01）
 
@@ -65,7 +74,7 @@ The official sheet names are those in the first column above, as printed on the 
 ### Per-sheet rules
 
 - **交易明細, BBG_DATA, 起單建檔**: the same readers as the daily import and the order sheet use for standalone files, rules unchanged (`daily_import.read_daily_sheets`, `order_terms.sheet_rows`).
-- **日股開盤(需要再貼)**: rows with a blank code are skipped; 取價日 must be a date and 開盤價 a number (thousands separators allowed). All rows must share one 取價日; more than one rejects the whole workbook (decided by the user on 2026-12-01, rather than skipping those rows). A sheet with no codes has no date (on a day without 明日開盤價 products nothing needs pasting); missing prices are handled where check terms are calculated (#614). A code on several rows counts once when the prices agree and becomes an unusable conflict when they differ. Codes are only trimmed (Japanese codes look like `1111 JT`).
+- **日股開盤(需要再貼)**: rows with a blank code are skipped; 取價日 must be a date and 開盤價 a number (thousands separators allowed). All rows must share one 取價日; more than one rejects the whole workbook (decided by the user on 2026-12-01, rather than skipping those rows). A sheet with no codes has no date (on a day without 明日開盤價 products nothing needs pasting); missing prices are handled where check terms are calculated (#614, below). A code on several rows counts once when the prices agree and becomes an unusable conflict when they differ. Codes are only trimmed (Japanese codes look like `1111 JT`).
 - **信箱**: 名字 and 信箱 are required; the address format matches the database check (like `name@example.com`); a blank 單位 is stored as none; 固定副本 is 「是」 (also Y, V, TRUE, 1), blank or 「否」 means no. Aliases are separated by 「、」, 「,」, 「;」, or line breaks. Names and aliases must be unique ignoring case.
 - **評等**: the issuer code is uppercase letters, the role is 發行機構 or 保證機構, and the name is required (as in the ratings window). Ratings are normalized (`a－` → `A-`) and malformed ones are rejected; `-`, `—`, or blank means no rating from that agency, and at least one of the three is required. A blank 生效日 or 「最初」 is the first batch (no start date); `-` is not blank and is reported as a problem. One row per entity and effective date; when an entity's rows disagree on the name, the first row wins.
 
@@ -73,6 +82,15 @@ The official sheet names are those in the first column above, as printed on the 
 
 - **Whole workbook rejected** (`BackupBookError`, an `OperatorError` whose message names the sheet): cannot open; missing sheets (all listed at once); one sheet under two names; wrong headers on any sheet; any case where the daily import rejects 交易明細 or BBG_DATA (including a BBG_DATA C1 that is not a date and no prices at all); an order sheet without a header or with missing columns; 日股開盤 spanning more than one 取價日.
 - **Single rows** (other rows still read): 交易明細 and BBG_DATA problems are kept in `DailyFile` as in the daily import (blocked, cancelled, non-numeric price, conflicting code); unreadable order-sheet cells go into that product's `OrderRow.notes`; problems on 日股開盤, 信箱, and 評等 go into `BackupBook.problems` (sheet, row number, detail), and that row (or alias) is skipped.
+
+### Calculating check terms (#614)
+
+`sp_workflow.backup_source` calculates check terms from the backup workbook in memory and hands them to the existing checker (`fcn-batch --backup <backup.xlsx> <PDFs…>`), without connecting to or writing back to the database. Every rule and formula is the existing one: product terms follow the order-data import rules (`product_terms.import_columns`), check terms use `check_terms.calculate`, the risk level uses `risk_level.assess`, and rows are laid out by `check_source.condition_row` and `Table.of`; the same data in the database and in a backup workbook gives identical rows, column by column.
+
+- **Prices**: when the order sheet's 期初價格 is 「明日開盤價」, the initial price comes from the 日股開盤 sheet, whose date must equal the Strike date; when it does not (for example, Japan is closed the day after the trade date), the code is missing, or its opening price conflicts, nothing is calculated and the reason is given. Other products use BBG_DATA (its 取價日 must be later than the Strike date, with the usual holiday-calendar checks); VWAP prices stay blank for the term sheet to fill.
+- **Risk level**: volatility comes from BBG_DATA (one day later than the trade date, a known gap in ADR 0035), ratings from the 評等 sheet, and the ETF list from the configuration only (the fallback list plus supplementary ETFs).
+- **Products not checked** (manual review, no manual release, the rest of the batch goes on): missing from the order sheet or with problems there (blank required fields, conflicting rows…), missing from 交易明細 (or all cancelled, or with bad trade rows), no usable opening price for a 明日開盤價 product, or calculated check terms that are not 「完成」 (cross-check differences, missing prices…). Cross-check differences cannot be released.
+- **Output**: result workbook and report bundle names start with `參考條件表_備援`; the check record stores the source as `{"source": "備援檔", "file", "path", "sha256"}` (the sha256 taken before reading); the workbook is part of the source snapshot and must be unchanged when saving.
 
 ### Decided (by the user on 2026-12-01)
 

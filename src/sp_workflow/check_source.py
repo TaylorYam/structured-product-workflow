@@ -99,7 +99,7 @@ def conditions(
     """
     codes = list(dict.fromkeys(tdccs))
     stored, risks = read_many(conn, codes), risk_levels(conn, codes)
-    ratings = _Ratings(load_rows(conn), IssuerCodes.of(prefixes, fmt))
+    ratings = RatingColumns(load_rows(conn), IssuerCodes.of(prefixes, fmt))
     rows, absent = [], {}
     for tdcc in codes:
         found = stored.get(tdcc)
@@ -108,7 +108,7 @@ def conditions(
             absent[tdcc] = reason
         else:
             assert found is not None
-            rows.append(_row(found, fmt, ratings, risks.get(tdcc)))
+            rows.append(condition_row(found, fmt, ratings, risks.get(tdcc)))
     return ConditionSource.database(fmt, Table.of(fmt, rows), absent)
 
 
@@ -132,9 +132,12 @@ def _absent_reason(found: Stored | None) -> str:
     return ""
 
 
-def _row(found: Stored, fmt: ReferenceFormat, ratings: _Ratings, risk: RiskLevel | None) -> dict[str, Any]:
+def condition_row(
+    found: Stored, fmt: ReferenceFormat, ratings: RatingColumns, risk: RiskLevel | None
+) -> dict[str, Any]:
     """一檔商品 → {標準欄位: 值}（沒有標準欄位的 UF、交易日期、分公司欄以欄名為鍵；排成表由 `Table.of` 做）。
-    空值寫法用在 KI NONE、沒有的標的與不需要填的比價日。`risk` 是存好的風險等級（還沒算過是 None，風險等級欄空白）。"""
+    空值寫法用在 KI NONE、沒有的標的與不需要填的比價日。`risk` 是存好的風險等級（還沒算過是 None，風險等級欄空白）。
+    備援核對（`backup_source`，#614）把備援檔算出的商品排成同樣的 `Stored`，也用這裡排列，兩邊的欄一定相同。"""
     p = found.columns
     values = sheet_values(found, fmt.empty_value)  # 商品條件、比價日、標的與價格（#498）
     values[RISK_FIELD] = _risk_cell(risk)
@@ -151,15 +154,16 @@ def _row(found: Stored, fmt: ReferenceFormat, ratings: _Ratings, risk: RiskLevel
     return values
 
 
-def _record(found: Stored, fmt: ReferenceFormat, ratings: _Ratings, risk: RiskLevel | None) -> OrderRecord:
+def _record(found: Stored, fmt: ReferenceFormat, ratings: RatingColumns, risk: RiskLevel | None) -> OrderRecord:
     """一檔商品現在的條件讀成的列：和核對時的列（`conditions`）同一個做法，寫回前比對用。"""
-    (record,) = ConditionSource.database(fmt, Table.of(fmt, [_row(found, fmt, ratings, risk)]), {}).sheet.rows
+    (record,) = ConditionSource.database(fmt, Table.of(fmt, [condition_row(found, fmt, ratings, risk)]), {}).sheet.rows
     return record
 
 
 @dataclass(frozen=True)
-class _Ratings:
-    """評等表＋上手代號對照：排核對條件的評等欄。`registry` 是核對用的上手清單（None：預設的 `REGISTRY`）。"""
+class RatingColumns:
+    """評等表＋上手代號對照：排核對條件的評等欄。`registry` 是核對用的上手清單（None：預設的 `REGISTRY`）。
+    評等表可以是資料庫的（`load_rows`）或備援檔的評等分頁（`backup_source`，#614）。"""
 
     rows: RatingRows
     issuers: IssuerCodes
@@ -239,7 +243,7 @@ def write_back(
     """
     if not receipt.sources_unchanged:
         raise CheckSourceError("儲存時沒有確認來源與核對時相同，不寫回資料庫")
-    if not isinstance(batch.source, ConditionSource) or batch.source.table is None:
+    if not isinstance(batch.source, ConditionSource) or not batch.source.is_database:  # 備援檔來源也不寫（#614）
         raise CheckSourceError("這批核對的不是資料庫來源，不寫回資料庫")
     checked_rows = {r.product_code.value: r for r in batch.source.sheet.rows}
     user = user or getpass.getuser()
@@ -247,7 +251,7 @@ def write_back(
     codes = list(dict.fromkeys(i.product_code for i in batch.items if i.product_code))
     with conn.transaction():
         known = set(read_many(conn, codes))
-        ratings = _Ratings(load_rows(conn), IssuerCodes.of(prefixes, fmt), registry)
+        ratings = RatingColumns(load_rows(conn), IssuerCodes.of(prefixes, fmt), registry)
         saved = 0
         for item in batch.items:
             if item.product_code in known and item.kind is not None:

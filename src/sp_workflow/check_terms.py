@@ -406,8 +406,8 @@ def recalculate_corrected(
     found = _products(conn, [tdcc])
     if not found or found[0].check is None:
         return None
-    before = _product(tdcc, previous)
-    if [_product(s.tdcc, s.columns) for s in found] == [before] and not trades_changed:
+    before = terms_of(tdcc, previous)
+    if [terms_of(s.tdcc, s.columns) for s in found] == [before] and not trades_changed:
         return None
     ((line, stored, calc),) = _recalculate(conn, found, config.calendar, vwap_from=before)
     old = {p.seq: p for p in stored.prices} if stored is not None else {}
@@ -439,7 +439,7 @@ def _recalculate(
 ) -> list[tuple[CalcLine, Calculation | None, Calculation]]:
     """算這幾檔（`_products` 讀的），和上一次不同的寫入；回傳 (結果, 上一次算的, 這次算的)。`vwap_from` 見
     `recalculate_corrected`。"""
-    products = [_product(s.tdcc, s.columns) for s in found]
+    products = [terms_of(s.tdcc, s.columns) for s in found]
     keys = [p.tdcc for p in products]
     trades = _trades(conn, keys)
     price_dates = [d for (d,) in conn.execute("SELECT DISTINCT price_date FROM workflow.price_import ORDER BY 1")]
@@ -536,9 +536,9 @@ def release_differences(
     return line
 
 
-def _product(tdcc: str, values: Mapping[str, Any]) -> ProductTerms:
+def terms_of(tdcc: str, values: Mapping[str, Any]) -> ProductTerms:
     """商品條件的欄（`PRODUCT_COLUMNS` → 值）→ 計算用的欄位；用不到的欄只用來看缺哪幾欄（#114），值不放進來：
-    更正只改 Coupon、到期日時照舊不重算。"""
+    更正只改 Coupon、到期日時照舊不重算。備援核對（`backup_source`，#614）也用它，從備援檔排出的欄算。"""
     return ProductTerms(
         tdcc=tdcc,
         currency=values["currency"],

@@ -1,6 +1,6 @@
 """參考條件表一列的值 ⇄ 資料庫的欄（#498）：兩個方向的值對映只寫在這裡。
 
-- 資料庫 → 表：`sheet_values`（核對讀資料庫，`check_source._row` 再加上評等、風險等級、打勾欄與 UF、分公司欄）。
+- 資料庫 → 表：`sheet_values`（核對讀資料庫，`check_source.condition_row` 再加上評等、風險等級、打勾欄與 UF、分公司欄）。
 - 表 → 資料庫：`cell_value`（空白與空值寫法都是 None）、`sheet_prices`／`sheet_underlying`（一檔標的的四個價格）、
   `sheet_dates`（比價日）、`ko_type`／`barrier_type`（KO(Freq)＋KO(memo)、KI(Freq) 的代碼 → 型態）、`upfront_field`
   （UF → 畫面的 Upfront / NotePrice）。舊商品補資料（`legacy_backfill`）、回補 FCN 以外商品（`product_backfill`）用。
@@ -87,7 +87,7 @@ def sheet_dates(record: OrderRecord, fmt: ReferenceFormat) -> dict[int, Any]:
 def sheet_values(found: Stored, empty: str) -> dict[str, Any]:
     """資料庫裡的這檔 → {標準欄位: 值}：商品條件、比價日、標的與四個價格。空值寫法 `empty` 用在 KI NONE、BEN 預設沒有
     KO（#406）、沒有的標的與不需要填的比價日；執行價是核對比的原始執行價（lookback 寫過回顧期初價格時是期初的，#374）。
-    VWAP 還沒回填的價格是 None。評等、風險等級、打勾欄、UF、分公司欄由 `check_source._row` 加。"""
+    VWAP 還沒回填的價格是 None。評等、風險等級、打勾欄、UF、分公司欄由 `check_source.condition_row` 加。"""
     p = found.columns
     no_ki = p["barrier_type"] == NO_KI
     no_ko = p["ko_pct"] is None  # BEN 預設沒有 KO（#406）

@@ -435,7 +435,12 @@ def etf_list(conn: psycopg.Connection, config: ImportConfig) -> frozenset[str]:
     from sp_workflow.eln_whitelist import stored_etfs
 
     listed = stored_etfs(conn)
-    return (config.fallback_etf_underlyings if listed is None else listed) | config.etf_underlyings
+    return config_etfs(config) if listed is None else listed | config.etf_underlyings
+
+
+def config_etfs(config: ImportConfig) -> frozenset[str]:
+    """只看設定檔的 ETF 清單：備用清單加上補充 ETF（資料庫還沒匯入白名單時的 `etf_list`；備援核對不連資料庫，#614）。"""
+    return config.fallback_etf_underlyings | config.etf_underlyings
 
 
 def risk_levels(conn: psycopg.Connection, tdccs: Sequence[str] | None = None) -> dict[str, RiskLevel]:
