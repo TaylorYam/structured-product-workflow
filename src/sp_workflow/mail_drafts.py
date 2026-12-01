@@ -9,7 +9,7 @@
 風險等級寫自算風險等級（#239、ADR 0023，回填的是 RR4）；待算或還沒算過時寫「待確認」，照樣建草稿，結果清單的原因寫出來，
 請寄出前補上（不自動寫 RR4，以免 2026-10-30 以後交易的商品寫錯等級）。
 信件內文是寄信格式範本（Excel，未設定時用內建範本，#279）填好值後貼上的表：摘要、條件、分公司，與每個標的的
-價格表（#620：BBG Code、Initial Price、KO、K、KI）；信件表每一欄的表頭與取值只在 `SUMMARY_COLUMNS`／`TERMS_COLUMNS`／
+價格表（#620：BBG Code、Initial Price、KO、K、KI，KO／K／KI 的表頭附這檔的百分比）；信件表每一欄的表頭與取值只在 `SUMMARY_COLUMNS`／`TERMS_COLUMNS`／
 `PRICE_COLUMNS` 宣告一次，沒有範本時報錯、不退回 HTML 內文（#499）。價格是資料庫的標的價格（核對條件算的）；還沒算出
 的標的價格表留空白，照樣建草稿，結果清單提醒寄出前補上。
 只建草稿、不寄出；同一檔重跑會再建一封；某一檔出錯只影響那一檔。結果寫成 `寄信草稿清單_<日期時間>.xlsx`，
@@ -43,6 +43,7 @@ from sp_workflow.product_record import (
     STRIKE_FIELD,
     invert_upfront,
     missing_fields,
+    plain,
 )
 from sp_workflow.product_store import Stored, read
 from sp_workflow.risk_level import RiskLevel, risk_level_of
@@ -376,10 +377,18 @@ class PriceLine:
 
 @dataclass(frozen=True)
 class PriceColumn:
-    """價格表的一欄：範本上印好的表頭與這個標的要貼的值。"""
+    """價格表的一欄：範本上印好的表頭、這個標的要貼的值，與表頭後面要附的百分比是商品條件的哪一欄。"""
 
     header: str
     value: Callable[[PriceLine], object]
+    pct: str | None = None
+
+    def title(self, product: dict[str, Any]) -> str:
+        """這封信的表頭：附百分比時寫成「KO (100%)」；這檔沒有那個百分比（沒有 KO 的 BEN、沒有 KI）時只寫表頭。"""
+        found = None if self.pct is None else product.get(self.pct)
+        if found is None:
+            return self.header
+        return f"{self.header} ({plain(Decimal(str(found)))}%)"
 
 
 def _price(name: str) -> Callable[[PriceLine], object]:
@@ -398,9 +407,9 @@ PRICE_ROW = 11  # 價格表第一個標的的列；表頭在上一列（範本 A
 PRICE_COLUMNS = (
     PriceColumn("BBG Code", lambda line: line.code),
     PriceColumn("Initial Price", _price("initial")),
-    PriceColumn("KO", _price("ko")),
-    PriceColumn("K", _price("strike")),
-    PriceColumn("KI", _price("ki")),
+    PriceColumn("KO", _price("ko"), "ko_pct"),
+    PriceColumn("K", _price("strike"), "strike_pct"),
+    PriceColumn("KI", _price("ki"), "ki_pct"),
 )
 
 
@@ -427,6 +436,8 @@ def template_values(
     for sheet_row, columns in ((SUMMARY_ROW, SUMMARY_COLUMNS), (TERMS_ROW, TERMS_COLUMNS)):
         for column, spec in enumerate(columns, 1):
             values[(sheet_row, column)] = _com_value(spec.value(row))
+    for column, price_spec in enumerate(PRICE_COLUMNS, 1):  # 價格表表頭每次都寫：附這檔的百分比，自訂範本沒印也有
+        values[(PRICE_ROW - 1, column)] = price_spec.title(product)
     for offset, line in enumerate(prices):
         for column, price_spec in enumerate(PRICE_COLUMNS, 1):
             values[(PRICE_ROW + offset, column)] = _com_value(price_spec.value(line))
@@ -523,8 +534,6 @@ class OutlookDrafter:
         sheet.Range(_PRICE_RANGE).ClearContents()
         for (row, column), value in template_values(tdcc, product, risk_level, prices).items():
             sheet.Cells(row, column).Value = value
-        for column, price_spec in enumerate(PRICE_COLUMNS, 1):  # 表頭也寫，自訂範本沒印也有
-            sheet.Cells(PRICE_ROW - 1, column).Value = price_spec.header
         sheet.Range("A7:P8").ClearContents()
         for column, branch in enumerate(branches, 1):
             if column > 4:

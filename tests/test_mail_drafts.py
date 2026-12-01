@@ -176,6 +176,7 @@ def test_mail_table_shows_the_terms(db, tmp_path: Path, root: Path, out: Path) -
     assert (values[(5, 15)], values[(5, 16)]) == ("EKI", 65.0)  # KI Barrier
     assert drafter.drafts[0].template_branches == ("北區", "南區")
     # 價格表（#620）：BBG Code、Initial Price、KO、K、KI，一個標的一列
+    assert [values[(10, c)] for c in (3, 4, 5)] == ["KO (100%)", "K (80%)", "KI (65%)"]
     assert {k: v for k, v in values.items() if k[0] >= 11} == {
         **dict(zip(((11, c) for c in range(1, 6)), ("AAA UW", 150.5, 150.5, 120.4, 97.825), strict=True)),
         **dict(zip(((12, c) for c in range(1, 6)), ("BBB UN", 80.0, 80.0, 64.0, 52.0), strict=True)),
@@ -206,6 +207,21 @@ def test_price_table_marks_missing_ko_and_ki_with_a_dash() -> None:
     values = template_values(A, sample_template_product(), "RR3", (line,))
 
     assert [values[(11, c)] for c in range(1, 6)] == ["AAA UW", 150.5, "-", 120.4, "-"]
+
+
+@pytest.mark.parametrize(
+    ("terms", "headers"),
+    [
+        ({}, ["KO (100%)", "K (80%)", "KI (60%)"]),
+        ({"ko_pct": D("102.5"), "strike_pct": D("72.50"), "ki_pct": D("55")}, ["KO (102.5%)", "K (72.5%)", "KI (55%)"]),
+        ({"ko_pct": None, "ki_pct": None}, ["KO", "K (80%)", "KI"]),
+    ],
+)
+def test_price_table_headers_show_the_percentages(terms: dict, headers: list[str]) -> None:
+    """#620：KO、K、KI 的表頭附這檔的百分比（去掉多餘的 0）；沒有 KO 或 KI 時只寫表頭。"""
+    values = template_values(A, {**sample_template_product(), **terms}, "RR3")
+
+    assert [values[(10, c)] for c in range(1, 6)] == ["BBG Code", "Initial Price", *headers]
 
 
 @pytest.mark.parametrize(

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from sp_workflow.mail_drafts import BUNDLED_MAIL_TEMPLATE, PRICE_COLUMNS, OutlookDrafter, PriceLine
+from sp_workflow.mail_drafts import BUNDLED_MAIL_TEMPLATE, OutlookDrafter, PriceLine
 
 DATE_COLUMNS = {
     2: "trade_date",
@@ -21,7 +21,8 @@ DATE_COLUMNS = {
     4: "final_valuation_date",
     5: "maturity_date",
 }
-PRICE_HEADERS = {(10, c): column.header for c, column in enumerate(PRICE_COLUMNS, 1)}  # 價格表表頭每次都寫（#620）
+# 價格表表頭每次都寫，KO、K、KI 附這檔的百分比（#620）
+PRICE_HEADERS = {(10, c): h for c, h in enumerate(("BBG Code", "Initial Price", "KO (100%)", "K (80%)", "KI (60%)"), 1)}
 
 
 def sample_template_product() -> dict:
@@ -145,6 +146,8 @@ def test_template_cells_are_filled_from_the_declared_columns(tmp_path: Path) -> 
         **{(7, c): f"分公司 {c}" for c in range(1, 6)},
         **{(8, c): b for c, b in enumerate(branches, 1)},
         **PRICE_HEADERS,
+        (10, 3): "KO",  # BEN 沒有 KO、也沒有 KI：只寫表頭
+        (10, 5): "KI",
     }
 
 
