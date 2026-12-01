@@ -65,6 +65,15 @@ flowchart LR
 - 首次試行資料搬遷需明確決定保留內容，不能把虛構資料誤當正式資料。切換時停止舊端寫入、備份還原、驗證資料及文件，再切換連線；切換後只有一份正式寫入來源。
 - 公司伺服器承載後不再依賴個人電腦；若暫用個人桌機，關機仍中斷服務。未來可由共同流程服務統一授權與併發控制，實際介面尚未選定。不直接把資料庫連接埠暴露到網際網路。
 
+### 備援核對（維護者不在時）
+
+資料庫目前只在維護者的電腦上。維護者不在時，其他作業人員用不連資料庫的備援核對（[ADR 0035](adr/0035-database-free-backup-check.md)、路線圖 #611）：一天一份的備援檔（Excel）取代資料庫當條件來源，只做準備、核對、放回、寄信草稿；作業說明見 [README](../README.md)「備援核對」。
+
+- 部署：打包成不必安裝的執行檔資料夾放公槽（[README](../README.md)「備援核對打包與發佈」，#612）；作業人員的電腦不裝 Python、PostgreSQL，不跑 `setup_panel.cmd`。只從 `main` 發佈，保留目前與上一版；每個人的設定與核對紀錄放在自己的 `%APPDATA%\FCN備援核對\`。公司電腦能否從公槽執行仍待實測（#612）。
+- 資料：備援核對不寫資料庫，資料庫仍是唯一的正式紀錄；不做備援結果匯入資料庫。備援留下的只有備援檔、核對結果檔、放回清單、寄信草稿清單與本機核對紀錄。
+- 回來後：維護者照平常流程重跑那幾天（每日匯入回補只匯交易明細＋回補股價 CSV → 匯入起單資料 → 準備 → 資料庫來源核對、回填並鎖住 → 放回 → 批次登記已寄出）。重跑之前，進度、比價、出場清單與曝險都不含那幾天的商品。重跑走得通由 `tests/checker/test_backup_rerun.py` 驗證（#618）。
+- 信箱與評等：備援檔的兩個隱藏分頁是資料庫的人工副本，由維護者在改資料庫的同一天抄到公槽上的備援檔範本（README「備援核對」；誰負責仍待使用者確認，見[待定事項](open-questions.md)）。
+
 ### 時間軸與分析
 
 案件逐步累積：Order／建檔 → 收件 → 文件準備 → 核對／人工覆核 → 確認歸檔與回填 → 等待庫存 → 郵件準備／寄送。保存事件歷史而非只覆蓋目前狀態，文件修訂產生新版本與新核對 run。狀態名稱及完成門檻尚待定。
@@ -114,6 +123,15 @@ Use independent development and operational databases with matching major versio
 Store relative document paths and hashes. Never synchronize live data directories through Git. Use supported PostgreSQL backup/restore methods; consistent backups may be stored on the share with access control and restore exercises. During initial migration explicitly select retained pilot data, stop old writes, back up/restore, validate records and files, then switch clients to one authoritative write location. Routine deployments never replace operational data with development data.
 
 A company-managed host removes dependence on a personal computer; a temporary personal host must remain online. A shared workflow service is a recommended future authorization/concurrency mechanism, not a selected interface. Do not expose database ports directly to the internet. Desktop Word/Outlook dependencies require separate deployment evaluation.
+
+### Backup check (while the maintainer is away)
+
+The database currently lives only on the maintainer's computer. While the maintainer is away, other operators use the database-free backup check ([ADR 0035](adr/0035-database-free-backup-check.md), roadmap #611): a daily backup workbook (Excel) replaces the database as the term source, for preparation, checking, returning, and mail drafts only; the operator guide is the [README](../README.md) section "Backup check".
+
+- Deployment: packaged as a no-install executable folder on the shared drive ([README](../README.md) "Backup check packaging and release", #612); operators' computers install neither Python nor PostgreSQL and do not run `setup_panel.cmd`. Releases come only from `main`, the current and previous versions are kept, and each person's settings and check records stay in their own `%APPDATA%\FCN備援核對\`. Whether company computers can run it from the shared drive is still to be tested (#612).
+- Data: the backup check writes nothing to the database, which stays the only record of truth; backup results are never imported. What remains of a backup day is the backup workbook, the result workbook, the return list, the mail-draft list, and the local check record.
+- After returning: the maintainer reruns those days through the normal workflow (daily-import backfill with trade rows only plus the price CSV → order sheet import → preparation → checking from the database with backfill and lock → return → batch 已寄出 mark). Until then progress, observation, the exit list, and exposure lack those days' products. `tests/checker/test_backup_rerun.py` verifies the rerun works (#618).
+- Mailbox and ratings: the backup workbook's two hidden sheets are hand-kept copies of the database; the maintainer copies database changes into the backup workbook template on the shared drive on the day they are made (README "Backup check"; who is responsible still awaits the user's confirmation, see [open questions](open-questions.md)).
 
 ### Timeline and analysis
 
