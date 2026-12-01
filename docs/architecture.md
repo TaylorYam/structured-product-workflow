@@ -58,12 +58,13 @@ flowchart TD
 
 ### 備援核對入口（`sp_workflow.backup_app`）
 
-維護者不在、沒有資料庫時的另一個入口（`spw-backup`，[ADR 0035](adr/0035-database-free-backup-check.md)、#615）：同一個外殼（`sp_workflow.app` 的頁首、步驟欄、視窗大小）與同一組分頁，只放「1 準備」「2 核對」「3 放回」，沒有「維護」「分析」選單；正式的 FCN Workflow 視窗不變。標題與頁首寫「FCN 備援核對（不寫資料庫）」。頁首多一列「備援檔」，選過的檔記在 `--install-root` 底下的 `.local/`。
+維護者不在、沒有資料庫時的另一個入口（`spw-backup`，[ADR 0035](adr/0035-database-free-backup-check.md)、#615）：同一個外殼（`sp_workflow.app` 的頁首、步驟欄、視窗大小）與同一組分頁，只放「1 準備」「2 核對」「3 放回」「4 寄信草稿」（#617），沒有「維護」「分析」選單；正式的 FCN Workflow 視窗不變。標題與頁首寫「FCN 備援核對（不寫資料庫）」。頁首多一列「備援檔」，選過的檔記在 `--install-root` 底下的 `.local/`。
 
 - 資料庫登入換成永遠沒有連線設定的 `NoDatabase`：不讀 `.env`、不問密碼，準備、放回照現行做、不留步驟紀錄。
 - 核對頁（`fcn_checker.panel.CheckTab`，外殼給 `fixed_source`）的條件來源固定是 `BackupChoice`：`DatabaseSource` 的備援實作，載入預覽時用選的備援檔建 `backup_source.BackupSource` 算條件（#614），沒選時提示先選；換備援檔時核對頁清除預覽與結果（`condition_source_changed`），讀取後備援檔被改過由來源快照擋下（同其他來源）。存檔照舊存進批次資料夾，寫回是 `NO_WRITE_BACK`。
 - 條件來源可以帶給作業人員看的補充說明（`ConditionSource.notes`）：備援檔來源寫風險等級待算的原因，核對頁的狀態列與 `fcn-batch --backup` 照原樣顯示，不影響核對。
-- 放回頁沒有「回填通用」（要連資料庫，#616 改讀核對結果檔），也沒有下一步寄信草稿（#617）。打包放公槽是 #612 的第二步。
+- 放回頁沒有「回填通用」（要連資料庫，#616 改讀核對結果檔）；放回完成後把通過的 TDCC 連同放回用的核對結果檔帶到寄信草稿頁。打包放公槽是 #612 的第二步。
+- 寄信草稿頁（`BackupMailTab`，繼承正式視窗的 `tabs.mail.MailDraftTab`）：寄信條件、收件人與副本規則、範本填值、結果清單只在 `mail_drafts` 一份（`draft_from`）。讀資料是小接口 `MailSource`（整批的 `MailBatch`：信箱、結果清單「資料來源」頁的列；每檔的 `MailFacts`：商品欄位、分公司、FC 名字、風險等級、不支援的商品），正式視窗讀資料庫（`DatabaseMail`），備援讀核對結果檔「回填後」與備援檔（`backup_mail.BackupMail`：表 → 資料庫欄用 `reference_values.sheet_columns`，「回填後」沒有的欄取起單建檔，風險等級用 `backup_source.risk_of` 在備援檔重算）。信箱沒有固定副本時由來源決定（`no_fixed_cc`）：資料庫整批不做，備援每檔待處理、原因寫進結果清單。
 
 ### 產品擴充
 
@@ -109,12 +110,13 @@ Analysis and UI helpers: the market brief `sp_workflow.market_brief` (#467, #471
 
 ### Backup check entry (`sp_workflow.backup_app`)
 
-A second entry point for when the maintainer is away and there is no database (`spw-backup`, [ADR 0035](adr/0035-database-free-backup-check.md), #615): the same shell (`sp_workflow.app`'s header, step sidebar, and window size) and the same tabs, but only "1 準備", "2 核對", and "3 放回", with no 維護 or 分析 menu; the regular FCN Workflow window is unchanged. The title and header read 「FCN 備援核對（不寫資料庫）」. The header has an extra 「備援檔」 row, and the chosen workbook is remembered in `.local/` under `--install-root`.
+A second entry point for when the maintainer is away and there is no database (`spw-backup`, [ADR 0035](adr/0035-database-free-backup-check.md), #615): the same shell (`sp_workflow.app`'s header, step sidebar, and window size) and the same tabs, but only "1 準備", "2 核對", "3 放回", and "4 寄信草稿" (#617), with no 維護 or 分析 menu; the regular FCN Workflow window is unchanged. The title and header read 「FCN 備援核對（不寫資料庫）」. The header has an extra 「備援檔」 row, and the chosen workbook is remembered in `.local/` under `--install-root`.
 
 - The database login is `NoDatabase`, which never has connection settings: it reads no `.env` and asks for no password, and preparation and returning work as today without step records.
 - The check tab (`fcn_checker.panel.CheckTab`, given `fixed_source` by the shell) always uses `BackupChoice` as its condition source: the backup implementation of `DatabaseSource`, which builds a `backup_source.BackupSource` from the chosen workbook when the preview loads (#614) and asks for a workbook when none is chosen. Choosing another workbook clears the check tab's preview and results (`condition_source_changed`), and a workbook changed after reading is caught by the source snapshot as with other sources. Saving still goes into the batch folder, and the write-back is `NO_WRITE_BACK`.
 - A condition source can carry notes for the operator (`ConditionSource.notes`): the backup source lists why a risk level is pending, and the check tab's status line and `fcn-batch --backup` show them as they are, without affecting the check.
-- The return tab has no 「回填通用」 (it needs the database; #616 moves it to the result workbook) and no next step to mail drafts (#617). Packaging for the shared drive is #612's second step.
+- The return tab has no 「回填通用」 (it needs the database; #616 moves it to the result workbook); after a return it passes the passed TDCCs, with the result workbook used for the return, to the mail-draft tab. Packaging for the shared drive is #612's second step.
+- The mail-draft tab (`BackupMailTab`, a subclass of the regular window's `tabs.mail.MailDraftTab`): the drafting rules, recipient and CC rules, template values, and the draft list exist once in `mail_drafts` (`draft_from`). Reading goes through a small `MailSource` interface (per batch a `MailBatch`: the mailbox and the rows of the list's 「資料來源」 sheet; per product a `MailFacts`: product columns, branches, FC names, risk level, unsupported product); the regular window reads the database (`DatabaseMail`), the backup reads the result workbook's 回填後 sheet and the backup workbook (`backup_mail.BackupMail`: sheet-to-database columns through `reference_values.sheet_columns`, columns 回填後 lacks from 起單建檔, and the risk level recalculated from the backup workbook with `backup_source.risk_of`). A mailbox without any fixed CC is the source's call (`no_fixed_cc`): the database stops the whole batch, the backup marks each product pending with the reason in the draft list.
 
 ### Product expansion
 

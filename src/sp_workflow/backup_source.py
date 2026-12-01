@@ -36,7 +36,7 @@ BBG_DATA 的取價日沒有晚於 Strike date（備援檔是交易當天的；�
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -195,12 +195,19 @@ def _opening_prices(strike_date: dt.date | None, underlyings: Sequence[str | Non
 
 def _risk(found: Stored, book: BackupBook, config: ImportConfig) -> RiskLevel:
     """風險等級：同一個 `assess`；波動率取備援檔的 BBG_DATA、評等取評等分頁、ETF 只看設定檔（模組說明）。"""
-    p = found.columns
-    trade_date = p["trade_date"]
+    trade_date = found.columns["trade_date"]
     assert isinstance(trade_date, dt.date)  # import_columns 已擋下空白（必填）
-    terms = RiskTerms(
-        found.tdcc, issuer_code(found.tdcc, str(p["issuer"]), config), trade_date, p["tenor_months"], found.underlyings
-    )
+    return risk_of(found.tdcc, found.columns, trade_date, book, config)
+
+
+def risk_of(
+    tdcc: str, columns: Mapping[str, object], trade_date: dt.date, book: BackupBook, config: ImportConfig
+) -> RiskLevel:
+    """一檔商品條件的欄（交易日、發行機構、天期、標的）在這份備援檔算的風險等級（核對與備援的寄信草稿，#617，用同一個）。
+    上手代號先看 TDCC 前三碼（`issuer_code`），所以沒有發行機構欄時照樣算得出來。"""
+    underlyings = tuple(columns.get(f"underlying_{n}") for n in range(1, 6))
+    issuer = issuer_code(tdcc, str(columns.get("issuer") or ""), config)
+    terms = RiskTerms(tdcc, issuer, trade_date, columns.get("tenor_months"), underlyings)
     actual = book.prices.price_date
     day = min(actual, trade_date)  # 比交易日晚的 BBG_DATA 當成交易日那一份（ADR 0035 已知差一天）
     volatilities = {(day, code): Volatility(price.volatility_200d) for code, price in book.prices.rows.items()}
@@ -272,7 +279,7 @@ def fill_generic(source: Path, result: Path, backup: Path, target: Path, paths: 
     except IngestionError as exc:
         raise GenericBackfillError(f"{str(exc).splitlines()[0]}，整份不處理") from exc
     except BackupBookError as exc:
-        raise GenericBackfillError(f"{_book_problem(exc, backup)}，整份不處理") from exc
+        raise GenericBackfillError(f"{book_problem(exc, backup)}，整份不處理") from exc
     except ImportConfigError as exc:
         raise GenericBackfillError(f"{exc}，整份不處理") from exc
     except OSError as exc:
@@ -281,7 +288,7 @@ def fill_generic(source: Path, result: Path, backup: Path, target: Path, paths: 
     return backfill(ResultFileValues(result, fmt, later_strikes(book, config)), source, target, fmt)
 
 
-def _book_problem(exc: BackupBookError, backup: Path) -> str:
+def book_problem(exc: BackupBookError, backup: Path) -> str:
     """`read_backup` 的訊息給作業人員看：完整路徑只留檔名，去掉結尾的「整份不讀」（呼叫端接「整份不處理」）。"""
     text = str(exc)
     for full in {str(backup), str(backup.resolve())}:

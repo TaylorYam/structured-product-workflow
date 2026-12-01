@@ -1,6 +1,7 @@
-"""FCN 備援核對視窗（#615、ADR 0035、路線圖 #611）：維護者不在、沒有資料庫時，其他作業人員用當天的備援檔做準備、核對、放回。
+"""FCN 備援核對視窗（#615、#617、ADR 0035、路線圖 #611）：維護者不在、沒有資料庫時，其他作業人員用當天的備援檔做準備、
+核對、放回、寄信草稿。
 
-和正式的 FCN Workflow（`sp_workflow.app`）同一個外殼與分頁，只放三步，沒有「維護」「分析」選單，正式視窗不變：
+和正式的 FCN Workflow（`sp_workflow.app`）同一個外殼與分頁，只放四步，沒有「維護」「分析」選單，正式視窗不變：
 - 視窗標題與頁首寫「FCN 備援核對（不寫資料庫）」，和正式視窗分得開。
 - 最上方兩列：根目錄（同正式視窗）與備援檔。選過的備援檔記在 `--install-root` 底下的 `.local/`（同上次選的資料夾；
   打包後是每個人本機的使用者資料夾，見 #612）。
@@ -8,7 +9,9 @@
   載入預覽會提示先選；換備援檔時預覽與結果失效（同換檔）；讀不了或格式不對時顯示備援檔讀取（#613）的訊息。
   存檔照舊存進批次資料夾，不寫回資料庫（畫面寫 `NO_WRITE_BACK`）。風險等級待算的原因寫在核對頁的狀態列。
 - 準備、放回照現行，但從不登入資料庫（`NoDatabase`）：不讀 `.env`、不問密碼、不留步驟紀錄。
-- 放回頁沒有「回填通用」（要連資料庫；改讀核對結果檔在 #616），也沒有下一步寄信草稿（#617）。
+- 放回頁沒有「回填通用」（要連資料庫）；放回完成後把通過的 TDCC 連同放回用的核對結果檔帶到寄信草稿頁（同正式視窗）。
+- 寄信草稿頁（`BackupMailTab`，#617）：寄信條件、收件人與副本、範本填值同正式視窗，商品資料讀核對結果檔「回填後」，
+  FC 與信箱讀最上方的備援檔（`backup_mail`）；範本用內建的，只建草稿、不寄出。
 """
 
 from __future__ import annotations
@@ -36,11 +39,12 @@ from fcn_checker.ui import (
 )
 from sp_workflow import usage_log
 from sp_workflow.app import StepSidebar, WindowSize, _memory_under, _style_shell, batch_folder, parse_args
+from sp_workflow.backup_mail import create_backup_drafts
 from sp_workflow.backup_source import NO_WRITE_BACK, BackupSource
 from sp_workflow.local_settings import FolderMemory
 from sp_workflow.preparation import PrepareReceipt
-from sp_workflow.returning import ReturnReceipt
 from sp_workflow.tabs.base import BackgroundFactory, DatabaseLogin, RootFolder
+from sp_workflow.tabs.mail import MailDraftTab
 from sp_workflow.tabs.prepare import PrepareTab
 from sp_workflow.tabs.returning import ReturnTab
 
@@ -54,7 +58,7 @@ if TYPE_CHECKING:
 BACKUP_TITLE = "FCN 備援核對（不寫資料庫）"
 BACKUP_KEY = "backup_book"  # 上次選的備援檔（記在 .local/ 的上次選的資料夾紀錄）
 WINDOW_FILE = "backup_window.json"  # 視窗大小；和正式視窗的分開記
-STEP_GROUPS = (("備援流程", 3),)
+STEP_GROUPS = (("備援流程", 4),)
 MISSING_BACKUP = "請先在視窗最上方按「選擇…」選當天的備援檔，再載入預覽。"
 CHECK_DESCRIPTION = (
     "選這批 PDF（同一檔商品的 _TS 與 _IIS 一起選），核對條件從視窗最上方選的備援檔算；先載入預覽確認每份對到的條件，"
@@ -110,18 +114,81 @@ class BackupChoice:
 
 
 class BackupReturnTab(ReturnTab):
-    """放回頁：照現行放回；沒有「回填通用」（要連資料庫）與下一步寄信草稿（備援視窗還沒有寄信草稿）。"""
+    """放回頁：照現行放回，完成後把通過的 TDCC 帶到寄信草稿頁（同正式視窗）；沒有「回填通用」（要連資料庫）。"""
+
+    MAIL_PAGE = "4 寄信草稿"
 
     def __init__(self, notebook: ttk.Notebook, memory: FolderMemory, db: DatabaseLogin, **kwargs) -> None:
-        super().__init__(notebook, memory, db, on_returned=lambda _tdccs: False, on_next=lambda: None, **kwargs)
+        super().__init__(notebook, memory, db, **kwargs)
         self.generic_button.pack_forget()
 
-    def _hand_off(self, receipt: ReturnReceipt) -> str:
-        """完成訊息的最後一句：通過的筆數（沒有寄信草稿頁可以帶入）。"""
-        passed = {o.tdcc for o in receipt.outcomes if not o.blocked and not o.pending}
-        if not passed:
-            return "沒有通過的 TDCC（TS、IIS 都用標準檔名放回或已在）。"
-        return f"通過的 TDCC（TS、IIS 都用標準檔名放回或已在）共 {len(passed)} 筆。"
+
+class BackupMailTab(MailDraftTab):
+    """寄信草稿頁（#617）：同正式視窗的寄信草稿，商品資料讀核對結果檔「回填後」、FC 與信箱讀視窗最上方的備援檔
+    （`backup_mail`）。不連資料庫、不讀 `.env`（範本用內建的）、不留步驟紀錄；只建草稿，不寄出。"""
+
+    READY_TEXT = (
+        "貼上核對通過的 TDCC，選核對結果檔與結果清單位置，按「建立草稿」（在最上方的根目錄底下找商品資料夾，"
+        "FC 與信箱讀最上方的備援檔）。只建草稿，不會寄出。"
+    )
+    DESCRIPTION = "依核對結果檔的商品資料、備援檔的承作 FC 與信箱，在 Outlook 建 TS／IIS 寄信草稿；只建草稿，不會寄出、不寫資料庫。"
+    RETURN_PAGE = "3 放回"
+
+    def __init__(
+        self,
+        notebook: ttk.Notebook,
+        memory: FolderMemory,
+        db: DatabaseLogin,
+        root_folder: RootFolder,
+        choice: BackupChoice,
+        config_paths: Callable[[], ConfigPaths],
+        **kwargs,
+    ) -> None:
+        self.choice = choice
+        self.config_paths = config_paths
+        self.result_var = tk.StringVar()
+        super().__init__(notebook, memory, db, root_folder, **kwargs)
+
+    def _more_fields(self, body: ttk.Frame, row: int) -> int:
+        return self.field(body, row, "核對結果檔", self.result_var, self._ask_result, "商品資料讀這份的「回填後」")
+
+    def _ask_result(self) -> str:
+        current = self.result_var.get().strip()
+        return filedialog.askopenfilename(
+            parent=self.master,
+            title="選擇核對結果檔",
+            initialdir=str(Path(current).parent) if current else None,
+            filetypes=[("Excel", "*.xlsx"), ("全部檔案", "*.*")],
+        )
+
+    def receive_returned(self, tdccs: Sequence[str], result: str) -> bool:
+        """放回完成：帶入通過的 TDCC，帶入了才連同放回用的核對結果檔一起帶入；回傳是否帶入。"""
+        if not self.receive_tdccs(tdccs):
+            return False
+        if result.strip():
+            self.result_var.set(result.strip())
+        return True
+
+    def start(self) -> None:
+        text = self.tdcc_text.get("1.0", tk.END)
+        paths = self.root_folder.with_output(self.out_var, "結果清單位置")
+        if paths is None:
+            return
+        root, out = paths
+        result_text, backup = self.result_var.get().strip(), self.choice.path
+        if not result_text:
+            messagebox.showerror(BACKUP_TITLE, "請先選擇核對結果檔（商品資料讀它的「回填後」）。", parent=self.master)
+            return
+        if backup is None:
+            messagebox.showerror(BACKUP_TITLE, "請先在視窗最上方按「選擇…」選當天的備援檔。", parent=self.master)
+            return
+        result, config = Path(result_text), self.config_paths()
+        self.runner.run_local(
+            lambda: create_backup_drafts(text, root, out, result, backup, config),
+            "建立草稿中…（在根目錄底下搜尋商品資料夾）",
+            lambda receipt: self.show_receipt(receipt, f"備援檔：{backup.name}；核對結果檔：{result.name}。"),
+            before=lambda: self.memory.remember(mail_out=str(out)),
+        )
 
 
 def _style_backup(master: tk.Misc) -> None:
@@ -130,7 +197,7 @@ def _style_backup(master: tk.Misc) -> None:
 
 
 class BackupWindow:
-    """備援核對的整個視窗：頁首兩列（根目錄、備援檔）、步驟欄與準備、核對、放回三頁。"""
+    """備援核對的整個視窗：頁首兩列（根目錄、備援檔）、步驟欄與準備、核對、放回、寄信草稿四頁。"""
 
     def __init__(
         self,
@@ -193,16 +260,32 @@ class BackupWindow:
         self.check.add_next_step("下一步：放回 →", lambda: self.notebook.select(self.returning.frame))
         self.notebook.add(self.check, text="核對")
         self.returning = BackupReturnTab(
-            self.notebook, memory, self.db, config_paths=lambda: self.session.paths, background=background
+            self.notebook,
+            memory,
+            self.db,
+            on_returned=lambda tdccs: self.mail.receive_returned(tdccs, self.returning.result_var.get()),
+            on_next=lambda: self.notebook.select(self.mail.frame),
+            config_paths=lambda: self.session.paths,
+            background=background,
+        )
+        self.mail = BackupMailTab(
+            self.notebook,
+            memory,
+            self.db,
+            self.root_folder,
+            choice,
+            lambda: self.session.paths,
+            background=background,
         )
         tabs = self.notebook.tabs()
         for number, tab in enumerate(tabs, 1):
             self.notebook.tab(tab, text=f"{number} {self.notebook.tab(tab, 'text')}")
-        self.pages = (self.prepare, self.returning)
+        self.pages = (self.prepare, self.returning, self.mail)
         for page, tab in (
             (self.prepare.frame, self.prepare),
             (self.check, self.check),
             (self.returning.frame, self.returning),
+            (self.mail.frame, self.mail),
         ):
             tab.show_step(f"步驟 {self.notebook.index(page) + 1}／{len(tabs)}")
         self.sidebar = StepSidebar(body, self.notebook, pixels, STEP_GROUPS)

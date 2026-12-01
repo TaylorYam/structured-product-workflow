@@ -298,16 +298,18 @@ DELETE FROM mailbox.person WHERE name = 'Amy';  -- 她的別名會一起刪除
 
 ### 備援核對
 
-維護者不在、沒有資料庫時，其他作業人員用當天的[備援檔](docs/backup-workbook.md)做準備、核對、放回（[ADR 0035](docs/adr/0035-database-free-backup-check.md)、[#615](https://github.com/TaylorYam/structured-product-workflow/issues/615)）。全程不連資料庫：沒有 `.env`、沒有 PostgreSQL 也能開，不問密碼、不留步驟紀錄。
+維護者不在、沒有資料庫時，其他作業人員用當天的[備援檔](docs/backup-workbook.md)做準備、核對、放回、寄信草稿（[ADR 0035](docs/adr/0035-database-free-backup-check.md)、[#615](https://github.com/TaylorYam/structured-product-workflow/issues/615)、[#617](https://github.com/TaylorYam/structured-product-workflow/issues/617)）。全程不連資料庫：沒有 `.env`、沒有 PostgreSQL 也能開，不問密碼、不留步驟紀錄。
 
 開啟：作業人員雙擊公槽上打包好的執行檔（打包見下面，入口換成備援核對是 [#612](https://github.com/TaylorYam/structured-product-workflow/issues/612) 的第二步）；開發時用指令 `spw-backup`（參數同 `spw-panel`，例：`spw-backup --install-root <資料夾>`，上次選的資料夾、備援檔與視窗大小記在它底下的 `.local/`，核對紀錄寫在它底下的 `runtime/核對紀錄/`）。
 
-1. 視窗標題與頁首寫「FCN 備援核對（不寫資料庫）」，只有「1 準備」「2 核對」「3 放回」三步，沒有「維護」「分析」選單；正式的 FCN Workflow 視窗不變。
+1. 視窗標題與頁首寫「FCN 備援核對（不寫資料庫）」，只有「1 準備」「2 核對」「3 放回」「4 寄信草稿」四步，沒有「維護」「分析」選單；正式的 FCN Workflow 視窗不變。
 2. 頁首兩列：根目錄（同正式視窗）與「備援檔」。按備援檔旁的「選擇…」選當天的備援檔；還沒選時旁邊用紅字提醒。
 3. 「1 準備」「3 放回」照正式視窗的做法。準備完按「下一步：核對 →」，這批 PDF 已經帶入核對頁。
 4. 「2 核對」的條件來源固定是備援檔，沒有「資料庫」選項：沒選備援檔時載入預覽會提示先選；換了備援檔，預覽與核對結果清掉，要重新載入。備援檔讀不了或格式不對時，狀態列寫出備援檔的問題（缺哪個分頁、表頭不對…）。風險等級待算的原因（RR 轉人工覆核）寫在狀態列，備援檔補齊後重新載入預覽。
 5. 按「儲存核對結果…」：PDF 都在同一個批次資料夾時直接存進去（檔名以 `參考條件表_備援` 開頭），畫面寫「備援核對不寫回資料庫」。按「下一步：放回 →」，放回頁已帶入這份核對結果檔與批次資料夾；「_待確認」與錯訊檔同正式視窗。
-6. 放回頁沒有「回填通用」，也還沒有寄信草稿。維護者回來後照平常流程重跑那幾天（每日匯入回補、起單資料、同一批 PDF 再核對、批次登記已寄出）。
+6. 放回頁沒有「回填通用」。放回完成後，通過的 TDCC 連同放回用的核對結果檔帶到「4 寄信草稿」（同正式視窗，不切頁、不自動開始）。
+7. 「4 寄信草稿」：選結果清單位置（核對結果檔已帶入，也可以按「選擇…」換），按「建立草稿」。寄信條件、收件人與副本、信裡的表都同正式視窗的「6 寄信草稿」，只是資料來源不同、不連資料庫：商品資料與分公司讀核對結果檔「回填後」那一列（發行日、ISIN 是核對回填的值；「回填後」沒有的配息門檻等欄取備援檔起單建檔），FC1、FC2 讀備援檔的交易明細，收件人與固定副本讀備援檔的信箱分頁，風險等級用核對時同一個算法在備援檔重算（「回填後」沒有風險等級欄），寄信格式範本用內建的。核對結果檔「回填後」沒有這檔（沒通過）、FC 名字對不到信箱、信箱分頁沒有任何固定副本時，那一檔標「待處理」、原因寫進結果清單，其他檔照常。結果清單的「資料來源」頁寫備援檔與核對結果檔的檔名（取代「最近一次每日匯入」）。只建 Outlook 草稿、不寄出，不留步驟紀錄。
+8. 維護者回來後照平常流程重跑那幾天（每日匯入回補、起單資料、同一批 PDF 再核對、批次登記已寄出）。
 
 ### 備援核對打包（試驗）
 
@@ -637,16 +639,18 @@ Usage log ([#479](https://github.com/TaylorYam/structured-product-workflow/issue
 
 ### Backup check
 
-When the maintainer is away and there is no database, other operators use that day's [backup workbook](docs/backup-workbook.md) to prepare, check, and return ([ADR 0035](docs/adr/0035-database-free-backup-check.md), [#615](https://github.com/TaylorYam/structured-product-workflow/issues/615)). It never connects to the database: it opens without `.env` or PostgreSQL, asks for no password, and leaves no step records.
+When the maintainer is away and there is no database, other operators use that day's [backup workbook](docs/backup-workbook.md) to prepare, check, return, and make mail drafts ([ADR 0035](docs/adr/0035-database-free-backup-check.md), [#615](https://github.com/TaylorYam/structured-product-workflow/issues/615), [#617](https://github.com/TaylorYam/structured-product-workflow/issues/617)). It never connects to the database: it opens without `.env` or PostgreSQL, asks for no password, and leaves no step records.
 
 Opening: operators double-click the packaged executable on the shared drive (packaging is below; switching the package to the backup check is [#612](https://github.com/TaylorYam/structured-product-workflow/issues/612)'s second step). During development run `spw-backup` (same options as `spw-panel`, for example `spw-backup --install-root <folder>`; the last chosen folders, the backup workbook, and the window size are remembered in its `.local/`, and check records go to its `runtime/核對紀錄/`).
 
-1. The window title and header read 「FCN 備援核對（不寫資料庫）」 (backup check, writes no database). There are only three steps, 「1 準備」, 「2 核對」, and 「3 放回」, and no 維護 or 分析 menu; the regular FCN Workflow window is unchanged.
+1. The window title and header read 「FCN 備援核對（不寫資料庫）」 (backup check, writes no database). There are only four steps, 「1 準備」, 「2 核對」, 「3 放回」, and 「4 寄信草稿」, and no 維護 or 分析 menu; the regular FCN Workflow window is unchanged.
 2. The header has two rows: the root folder (as in the regular window) and 「備援檔」. Press 「選擇…」 beside it to choose that day's backup workbook; until one is chosen, a red note beside it says so.
 3. 「1 準備」 and 「3 放回」 work as in the regular window. After preparing, press 「下一步：核對 →」; the batch's PDFs are already on the check tab.
 4. 「2 核對」 always takes its terms from the backup workbook and has no 「資料庫」 option: loading the preview without a workbook asks you to choose one first, and choosing another workbook clears the preview and results so you reload. When the workbook cannot be read or has the wrong layout, the status line shows the workbook problem (which sheet is missing, wrong headers…). Why a risk level is pending (RR goes to manual review) is shown in the status line; fill in the backup workbook and reload the preview.
 5. Press 「儲存核對結果…」: when the PDFs are all in one batch folder the result goes straight there (named starting with `參考條件表_備援`), and the screen says 「備援核對不寫回資料庫」 (the backup check writes nothing back to the database). Press 「下一步：放回 →」; the return tab already has this result workbook and the batch folder. 「_待確認」 files and error-message files work as in the regular window.
-6. The return tab has no 「回填通用」, and there are no mail drafts yet. When the maintainer returns, those days are rerun through the normal workflow (daily-import backfill, order data, checking the same PDFs again, and the batch 已寄出 mark).
+6. The return tab has no 「回填通用」. After a return, the passed TDCCs and the result workbook used for the return go to 「4 寄信草稿」 (as in the regular window, without switching tabs or starting anything).
+7. 「4 寄信草稿」: choose where the draft list goes (the result workbook is already filled in; 「選擇…」 picks another) and press 「建立草稿」. The drafting rules, recipients and CC, and the tables in the mail are the same as the regular window's 「6 寄信草稿」; only the data source differs, with no database: product terms and branches come from the result workbook's 回填後 row (issue date and ISIN are the checker's backfilled values; columns 回填後 lacks, such as the coupon barrier, come from the backup workbook's 起單建檔), FC1 and FC2 from the backup workbook's trade sheet, recipients and fixed CC from its 信箱 sheet, the risk level is recalculated from the backup workbook with the checker's own calculation (回填後 has no risk-level column), and the built-in mail template is used. A product missing from 回填後 (not passed), an FC name not in the mailbox, or a 信箱 sheet without any fixed CC marks that product 「待處理」 with the reason in the draft list; the rest go on. The draft list's 「資料來源」 sheet names the backup workbook and the result workbook (instead of the latest daily import). It only creates Outlook drafts, sends nothing, and leaves no step records.
+8. When the maintainer returns, those days are rerun through the normal workflow (daily-import backfill, order data, checking the same PDFs again, and the batch 已寄出 mark).
 
 ### Backup check packaging (pilot)
 

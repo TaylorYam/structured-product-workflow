@@ -176,29 +176,13 @@ class ResultFileValues:
         self.strikes = strikes
 
     def read(self, tdccs: Sequence[str]) -> dict[str, FillValues | str]:
-        sheet = self._sheet()
+        sheet = result_sheet(self.path, self.fmt)
         out: dict[str, FillValues | str] = {}
         for tdcc in tdccs:
             found = [self._values(record) for record in sheet.find(tdcc)]
             if found:
                 out[tdcc] = found[0] if all(v == found[0] for v in found) else RESULT_REPEATED
         return out
-
-    def _sheet(self) -> ReferenceSheet:
-        """「回填後」；不是核對結果檔或讀不了時丟 `GenericBackfillError`。"""
-        name = self.path.name
-        if not self.path.is_file():
-            raise GenericBackfillError(f"找不到核對結果檔 {name}，整份不處理")
-        try:
-            sheet = load_reference_sheet(self.path, self.fmt)
-        except IngestionError as exc:
-            why = str(exc).removesuffix("，整批不核對")
-            raise GenericBackfillError(f"核對結果檔 {name} 讀不了：{why}，整份不處理") from exc
-        if sheet.sheet != FILLED_SHEET:
-            raise GenericBackfillError(
-                f"{name} 的第一張工作表是「{sheet.sheet}」不是「{FILLED_SHEET}」，不像核對結果檔，整份不處理"
-            )
-        return sheet
 
     def _values(self, record: OrderRecord) -> FillValues:
         fmt = self.fmt
@@ -224,6 +208,24 @@ class ResultFileValues:
             self.strikes.get(tdcc),
             notes,
         )
+
+
+def result_sheet(path: Path, fmt: ReferenceFormat) -> ReferenceSheet:
+    """核對結果檔的「回填後」（回填通用與備援的寄信草稿 `backup_mail` 共用）；不是核對結果檔或讀不了時丟
+    `GenericBackfillError`（訊息只寫檔名）。"""
+    name = path.name
+    if not path.is_file():
+        raise GenericBackfillError(f"找不到核對結果檔 {name}，整份不處理")
+    try:
+        sheet = load_reference_sheet(path, fmt)
+    except IngestionError as exc:
+        why = str(exc).removesuffix("，整批不核對")
+        raise GenericBackfillError(f"核對結果檔 {name} 讀不了：{why}，整份不處理") from exc
+    if sheet.sheet != FILLED_SHEET:
+        raise GenericBackfillError(
+            f"{name} 的第一張工作表是「{sheet.sheet}」不是「{FILLED_SHEET}」，不像核對結果檔，整份不處理"
+        )
+    return sheet
 
 
 def backfill_generic(conn: psycopg.Connection, source: Path, target: Path, fmt: ReferenceFormat) -> GenericReceipt:
