@@ -1,8 +1,8 @@
 """備援的寄信草稿（#617、ADR 0035、路線圖 #611）：不連資料庫，`mail_drafts.MailSource` 的備援實作 `BackupMail`。
 
 寄信條件、收件人與副本規則、範本填值、結果清單都在 `mail_drafts`（同正式視窗），這裡只讀資料：
-- 商品欄位與分公司：核對結果檔「回填後」那一列（表 → 資料庫欄的對映用 `reference_values.sheet_columns`；UF、分公司欄
-  不是標準欄位，直接讀格子）。發行日、ISIN 是核對回填的值。「回填後」沒有的欄（配息門檻、KO 降幅、Strike date、
+- 商品欄位、分公司與價格表（#620）：核對結果檔「回填後」那一列（表 → 資料庫欄的對映用 `reference_values.sheet_columns`、
+  `sheet_underlying`；UF、分公司欄不是標準欄位，直接讀格子）。發行日、ISIN、VWAP 價格是核對回填的值。「回填後」沒有的欄（配息門檻、KO 降幅、Strike date、
   發行機構）取備援檔起單建檔照起單資料匯入規則排出的值（`product_terms.import_columns`，同核對）；起單建檔沒有這檔或
   有問題時空白，必填的會寫在原因。
   「回填後」沒有這檔（沒通過核對、或不是這一批的核對結果檔）或同一檔好幾列、值不同時，那一檔待處理。
@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 import openpyxl
 
-from fcn_checker.orders.reference import header_columns, locate, normalize_cell
+from fcn_checker.orders.reference import UNDERLYING_SLOTS, header_columns, locate, normalize_cell, underlying_key
 from sp_workflow.backup_book import MAILBOX_SHEET, TRADE_SHEET, BackupBook, BackupBookError, read_backup
 from sp_workflow.backup_source import book_problem, risk_of
 from sp_workflow.file_tools import sha256_file
@@ -39,16 +39,18 @@ from sp_workflow.mail_drafts import (
     MailBatch,
     MailDraftError,
     MailFacts,
+    PriceLine,
     draft_from,
 )
 from sp_workflow.order_terms import orders_from
 from sp_workflow.product_record import PRODUCT_COLUMNS
 from sp_workflow.product_terms import import_columns
-from sp_workflow.reference_values import sheet_columns
+from sp_workflow.reference_values import cell_value, sheet_columns, sheet_underlying
 
 if TYPE_CHECKING:
     from fcn_checker.check_config import ConfigPaths
     from fcn_checker.config import ReferenceFormat
+    from fcn_checker.orders.reference import OrderRecord
 
 NOTHING_DRAFTED = "，沒有建立任何草稿"
 NOT_IN_RESULT = "核對結果檔「回填後」沒有這檔（還沒核對通過，或不是這一批的核對結果檔）"
@@ -75,10 +77,11 @@ def create_backup_drafts(
 
 @dataclass(frozen=True)
 class ResultRow:
-    """核對結果檔「回填後」的一列：商品條件的欄（表上有的欄）與分公司（依序）。"""
+    """核對結果檔「回填後」的一列：商品條件的欄（表上有的欄）、分公司（依序）與價格表（UL_1～UL_5 有代碼的標的）。"""
 
     columns: dict[str, Any]
     branches: tuple[str, ...]
+    prices: tuple[PriceLine, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -140,12 +143,12 @@ class BackupMail:
         assert loaded is not None, "先呼叫 batch()"
         book, config = loaded.book, loaded.config
         found = loaded.rows.get(tdcc, [])
-        product, branches, no_product = None, (), NOT_IN_RESULT
+        product, branches, prices, no_product = None, (), (), NOT_IN_RESULT
         if found and any(row != found[0] for row in found):
             no_product = REPEATED_IN_RESULT
         elif found:
             product = {**_order_columns(tdcc, book, config), **found[0].columns}
-            branches = found[0].branches
+            branches, prices = found[0].branches, found[0].prices
         trade_date = None if product is None else product.get("trade_date")
         risk = risk_of(tdcc, product, trade_date, book, config) if isinstance(trade_date, dt.date) else None
         fc_names, no_trades = _fc_names(tdcc, book)
@@ -157,6 +160,7 @@ class BackupMail:
             branches=branches,
             risk=risk,
             other_product=book.daily.other_products.get(tdcc),
+            prices=prices,
         )
 
     def no_fixed_cc(self) -> str:
@@ -180,10 +184,23 @@ def result_rows(path: Path, fmt: ReferenceFormat) -> dict[str, list[ResultRow]]:
             names = (extra(record.row, name) for name, _amount in fmt.extra.branch_columns())
             branches = tuple(str(name) for name in names if name not in (None, fmt.empty_value))
             columns = sheet_columns(record, fmt, extra(record.row, fmt.extra.upfront))
-            out.setdefault(str(record.product_code.value), []).append(ResultRow(columns, branches))
+            prices = _price_lines(record, fmt)
+            out.setdefault(str(record.product_code.value), []).append(ResultRow(columns, branches, prices))
         return out
     finally:
         book.close()
+
+
+def _price_lines(record: OrderRecord, fmt: ReferenceFormat) -> tuple[PriceLine, ...]:
+    """價格表（#620）：UL_1～UL_5 有代碼的標的依序一列，四個價格取「回填後」（執行價是核對比的原始執行價，同資料庫的
+    `Stored.original_strike`；空白與空值寫法是 None）。"""
+    lines = []
+    for seq in range(1, UNDERLYING_SLOTS + 1):
+        code = cell_value(record, underlying_key(seq), fmt)
+        if code is not None:
+            price = sheet_underlying(record, seq, str(code), fmt)
+            lines.append(PriceLine(price.code, price.initial, price.ko, price.strike, price.ki))
+    return tuple(lines)
 
 
 def _order_columns(tdcc: str, book: BackupBook, config: ImportConfig) -> dict[str, object]:

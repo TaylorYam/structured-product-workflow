@@ -12,13 +12,14 @@ import datetime as dt
 import re
 import subprocess
 import sys
+from decimal import Decimal
 from pathlib import Path
 
 import openpyxl
 import pytest
 
 from backup_synth import person, rating, write_backup
-from db_synth import inventory, price, seed_mailbox, seed_products, trade, write_daily
+from db_synth import inventory, price, seed_mailbox, seed_observable, seed_products, trade, write_daily
 from order_synth import A, B, sheet_line
 from sp_workflow.backup_book import MAILBOX_SHEET, OPEN_SHEET, read_backup
 from sp_workflow.backup_mail import NO_FIXED_CC, NOT_IN_RESULT, REPEATED_IN_RESULT, create_backup_drafts
@@ -27,7 +28,7 @@ from sp_workflow.check_source import IssuerCodes, RatingColumns, condition_row
 from sp_workflow.daily_import import import_daily
 from sp_workflow.import_config import load_import_config
 from sp_workflow.mail_drafts import DRAFTED, PENDING, Draft, MailDraftError, create_drafts, template_values
-from sp_workflow.product_record import COUPON_BARRIER_FIELD
+from sp_workflow.product_record import COUPON_BARRIER_FIELD, UnderlyingPrice
 from sp_workflow.product_store import read_many
 from sp_workflow.risk_level import write_risk_level
 from test_generic_backfill import FMT, PATHS
@@ -82,8 +83,16 @@ def result_line(tdcc: str, **cells) -> dict:
         "天期(月)": 6,
         "Non-Call(月)": 1,
         "UL_1": "AAA UW",
+        "UL_1_進場價": 100,
+        "UL_1_執行價": 80,
+        "UL_1_下限價": 65,
+        "UL_1_KO價": 100,
         "UL_2": "BBB UN",
-        **{f"UL_{i}": "-" for i in range(3, 6)},
+        "UL_2_進場價": 50,
+        "UL_2_執行價": 40,
+        "UL_2_下限價": 32.5,
+        "UL_2_KO價": 50,
+        **{f"UL_{i}{s}": "-" for i in range(3, 6) for s in ("", "_進場價", "_執行價", "_下限價", "_KO價")},
     }
     row.update(cells)
     return row
@@ -136,7 +145,12 @@ def test_drafts_read_the_result_file_and_the_backup(tmp_path: Path, root: Path, 
     assert draft.subject == f"[中文TS/IIS] [FCN] - {A}"
     assert draft.attachments == (folder / f"{A}_TS.pdf", folder / f"{A}_IIS.pdf")
     assert draft.template_branches == ("北區", "南區") and draft.template_path is not None
-    values = template_values(draft.tdcc, draft.template_product, draft.risk_level)
+    values = template_values(draft.tdcc, draft.template_product, draft.risk_level, draft.template_prices)
+    assert [(line.code, line.initial, line.ko, line.strike, line.ki) for line in draft.template_prices] == [
+        ("AAA UW", 100, 100, 80, 65),
+        ("BBB UN", 50, 50, 40, 32.5),
+    ], "價格表讀「回填後」的 UL 價格（#620）"
+    assert values[(10, 3)] == "KO (100%)" and values[(12, 5)] == 32.5
     assert values[(2, 3)] == dt.datetime(2026, 10, 22, tzinfo=dt.UTC), "發行日是核對回填的值"
     assert values[(5, 10)] == "Daily Memory" and values[(5, 13)] == 98.5 and values[(5, 15)] == "EKI"
     book = read_backup(backup)
@@ -272,6 +286,8 @@ def test_database_and_backup_build_the_same_drafts(pg, tmp_path: Path, root: Pat
     seed_mailbox(pg)
     import_daily(write_daily(tmp_path / "每日更新.xlsx", trades, prices), pg)
     seed_products(pg, inventories)
+    # A 有核對條件算的標的價格；B 還沒算出（價格表空白，兩邊都提醒寄出前補上）
+    seed_observable(pg, A, [UnderlyingPrice(1, "AAA UW", *map(Decimal, ("100.5", "80.4", "65.325", "100.5")))])
     stored = read_many(pg, [A, B, C])
     ratings = RatingColumns(book.ratings, IssuerCodes.of(config.issuer_prefixes, FMT))
     rows = []
@@ -294,7 +310,10 @@ def test_database_and_backup_build_the_same_drafts(pg, tmp_path: Path, root: Pat
     backup_receipt, from_backup = run(text, root, out / "備援", result, backup)
 
     def outcome(receipt):
-        return [(o.tdcc, o.status, o.to, o.cc, o.to_confirm) for o in receipt.outcomes]
+        return [
+            (o.tdcc, o.status, o.to, o.cc, o.to_confirm, o.reason if o.status == DRAFTED else "")
+            for o in receipt.outcomes
+        ]
 
     def drafted(drafter):
         return [
@@ -306,7 +325,8 @@ def test_database_and_backup_build_the_same_drafts(pg, tmp_path: Path, root: Pat
                 d.attachments,
                 d.template_branches,
                 d.risk_level,
-                template_values(d.tdcc, d.template_product, d.risk_level),
+                d.template_prices,
+                template_values(d.tdcc, d.template_product, d.risk_level, d.template_prices),
             )
             for d in drafter.drafts
         ]
@@ -316,3 +336,5 @@ def test_database_and_backup_build_the_same_drafts(pg, tmp_path: Path, root: Pat
     assert drafted(from_db) == drafted(from_backup)
     assert [d.tdcc for d in from_db.drafts] == [A, B]
     assert {d.risk_level for d in from_db.drafts} <= {"RR1", "RR2", "RR3", "RR4", "RR5"}, "風險等級有算出來"
+    assert [len(d.template_prices) for d in from_db.drafts] == [2, 2] and from_db.drafts[0].template_prices[0].initial
+    assert "價格還沒算出" in db_receipt.outcomes[1].reason, "B 的價格表空白，兩邊都提醒（#620）"
