@@ -32,6 +32,8 @@ def test_bundled_template_is_shipped_and_has_the_mail_format() -> None:
     assert ws["A5"].value is None  # 範例交易資料不隨專案發佈
     assert ws["A10"].value == "BBG Code"  # 價格表（#620），最多 5 個標的，值列空白
     assert all(ws.cell(row, column).value is None for row in range(11, 16) for column in range(1, 6))
+    # 價格小數點固定 4 位
+    assert {ws.cell(row, column).number_format for row in range(11, 16) for column in range(2, 6)} == {"#,##0.0000"}
 
 
 def test_unset_template_uses_the_bundled_format(tmp_path: Path) -> None:
