@@ -56,6 +56,16 @@
 - `setup_panel.cmd` 不用改：其他作業人員不跑安裝器（它在沒有 PostgreSQL 時照舊中止）。
 - 實作依路線圖 #611 的子 Issue 逐步做。待規格確定：備援檔的版面（含「今日日股開盤」的欄位，等使用者提供整份範例）、入口的樣子、寄信草稿與回填通用讀哪個檔、信箱與評等分頁的格式與維護方式、回來重跑流程的驗證。
 
+### 補充（2026-12-01，#614、#618）
+
+使用者 2026-12-01 決定：備援檔**一個交易日一份**，交易明細是哪一天就做哪一天。上面「一天一份」「交易日隔天日本休市的，要等到 Strike date 那天的備援檔」改成：
+
+- 那個交易日的備援檔貼那天的交易明細與起單建檔，BBG_DATA 貼交易日隔一個營業日早上取價的那一份（取價日要晚於 Strike date，裡面才有交易日的收盤價）。程式不看交易明細的日期，只依 TDCC 配對。
+- 明日開盤價的商品在 Strike date 日股開盤後，在**同一份**備援檔重貼「日股開盤(需要再貼)」再核對；交易日隔天日本休市時也一樣，不換成別天的備援檔（別天的交易明細沒有這檔）。核對畫面的原因照這個寫（#618）。
+- 上手隔幾天寄來修正版時，仍用交易日那一份備援檔重新核對。
+
+作業說明見 [README](../../README.md)「備援核對」，格式見[備援檔格式](../backup-workbook.md)。
+
 ## English
 
 ### Context
@@ -106,3 +116,13 @@ Approach (details belong to the implementation spec): the trade rows, the order 
 - Whether company computers may run an executable from the shared drive (antivirus, company policy) must be verified first (#612); if blocked, the shared drive holds only the install source and the first run copies it locally.
 - `setup_panel.cmd` needs no change: other operators do not run the installer (it still stops without PostgreSQL).
 - Implementation follows the child Issues of roadmap #611. For the spec to settle: the backup workbook's layout (including the columns of 今日日股開盤, pending the user's sample workbook), what the entry point looks like, which file mail drafts and the generic backfill read, the format and upkeep of the mailbox and ratings sheets, and verifying the rerun after returning.
+
+### Addendum (2026-12-01, #614, #618)
+
+Decided by the user on 2026-12-01: **one backup workbook per trade date**; whatever day the trade rows are, that is the day being done. This replaces "one workbook per day" and "when Japan is closed the day after the trade date, the product waits for the Strike date's workbook" above:
+
+- A trade date's workbook holds that day's trade rows and order sheet, and the BBG_DATA pulled on the morning of the next business day (its price date must be later than the Strike date, so it holds the trade date's close). The program does not read the trade-row dates and matches by TDCC only.
+- For 明日開盤價 products, re-paste 「日股開盤(需要再貼)」 in the **same** workbook after the Japanese open on the Strike date and check again; the same applies when Japan is closed the day after the trade date, rather than switching to another day's workbook (whose trade rows lack the product). The check screen's reasons say so (#618).
+- An issuer revision arriving days later is still rechecked with the trade date's workbook.
+
+The operator guide is the [README](../../README.md) section "Backup check"; the format is in [backup workbook format](../backup-workbook.md).

@@ -25,7 +25,7 @@
 
 表上沒有列的原因（`absent`；那一份不核對、需人工覆核、不能人工放行，同資料庫來源）：備援檔的起單建檔沒有這檔、
 起單建檔有問題（缺必填欄、好幾列不同…）、交易明細沒有這檔或這檔的交易列有問題、明日開盤價取不到開盤價、
-BBG_DATA 的取價日沒有晚於 Strike date（備援檔是交易當天的；提示用交易隔天的備援檔核對）、
+BBG_DATA 的取價日沒有晚於 Strike date（貼成交易當天取價的；提示在這份備援檔貼交易日隔天取價的 BBG_DATA）、
 核對條件不是「完成」（交叉比對有差異、缺股價…）。
 
 回填通用（#616）：`fill_generic` 以 TDCC 從核對結果檔「回填後」回填 ELN 通用回補格式（`generic_backfill`，
@@ -113,10 +113,11 @@ def _stored(row: OrderRow, book: BackupBook, config: ImportConfig) -> Stored | s
         return prices
     price_dates, quotes = prices
     calc = calculate(product, trades, price_dates, quotes, (), config.calendar)
-    if calc.status == WAIT_PRICES:  # 備援檔是交易當天的（BBG_DATA 是前一天收盤）：要等隔天那份
+    if calc.status == WAIT_PRICES:  # BBG_DATA 貼成交易當天取價的（前一天收盤）：要換成交易日隔天取價的那份
         return (
             f"備援檔「{book.sheets[PRICE_SHEET]}」的取價日 {book.prices.price_date} 沒有晚於 Strike date"
-            f" {product.strike_date}，還算不出進場價；請用交易隔天的備援檔核對"
+            f" {product.strike_date}，還算不出進場價；請在這份備援檔貼交易日隔天取價的"
+            f"「{book.sheets[PRICE_SHEET]}」，再重新載入"
         )
     if calc.status != DONE:
         why = f"（{calc.reason}）" if calc.reason else ""
@@ -176,7 +177,7 @@ def _opening_prices(strike_date: dt.date | None, underlyings: Sequence[str | Non
     if opens.price_date != strike_date:
         return (
             f"期初價格是明日開盤價，備援檔「{page}」的日期 {opens.price_date} 不等於 Strike date {strike_date}"
-            f"（例如交易日隔天休市），算不出進場價；請用 Strike date 那天的備援檔核對"
+            f"（例如交易日隔天休市），算不出進場價；請在 Strike date 日股開盤後，在這份備援檔重貼「{page}」再重新載入"
         )
     missing = []
     for n, code in enumerate(underlyings, 1):

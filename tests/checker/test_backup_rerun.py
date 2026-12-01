@@ -356,4 +356,10 @@ def test_a_different_risk_level_in_the_rerun_shows_in_the_check(pg, tmp_path) ->
         item = items[f"{s.product_code}_{kind}.pdf"]
         assert item.category != Category.PASSED
         assert f"風險等級對不起來：參考條件表 RR3／{document} RR4" in item.problem_messages, item.problem_messages
-    assert returned(rerun, s.product_code).pending, "沒通過：以 `_待確認` 放回，等人判斷"
+    done = returned(rerun, s.product_code)
+    assert (done.ts, done.iis) == (PENDING_RETURNED, PENDING_RETURNED), "沒通過：以 `_待確認` 放回，等人判斷"
+    tdcc = s.product_code
+    folder = root / tdcc
+    for kind in ("TS", "IIS"):  # 備援放回的標準名檔還在，和這次的待確認檔並存；放回清單提醒標準名檔不是這次確認的版本
+        assert (folder / f"{tdcc}_{kind}.pdf").is_file() and (folder / f"{tdcc}_{kind}_待確認.pdf").is_file()
+        assert f"資料夾已有標準檔名的 {tdcc}_{kind}.pdf，不是這次核對確認的版本" in done.reason, done.reason
