@@ -50,6 +50,7 @@ from sp_workflow.credit_ratings import INITIAL
 from sp_workflow.daily_import import BLOCKED, PRICE_HEADERS, TRADE_HEADERS, read_daily
 from sp_workflow.database import OperatorError
 from sp_workflow.mailbox import Person
+from sp_workflow.order_terms import SHEET_HEADERS as ORDER_SHEET_HEADERS
 from sp_workflow.order_terms import collect_orders, read_sheet
 
 
@@ -230,6 +231,7 @@ def test_rating_row_problems_skip_only_that_row(tmp_path: Path) -> None:
         rating(day="上個月"),
         rating(sp="AA"),  # 同一個機構、同一個生效日
         rating(name="別的名字", day=dt.datetime(2026, 9, 1)),
+        rating(day="-"),  # 「-」不是空白，不當最初
     ]
     book = read_backup(write_backup(tmp_path / "b.xlsx", ratings=ratings))
 
@@ -244,6 +246,7 @@ def test_rating_row_problems_skip_only_that_row(tmp_path: Path) -> None:
         (8, "生效日「上個月」不是日期（空白或「最初」是第一批評等）。這列不讀"),
         (9, "XBANK 發行機構生效日 最初 在第 2 列已經有了，這列不讀"),
         (10, "XBANK 發行機構的名稱和第 2 列不同，用第 2 列的「虛構銀行」"),
+        (11, "生效日「-」不是日期（空白或「最初」是第一批評等）。這列不讀"),
     ]
 
 
@@ -272,7 +275,8 @@ def test_every_missing_sheet_is_listed_at_once(tmp_path: Path) -> None:
             [*PRICE_HEADERS[:2], "收盤價", *PRICE_HEADERS[3:]],
             "「BBG_DATA」的欄名和範本不同，整份不匯入：D2",
         ),
-        (ORDER_SHEET, [h for h in HEADERS if h != "KO Type"], "備援檔「起單建檔」 的表頭少了：KO Type"),
+        (ORDER_SHEET, [h for h in HEADERS if h != "KO Type"], "備援檔「起單建檔」的表頭少了：KO Type，整份不讀"),
+        (ORDER_SHEET, [h for h in HEADERS if h != "TDCC"], "備援檔「起單建檔」前 5 列找不到表頭（TDCC），整份不讀"),
         (OPEN_SHEET, OPEN_HEADERS[1:], "「日股開盤(需要再貼)」的表頭不對，整份不讀：A1 應為「取價日」"),
         (MAILBOX_SHEET, ["名字", "Email"], "「信箱」的表頭不對，整份不讀：B1 應為「信箱」，實際是「Email」"),
         (RATING_SHEET, RATING_HEADERS[:-1], "「評等」的表頭不對，整份不讀：G1 應為「生效日」，實際是「空白」"),
@@ -284,6 +288,7 @@ def test_wrong_headers_stop_the_book_naming_the_sheet(tmp_path: Path, sheet: str
     with pytest.raises(BackupBookError, match=re.escape(message)) as caught:
         read_backup(path)
     assert isinstance(caught.value, OperatorError)
+    assert "請選每天的起單建檔" not in str(caught.value)  # 每天的起單建檔才有的提示，備援檔不印
 
 
 def test_a_price_date_that_is_not_a_date_stops_the_book(tmp_path: Path) -> None:
@@ -337,6 +342,8 @@ def test_the_template_has_every_sheet_and_reads_once_filled(tmp_path: Path) -> N
         name: "hidden" if name in HIDDEN_SHEETS else "visible" for name in wb.sheetnames
     }
     assert [c.value for c in wb[MAILBOX_SHEET][1]] == list(MAILBOX_HEADERS)
+    order_header = [c.value for c in wb[ORDER_SHEET][2]][1:]  # 第 2 列、從 B 欄開始
+    assert order_header == list(ORDER_SHEET_HEADERS) and "UF (%)" in order_header
     assert wb[PRICE_SHEET].max_row == 2  # 只有表頭，沒有任何資料
     wb[PRICE_SHEET]["C1"] = dt.datetime(2026, 10, 16)
     for column, value in enumerate(["AAA UW", "虛構公司", 1, 2, 3, 4, 5], 2):

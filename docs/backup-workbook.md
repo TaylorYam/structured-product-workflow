@@ -30,7 +30,7 @@
 - **交易明細、BBG_DATA、起單建檔**：和每日匯入、起單資料讀單獨的檔案是同一個讀取端，規則一字不改（`daily_import.read_daily_sheets`、`order_terms.sheet_rows`）。
 - **日股開盤(需要再貼)**：代碼空白的列略過；取價日要是日期、開盤價要是數字（可以有千分位逗號）。整頁的取價日要是同一天，不只一天時整份不讀（使用者 2026-12-01 定案，不改成只略過那些列）。整頁都沒有代碼時沒有日期（那天沒有「明日開盤價」的商品就不用貼），缺價格由算核對條件的地方（#614）處理。同一個代碼好幾列：開盤價一樣算一筆，不一樣記成衝突、不能用。代碼只去頭尾空白（日股寫法如 `1111 JT`）。
 - **信箱**：名字、信箱必填；信箱格式同資料庫的檢查（要像 `name@example.com`）；單位空白存成沒有；固定副本填「是」（也收 Y、V、TRUE、1），空白或「否」是不是。別名用「、」「,」「;」或換行分開。名字、別名不分大小寫不能重複。
-- **評等**：上手代碼是大寫英文字母、角色是「發行機構」或「保證機構」、名稱必填（同評等維護畫面）。評等寫法統一（`a－` → `A-`），格式不對的不收；`-`、`—` 或空白是沒有那家評等，三家至少要有一家。生效日空白或「最初」是第一批評等（不設起始日）。同一個機構同一個生效日只能一列；同一個機構好幾列的名稱以第一列為準。
+- **評等**：上手代碼是大寫英文字母、角色是「發行機構」或「保證機構」、名稱必填（同評等維護畫面）。評等寫法統一（`a－` → `A-`），格式不對的不收；`-`、`—` 或空白是沒有那家評等，三家至少要有一家。生效日空白或「最初」是第一批評等（不設起始日）；「-」不算空白，記成問題。同一個機構同一個生效日只能一列；同一個機構好幾列的名稱以第一列為準。
 
 ### 錯誤
 
@@ -67,7 +67,7 @@ The official sheet names are those in the first column above, as printed on the 
 - **交易明細, BBG_DATA, 起單建檔**: the same readers as the daily import and the order sheet use for standalone files, rules unchanged (`daily_import.read_daily_sheets`, `order_terms.sheet_rows`).
 - **日股開盤(需要再貼)**: rows with a blank code are skipped; 取價日 must be a date and 開盤價 a number (thousands separators allowed). All rows must share one 取價日; more than one rejects the whole workbook (decided by the user on 2026-12-01, rather than skipping those rows). A sheet with no codes has no date (on a day without 明日開盤價 products nothing needs pasting); missing prices are handled where check terms are calculated (#614). A code on several rows counts once when the prices agree and becomes an unusable conflict when they differ. Codes are only trimmed (Japanese codes look like `1111 JT`).
 - **信箱**: 名字 and 信箱 are required; the address format matches the database check (like `name@example.com`); a blank 單位 is stored as none; 固定副本 is 「是」 (also Y, V, TRUE, 1), blank or 「否」 means no. Aliases are separated by 「、」, 「,」, 「;」, or line breaks. Names and aliases must be unique ignoring case.
-- **評等**: the issuer code is uppercase letters, the role is 發行機構 or 保證機構, and the name is required (as in the ratings window). Ratings are normalized (`a－` → `A-`) and malformed ones are rejected; `-`, `—`, or blank means no rating from that agency, and at least one of the three is required. A blank 生效日 or 「最初」 is the first batch (no start date). One row per entity and effective date; when an entity's rows disagree on the name, the first row wins.
+- **評等**: the issuer code is uppercase letters, the role is 發行機構 or 保證機構, and the name is required (as in the ratings window). Ratings are normalized (`a－` → `A-`) and malformed ones are rejected; `-`, `—`, or blank means no rating from that agency, and at least one of the three is required. A blank 生效日 or 「最初」 is the first batch (no start date); `-` is not blank and is reported as a problem. One row per entity and effective date; when an entity's rows disagree on the name, the first row wins.
 
 ### Errors
 

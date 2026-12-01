@@ -44,7 +44,8 @@ from sp_workflow.credit_ratings import INITIAL, CreditRatingError, Entity, Ratin
 from sp_workflow.daily_import import PRICE_CSV_HEADERS, PRICE_HEADERS, TRADE_HEADERS, DailyFile, DailyImportError
 from sp_workflow.database import OperatorError
 from sp_workflow.mailbox import Mailbox, MailboxError, Person, alias_from, name_key, person_from
-from sp_workflow.order_terms import OrderRow, OrderTermsError
+from sp_workflow.order_terms import SHEET_HEADERS as ORDER_HEADERS
+from sp_workflow.order_terms import OrderHeaderError, OrderRow
 
 if TYPE_CHECKING:
     from fcn_checker.trading_calendar import TradingCalendar
@@ -81,15 +82,6 @@ _ALIAS_SPLIT = re.compile(r"[、,，;；\n]")
 _YES = frozenset(("是", "y", "yes", "v", "true", "1"))
 _NO = frozenset(("", "否", "n", "no", "false", "0"))
 _NO_RATING = frozenset(("", "-", "—", "－"))
-
-# 範本的起單建檔表頭：同每天的起單建檔（No. 之後），讀的時候不看位置、不分大小寫
-_ORDER_TEMPLATE_HEADERS = (
-    "TDCC", "Product", "Currency", "Guaranteed Periods (m)", "BBG Code 1", "BBG Code 2", "BBG Code 3", "BBG Code 4",
-    "BBG Code 5", "Strike (%)", "KO Type", "KO Barrier (%)", "Coupon p.a. (%)", "UF (%)", "Tenor (m)", "Barrier Type",
-    "KI Barrier (%)", "Observation Frequency (m)", "OTC", "Funding Spread (bps)",
-    "Effective Date Offset(Calendar Days)", "Trade date", "Issue date", "Final valuation date", "Maturity date",
-    "期初價格", "起單FC",
-)  # fmt: skip
 
 
 class BackupBookError(OperatorError):
@@ -153,9 +145,9 @@ def read_backup(path: Path) -> BackupBook:
         except DailyImportError as exc:
             raise BackupBookError(f"備援檔不能用：{exc}") from exc
         try:
-            orders = order_terms.sheet_rows(_rows(wb[sheets[ORDER_SHEET]]), f"備援檔「{sheets[ORDER_SHEET]}」")
-        except OrderTermsError as exc:
-            raise BackupBookError(f"備援檔不能用：{exc}") from exc
+            orders = order_terms.sheet_rows(_rows(wb[sheets[ORDER_SHEET]]), sheets[ORDER_SHEET])
+        except OrderHeaderError as exc:
+            raise BackupBookError(f"備援檔「{sheets[ORDER_SHEET]}」{exc.detail}，整份不讀") from exc
         problems: list[BookProblem] = []
         opens = _read_opens(sheets[OPEN_SHEET], _rows(wb[sheets[OPEN_SHEET]]), problems)
         mailbox = _read_mailbox(sheets[MAILBOX_SHEET], _rows(wb[sheets[MAILBOX_SHEET]]), problems)
@@ -174,7 +166,7 @@ def write_template(path: Path) -> Path:
     trades.append(list(TRADE_HEADERS))
     orders = wb.create_sheet(ORDER_SHEET)  # 同每天的起單建檔：第 2 列表頭、從 B 欄開始
     orders.append([])
-    orders.append([None, "No.", *_ORDER_TEMPLATE_HEADERS])
+    orders.append([None, *ORDER_HEADERS])  # 只放讀的欄（`order_terms.SHEET_HEADERS`），跟著讀取端改
     prices = wb.create_sheet(PRICE_SHEET)  # 同每日更新：C1 取價日、第 2 列從 B 欄起是欄名、第 4 列起每列一檔
     prices.append([None, None, None])
     prices.append([None, *PRICE_HEADERS])
@@ -414,7 +406,7 @@ def _rating_line(
 
 def _effective_date(raw: object) -> dt.date | None:
     """生效日：空白或「最初」是 `INITIAL`；不是日期時回傳 None。"""
-    text = sheet_cells.text(raw)
+    text = sheet_cells.text(raw, dash_is_none=False)  # 「-」不是空白：記成問題，不當最初
     if text is None or text == INITIAL_LABEL:
         return INITIAL
     try:
