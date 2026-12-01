@@ -1,6 +1,6 @@
 # 0035: 不需資料庫的備援核對／Database-Free Backup Check
 
-- 狀態／Status: Accepted（實作中：備援檔讀取 #613、核對條件與 `fcn-batch --backup` #614 已完成，入口視窗、回填通用、寄信草稿與打包待後續子 Issue／in progress: reading the backup workbook (#613) and check terms with `fcn-batch --backup` (#614) are done; the entry window, generic backfill, mail drafts, and packaging follow in later child issues）
+- 狀態／Status: Accepted（實作中：備援檔讀取 #613、核對條件與 `fcn-batch --backup` #614、入口視窗 `spw-backup` #615 已完成，回填通用、寄信草稿與打包待後續子 Issue／in progress: reading the backup workbook (#613), check terms with `fcn-batch --backup` (#614), and the `spw-backup` entry window (#615) are done; the generic backfill, mail drafts, and packaging follow in later child issues）
 - 日期／Date: 2026-11-30
 - 追蹤／Tracking: #608（提案／proposal）、#611（施作路線／implementation roadmap）
 - 補充／Completes: [ADR 0001](0001-postgresql-workflow-storage.md)（公司伺服器上線前的備援）、[ADR 0013](0013-check-from-database.md)（資料庫是正式紀錄）／ADR 0001 (a fallback until the company server exists) and ADR 0013 (the database is the record of truth)

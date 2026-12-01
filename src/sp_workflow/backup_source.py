@@ -20,6 +20,8 @@
    BBG_DATA 的取價日比交易日晚時當成交易日那一份交給 `assess`，ADR 0035 已知差一天），評等取備援檔的評等分頁，
    ETF 清單只看設定檔（`risk_level.config_etfs`：備用清單＋補充 ETF）。
 4. 排列：同一個 `check_source.condition_row`（評等欄同一個 `RatingColumns`）、同一個 `Table.of`。
+   風險等級待算的那幾檔，原因寫進條件來源的補充說明（`ConditionSource.notes`，#615），核對頁與 `fcn-batch` 照原樣顯示：
+   備援核對沒有進度、人工維護畫面可以查原因。
 
 表上沒有列的原因（`absent`；那一份不核對、需人工覆核、不能人工放行，同資料庫來源）：備援檔的起單建檔沒有這檔、
 起單建檔有問題（缺必填欄、好幾列不同…）、交易明細沒有這檔或這檔的交易列有問題、明日開盤價取不到開盤價、
@@ -46,7 +48,7 @@ from sp_workflow.order_terms import OrderRow, describe, is_next_open, orders_fro
 from sp_workflow.product_record import PRICING_FIELD
 from sp_workflow.product_store import Stored, issuer_code
 from sp_workflow.product_terms import import_columns
-from sp_workflow.risk_level import RiskLevel, RiskTerms, Volatility, assess, config_etfs
+from sp_workflow.risk_level import PENDING, RiskLevel, RiskTerms, Volatility, assess, config_etfs
 from sp_workflow.status import ProductSource
 
 if TYPE_CHECKING:
@@ -68,14 +70,22 @@ def conditions(
     codes = list(dict.fromkeys(tdccs))
     orders = orders_from(codes, book.orders, book.path, config.issuer_prefixes, config.calendar)
     ratings = RatingColumns(book.ratings, IssuerCodes.of(config.issuer_prefixes, fmt))
-    rows, absent = [], {}
+    rows, absent, notes = [], {}, []
     for row in orders:
         found = _stored(row, book, config)
         if isinstance(found, str):
             absent[row.tdcc] = found
-        else:
-            rows.append(condition_row(found, fmt, ratings, _risk(found, book, config)))
-    return ConditionSource.from_backup(fmt, Table.of(fmt, rows), absent, book.path, digest)
+            continue
+        risk = _risk(found, book, config)
+        rows.append(condition_row(found, fmt, ratings, risk))
+        if risk.status == PENDING:
+            notes.append(pending_note(row.tdcc, risk.reason))
+    return ConditionSource.from_backup(fmt, Table.of(fmt, rows), absent, book.path, digest, notes)
+
+
+def pending_note(tdcc: str, reason: str) -> str:
+    """風險等級待算的一句（#615）：備援核對沒有進度、人工維護畫面，原因要在核對頁看得到。"""
+    return f"{tdcc} 風險等級待算（RR 轉人工覆核）：{reason}；備援檔補齊後重新載入預覽"
 
 
 def _stored(row: OrderRow, book: BackupBook, config: ImportConfig) -> Stored | str:

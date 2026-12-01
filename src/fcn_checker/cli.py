@@ -15,6 +15,7 @@ from pathlib import Path
 
 from .batch import BatchOutcome, failed_batch
 from .check_config import DEFAULTS, ConfigPaths
+from .condition_source import ConditionSource
 from .ingestion import IngestionError
 from .messages import STATUS_ZH
 from .saving import SaveReceipt, run_batch
@@ -163,6 +164,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{item.status_label}  {item.term_sheet.name}{'  已回填' if receipt.filled(item) else ''}{reason}")
     if not outcome.items:  # 整批錯誤：說明是哪個條件來源（資料庫來源沒讀到條件時寫固定文字，#464）
         print(f"條件來源：{outcome.source_name}")
+    if isinstance(outcome.source, ConditionSource):  # 備援檔：風險等級待算的原因（#615）
+        for note in outcome.source.notes:
+            print(note)
     for e in (*outcome.errors, *receipt.errors):
         print(f"  [ERROR] {e.field}：{e.message}", file=sys.stderr)
     print(f"整體狀態：{receipt.status.value}（{STATUS_ZH[receipt.status]}）")

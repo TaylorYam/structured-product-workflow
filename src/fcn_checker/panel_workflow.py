@@ -262,6 +262,11 @@ class ReleasePlan(NamedTuple):
     skipped: tuple[tuple[BatchItem, str], ...]
 
 
+def _with_notes(message: str, source: ConditionSource) -> str:
+    """狀態列的一句再接上條件來源給作業人員看的補充說明（備援檔：風險等級待算的原因，#615），一則一行。"""
+    return "\n".join((message, *source.notes))
+
+
 class DatabaseSource(Protocol):
     """核對的資料庫來源（#68）；實作在 sp_workflow（核對程式不直接連資料庫）。
 
@@ -448,7 +453,10 @@ class PanelSession:
             raise
         self._preview = preview
         ready = sum(not r.problem for r in preview.rows)
-        self.message = f"預覽已載入：{ready}／{len(preview.rows)} 份可以核對。請確認商品代號與對到的列，再開始核對。"
+        self.message = _with_notes(
+            f"預覽已載入：{ready}／{len(preview.rows)} 份可以核對。請確認商品代號與對到的列，再開始核對。",
+            preview.source,
+        )
         return preview
 
     def start_check(self) -> PanelOutcome:
@@ -464,7 +472,7 @@ class PanelSession:
             self.message = str(e)
             raise
         self._outcome = PanelOutcome(batch)
-        self.message = self._outcome.headline
+        self.message = _with_notes(self._outcome.headline, preview.source)
         return self._outcome
 
     def _current(self, *items: BatchItem) -> PanelOutcome:

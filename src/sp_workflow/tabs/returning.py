@@ -71,8 +71,9 @@ class ReturnTab(Tab):
         for var in (self.batch_var, self.result_var):
             var.trace_add("write", lambda *_: self._hide_hint_if_changed())
 
-    def receive(self, result: Path, batch: Path | None) -> None:
-        """核對存檔後帶入剛存的核對結果檔與這批的批次資料夾（#76）；不切頁、不自動放回。"""
+    def receive(self, result: Path, batch: Path | None, *, from_page: str = "4 核對") -> None:
+        """核對存檔後帶入剛存的核對結果檔與這批的批次資料夾（#76）；不切頁、不自動放回。
+        `from_page` 是提示條寫的核對頁名稱（備援視窗的步驟編號不同，#615）。"""
         self.restart()  # 換了一批要放回的，上一次的結果收起來
         self.use_columns(RETURN_COLUMNS)  # 上一次是回填通用時換回放回的欄
         self.next_button.withdraw()
@@ -85,7 +86,7 @@ class ReturnTab(Tab):
             if batch is not None
             else "批次資料夾沒有帶入（核對的 PDF 不在同一個批次資料夾），請自己確認。"
         )
-        self.hint.show(f"已帶入「4 核對」剛存的核對結果檔：\n{result}\n{where}")
+        self.hint.show(f"已帶入「{from_page}」剛存的核對結果檔：\n{result}\n{where}")
 
     def _hide_hint_if_changed(self) -> None:
         """自己改了帶入的批次資料夾或核對結果檔，提示條就收起來。"""

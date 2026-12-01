@@ -348,6 +348,21 @@ def test_risk_level_uses_the_backup_prices_and_rating_sheet(tmp_path) -> None:
     assert value(record, "risk_level") == "RR4"  # 6 個月、3 檔個股、波動率 31.5、評等最好 A+／A1／AA-
     assert value(record, "issuer_rating_sp") == "A+" and value(record, "issuer_rating_fitch") == "AA-"
     assert value(row_of(unrated, s.product_code), "risk_level") == RISK_LEVEL_PENDING
+    assert rated.notes == ()
+    [note] = unrated.notes  # 待算的原因（#615）：備援核對沒有進度、人工維護畫面可以查
+    assert note.startswith(f"{s.product_code} 風險等級待算（RR 轉人工覆核）：") and "評等" in note, note
+
+
+def test_cli_prints_why_the_risk_level_is_pending(tmp_path, monkeypatch, capsys) -> None:
+    from fcn_checker import cli
+
+    s = spec()
+    book = backup_of(tmp_path, s, ratings=[])
+    cli_root(tmp_path, monkeypatch)
+
+    cli.main(["--backup", str(book), *map(str, pdfs_of(tmp_path, s)), "--out", str(tmp_path / "out")])
+
+    assert f"{s.product_code} 風險等級待算（RR 轉人工覆核）：" in capsys.readouterr().out
 
 
 # ---------- 不寫回、不連資料庫 ----------

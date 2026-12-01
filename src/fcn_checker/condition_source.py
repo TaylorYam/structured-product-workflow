@@ -8,7 +8,8 @@
   擋下。核對結果檔與回報包從記憶體中排好的表排版，內容和以前產生的參考條件表檔案相同。
 - 備援檔（`backup`，#614、ADR 0035）：流程端（`sp_workflow.backup_source`）從備援檔在記憶體裡排好的表，不連資料庫、
   不寫檔；憑證是備援檔的檔名與 sha256（讀取前取）。來源快照直接記這個 sha256（`hashed`，不再重算），所以讀取之後
-  備援檔有任何改變，核對、存檔、回報包前都會擋下。排版同資料庫來源。
+  備援檔有任何改變，核對、存檔、回報包前都會擋下。排版同資料庫來源。備援檔來源另帶給作業人員看的補充說明（`notes`，
+  #615：風險等級待算的原因；備援核對沒有進度、人工維護畫面可以查），核對頁與 `fcn-batch` 照原樣顯示，不影響核對。
 
 來源快照、存檔、回報包、寫回前比對都拿這裡的列與憑證，不需要一個可以重開的檔案。
 """
@@ -18,7 +19,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
@@ -51,6 +52,7 @@ class ConditionSource:
     table: Table | None = field(default=None, repr=False)  # 資料庫、備援檔來源排好的表
     digest: str | None = None  # 資料庫來源：表內容的 sha256；備援檔來源：備援檔的 sha256（讀取前取）
     backup: Path | None = None  # 備援檔來源的備援檔（#614）
+    notes: tuple[str, ...] = ()  # 給作業人員看的補充說明（備援檔：風險等級待算的原因，#615）；不影響核對
 
     @classmethod
     def excel(cls, path: Path, fmt: ReferenceFormat) -> ConditionSource:
@@ -66,11 +68,18 @@ class ConditionSource:
 
     @classmethod
     def from_backup(
-        cls, fmt: ReferenceFormat, table: Table, absent: Mapping[str, str], book: Path, digest: str
+        cls,
+        fmt: ReferenceFormat,
+        table: Table,
+        absent: Mapping[str, str],
+        book: Path,
+        digest: str,
+        notes: Sequence[str] = (),
     ) -> ConditionSource:
-        """備援檔排好的表（#614）：`book` 是備援檔、`digest` 是讀取前取的 sha256（核對紀錄的憑證）。"""
+        """備援檔排好的表（#614）：`book` 是備援檔、`digest` 是讀取前取的 sha256（核對紀錄的憑證）；
+        `notes` 是給作業人員看的補充說明（#615）。"""
         sheet = table_sheet(fmt, BACKUP, table, absent)
-        return cls(sheet, BACKUP, BACKUP_STEM, table=table, digest=digest, backup=Path(book))
+        return cls(sheet, BACKUP, BACKUP_STEM, table=table, digest=digest, backup=Path(book), notes=tuple(notes))
 
     @property
     def is_database(self) -> bool:

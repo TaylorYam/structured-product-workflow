@@ -378,6 +378,7 @@ class ApprovalDatesDialog(tk.Toplevel):
 
 
 EXCEL_SOURCE, DATABASE_SOURCE = "excel", "database"  # 核對分頁的條件來源（#68）
+_STARTING = Future()  # `_start` 開始、背景還沒交回 Future 的那一刻（不會完成）
 
 
 class CheckTab(ttk.Frame):
@@ -391,6 +392,8 @@ class CheckTab(ttk.Frame):
     工作階段有資料庫來源時（#68），卡片最上面多一列「條件來源」：資料庫（預設，#108）或 Excel 參考條件表；
     選資料庫時「參考條件表」那一列收起來。資料庫來源存檔後寫回資料庫，寫回失敗時出現「重新寫回資料庫」。
     載入預覽後頁首說明與選檔的幾列收成一行摘要，讓預覽與結果有更多高度；按「變更…」或換來源、換 PDF 時展開（#108）。
+    外殼給 `fixed_source`（備援視窗，#615）時條件來源固定是工作階段的來源（不寫回資料庫的備援檔），不出現選擇，
+    「條件來源」那一列與收起時的摘要寫它的文字；外殼換了來源內容（換備援檔）時呼叫 `condition_source_changed`。
     """
 
     def __init__(
@@ -402,12 +405,18 @@ class CheckTab(ttk.Frame):
         on_saved: Callable[[Path], None] | None = None,
         login: Callable[[], bool] = lambda: True,
         result_folder: Callable[[], Path | None] = lambda: None,
+        fixed_source: tk.StringVar | None = None,
+        description: str | None = None,
+        background: Callable[[tk.Misc], Background] = Background,
     ):
         super().__init__(parent, padding=(pixels(28), pixels(22)))
+        if fixed_source is not None and session.database is None:
+            raise ValueError("固定的條件來源要由工作階段提供（PanelSession 的 database）")
+        self.fixed_source = fixed_source
         self.root, self.session, self.pixels = self.winfo_toplevel(), session, pixels
         self.on_saved, self.login, self.result_folder = on_saved, login, result_folder
         self.next_button: NextButton | None = None
-        self.background = Background(self.root)
+        self.background = background(self.root)  # 測試傳 `ImmediateBackground`（備援視窗，#615）
         self.pending: Future | None = None
         self.check_pending: Future[PanelOutcome] | None = None
         self.save_pending: Future[SaveReceipt] | None = None
@@ -427,7 +436,8 @@ class CheckTab(ttk.Frame):
         self.header = PageHeader(
             self,
             "核對說明書與投資人須知",
-            "選條件來源與這批 PDF（同一檔商品的 _TS 與 _IIS 一起選），先載入預覽確認每份對到的條件，再開始核對。"
+            description
+            or "選條件來源與這批 PDF（同一檔商品的 _TS 與 _IIS 一起選），先載入預覽確認每份對到的條件，再開始核對。"
             "上手由 PDF 檔名前三碼決定。按「儲存核對結果」才會寫出核對結果檔（Excel 來源不改原參考條件表；資料庫來源存檔後寫回資料庫）；錯誤清單上的說明書請交由人工核對。",
         )
         self.header.grid(row=0, column=0, sticky="ew", pady=(0, 14))
@@ -443,7 +453,13 @@ class CheckTab(ttk.Frame):
         self.source = tk.StringVar(value=EXCEL_SOURCE)
         self.folded = False  # 設定區收成一行摘要（#108）
         self.setup_rows: list[tuple[tk.Misc, ...]] = []  # 展開時才顯示的幾列；參考條件表那列另外看條件來源
-        if session.database is not None:  # 條件來源（#68）：預設資料庫（#108），由 __init__ 最後套用
+        if fixed_source is not None:  # 固定的條件來源（備援檔，#615）：只寫出來，不能選
+            label = ttk.Label(card, text="條件來源", style="Card.TLabel")
+            label.grid(row=0, column=0, sticky="w", padx=(0, 16), pady=5)
+            fixed = ttk.Label(card, textvariable=fixed_source, style="Card.TLabel")
+            fixed.grid(row=0, column=1, columnspan=2, sticky="w", pady=5)
+            self.setup_rows.append((label, fixed))
+        elif session.database is not None:  # 條件來源（#68）：預設資料庫（#108），由 __init__ 最後套用
             label = ttk.Label(card, text="條件來源", style="Card.TLabel")
             label.grid(row=0, column=0, sticky="w", padx=(0, 16), pady=5)
             choices = ttk.Frame(card, style="CardBody.TFrame")
@@ -583,7 +599,10 @@ class CheckTab(ttk.Frame):
     def _fold(self) -> None:
         """頁首說明、提示條與選檔的幾列收成一行摘要，讓預覽與結果有更多高度（#108）。"""
         name = self.sheet_path.name if self.sheet_path is not None else "未選參考條件表"
-        self.summary_source.set("資料庫" if self.uses_database else f"Excel：{name}")
+        if self.fixed_source is not None:
+            self.summary_source.set(self.fixed_source.get())
+        else:
+            self.summary_source.set("資料庫" if self.uses_database else f"Excel：{name}")
         self._set_folded(True)
 
     def _expand(self) -> None:
@@ -614,6 +633,12 @@ class CheckTab(ttk.Frame):
             self.sheet_text.set(str(self.sheet_path) if self.sheet_path is not None else "")
         self._busy(False)
         self.status.set(self.session.message)
+
+    def condition_source_changed(self) -> None:
+        """外殼換了固定條件來源的內容（備援視窗換備援檔，#615）：同換檔，清除預覽與結果、展開設定區。
+        外殼先確認核對頁沒在處理（`working`）、沒存檔的結果作業人員同意清掉。"""
+        self._selection_changed()
+        self._busy(False)
 
     def choose_files(self, kind):
         if kind == "sheet":
@@ -701,14 +726,20 @@ class CheckTab(ttk.Frame):
         self._refresh_next()
 
     def _start(self, name: str, action: Callable[[], object], finish: Callable[[object], None], failure: str) -> None:
-        """在背景做 action，Future 記在欄位 name（_busy_any 看它）；做完由 _after 在主執行緒呼叫 finish。"""
-        setattr(self, name, self.background.run(action, lambda _: self._after(name, finish, failure)))
+        """在背景做 action，Future 記在欄位 name（_busy_any 看它）；做完由 _after 在主執行緒呼叫 finish。
 
-    def _after(self, name: str, finish: Callable[[object], None], failure: str) -> None:
-        """背景工作完成後在主執行緒呼叫 finish；IngestionError 顯示原因並清除結果。"""
+        開始前先記一個「處理中」：測試的 `ImmediateBackground` 在 run 回來之前就做完、呼叫 _after（#615）。"""
+        setattr(self, name, _STARTING)
+        future = self.background.run(action, lambda done: self._after(name, finish, failure, done))
+        if getattr(self, name) is _STARTING:  # 還沒做完（一般的 Background）
+            setattr(self, name, future)
+
+    def _after(self, name: str, finish: Callable[[object], None], failure: str, future: Future | None = None) -> None:
+        """背景工作完成後在主執行緒呼叫 finish；IngestionError 顯示原因並清除結果。
+        `future` 是做完的那一件（沒給時用欄位 name 記著的）。"""
         if self.closed or getattr(self, name) is None:
             return
-        future = getattr(self, name)
+        future = future if future is not None else getattr(self, name)
         setattr(self, name, None)
         try:
             finish(future.result())
@@ -761,7 +792,7 @@ class CheckTab(ttk.Frame):
         self.results.show(outcome)
         self.kpis.show(outcome.kpis)
         self.has_result = True
-        self.status.set(outcome.headline)
+        self.status.set(self.session.message)  # 整批的一句，加上條件來源的補充說明（#615）
 
     def toggle_release(self, items):
         """人工放行（先確認全部錯訊）或取消放行選取的那幾份；放行前的來源檢查在背景執行，結果失效時清空畫面並顯示原因。

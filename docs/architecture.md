@@ -56,6 +56,15 @@ flowchart TD
 
 分析與介面輔助：盤勢速報 `sp_workflow.market_brief`（#467、#471、#473）用曝險分析的部位與最差標的判斷（`exposure.load_positions`、`exposure.assess`），只看距執行價，輸出一頁一張投影片的 Excel，表格版面與字型共用 `slide_table`。使用紀錄 `sp_workflow.usage_log`（#479）只在 `app.main` 安裝一次：綁在 Tk 類別上的事件攔下按鈕、分頁切換與表格雙擊，視窗上方選單的指令包一層記錄，各分頁的程式碼不用改；紀錄存在 `.local/usage`，`python -m sp_workflow.usage_log` 彙整。
 
+### 備援核對入口（`sp_workflow.backup_app`）
+
+維護者不在、沒有資料庫時的另一個入口（`spw-backup`，[ADR 0035](adr/0035-database-free-backup-check.md)、#615）：同一個外殼（`sp_workflow.app` 的頁首、步驟欄、視窗大小）與同一組分頁，只放「1 準備」「2 核對」「3 放回」，沒有「維護」「分析」選單；正式的 FCN Workflow 視窗不變。標題與頁首寫「FCN 備援核對（不寫資料庫）」。頁首多一列「備援檔」，選過的檔記在 `--install-root` 底下的 `.local/`。
+
+- 資料庫登入換成永遠沒有連線設定的 `NoDatabase`：不讀 `.env`、不問密碼，準備、放回照現行做、不留步驟紀錄。
+- 核對頁（`fcn_checker.panel.CheckTab`，外殼給 `fixed_source`）的條件來源固定是 `BackupChoice`：`DatabaseSource` 的備援實作，載入預覽時用選的備援檔建 `backup_source.BackupSource` 算條件（#614），沒選時提示先選；換備援檔時核對頁清除預覽與結果（`condition_source_changed`），讀取後備援檔被改過由來源快照擋下（同其他來源）。存檔照舊存進批次資料夾，寫回是 `NO_WRITE_BACK`。
+- 條件來源可以帶給作業人員看的補充說明（`ConditionSource.notes`）：備援檔來源寫風險等級待算的原因，核對頁的狀態列與 `fcn-batch --backup` 照原樣顯示，不影響核對。
+- 放回頁沒有「回填通用」（要連資料庫，#616 改讀核對結果檔），也沒有下一步寄信草稿（#617）。打包放公槽是 #612 的第二步。
+
 ### 產品擴充
 
 新商品種類要做的事是在 `fcn_checker.products.PRODUCT_RULES` 加一筆規則（#434）。商品條件的流程（起單資料匯入、確認、人工維護、更正、歷史回補）只問規則、不自己比商品名：規則回答哪些欄固定成什麼（`fixed_choices`、起單匯入套的 `order_overrides`、沒有 Non-Call 時的 `fixed_non_call`）、哪些必填（`required_fields`：共同必填欄扣掉 `optional_fields`、加上 `extra_required`）、哪些要空白（`has_term`／`blank_problem`：參與率、回顧期間、配息門檻）、空白怎麼補（`default_participation`、`default_coupon_barrier`）、起單建檔與舊表哪一欄要搬到哪（`moved_fields`、`ignored_prices`）、值合不合法（`non_call_problem`、`fixed_choice_problem`、`participation_problem`）；欄名用 `fcn_checker.fields`。比價（`observation`）、核對辨識（`variants`）、參考條件表規則（`rules/reference`）也只問規則（#435）：最終比價日算不算 KO（`final_date_can_ko`）、能不能提前出場（`no_early_exit`）、KO% 有值時比價要不要待確認（`ko_needs_review`）、Non-Call 是不是一定等於天期（`non_call_is_tenor`）、要不要核對參與率與配息門檻（`has_term`）、配息門檻空白時和 K(%) 比還是轉人工（`blank_coupon_barrier_uses_strike`）、辨識後是否只支援 KO 每期觀察＋非記憶式＋無 KI（`only_periodic_no_ki`）；不支援的商品種類照 FCN 的規則（`rule_or_fcn`）。風險等級的提前贖回分一律 1（明文決策）不問規則。資料庫欄、migration、Excel 欄這類一欄一處的管線仍要逐處加。
@@ -97,6 +106,15 @@ Backfill vocabulary (#485): these terms mean different things. Each module name 
 | 回填 (risk level) | `sp_workflow.risk_level` (`Risk.BACKFILLED`) | No data moves: the status of products traded before 2026-10-30 whose data is missing, filled with RR4 (#238) |
 
 Analysis and UI helpers: the market brief `sp_workflow.market_brief` (#467, #471, #473) uses the exposure analysis's positions and worst-performer assessment (`exposure.load_positions`, `exposure.assess`). It looks only at the distance to the strike and writes an Excel workbook with one slide per sheet; table layout and fonts come from `slide_table`. The usage log `sp_workflow.usage_log` (#479) is installed once, only in `app.main`. Events bound on Tk classes catch button presses, tab switches and table double-clicks, and the commands of the window's top menus are wrapped to record their use, so tab code needs no changes. Records go to `.local/usage`; `python -m sp_workflow.usage_log` summarizes them.
+
+### Backup check entry (`sp_workflow.backup_app`)
+
+A second entry point for when the maintainer is away and there is no database (`spw-backup`, [ADR 0035](adr/0035-database-free-backup-check.md), #615): the same shell (`sp_workflow.app`'s header, step sidebar, and window size) and the same tabs, but only "1 準備", "2 核對", and "3 放回", with no 維護 or 分析 menu; the regular FCN Workflow window is unchanged. The title and header read 「FCN 備援核對（不寫資料庫）」. The header has an extra 「備援檔」 row, and the chosen workbook is remembered in `.local/` under `--install-root`.
+
+- The database login is `NoDatabase`, which never has connection settings: it reads no `.env` and asks for no password, and preparation and returning work as today without step records.
+- The check tab (`fcn_checker.panel.CheckTab`, given `fixed_source` by the shell) always uses `BackupChoice` as its condition source: the backup implementation of `DatabaseSource`, which builds a `backup_source.BackupSource` from the chosen workbook when the preview loads (#614) and asks for a workbook when none is chosen. Choosing another workbook clears the check tab's preview and results (`condition_source_changed`), and a workbook changed after reading is caught by the source snapshot as with other sources. Saving still goes into the batch folder, and the write-back is `NO_WRITE_BACK`.
+- A condition source can carry notes for the operator (`ConditionSource.notes`): the backup source lists why a risk level is pending, and the check tab's status line and `fcn-batch --backup` show them as they are, without affecting the check.
+- The return tab has no 「回填通用」 (it needs the database; #616 moves it to the result workbook) and no next step to mail drafts (#617). Packaging for the shared drive is #612's second step.
 
 ### Product expansion
 
