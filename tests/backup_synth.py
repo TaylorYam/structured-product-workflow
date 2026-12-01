@@ -1,6 +1,6 @@
 """備援檔（#613）的虛構資料：用程式現建的小型備援檔，版面同 `backup_book` 認的位置。資料全部虛構。
 
-交易明細、BBG_Data 照 `db_synth.write_daily` 的版面，起單建檔照 `order_synth.write_sheet` 的版面，
+交易明細、BBG_DATA 照 `db_synth.write_daily` 的版面，起單建檔照 `order_synth.write_sheet` 的版面，
 同一份資料也能寫成單獨的每日更新與起單建檔，比對兩邊讀出來的值。
 """
 
@@ -16,6 +16,7 @@ from db_synth import PRICE_DATE, price, trade
 from order_synth import HEADERS as ORDER_HEADERS
 from order_synth import A, B, sheet_line
 from sp_workflow.backup_book import (
+    HIDDEN_SHEETS,
     MAILBOX_HEADERS,
     MAILBOX_SHEET,
     OPEN_HEADERS,
@@ -32,7 +33,7 @@ OPEN_DATE = dt.datetime(2026, 10, 16)  # 虛構的開盤那一天
 
 
 def open_line(code: str, open_: object = 1234.5, *, day: object = OPEN_DATE) -> tuple:
-    """今日日股開盤的一列（同範例：收盤價、波動率、市值空白，幣別 JPY）。"""
+    """日股開盤的一列（同範例：收盤價、波動率、市值空白，幣別 JPY）。"""
     return (day, code, "虛構公司", None, open_, None, None, "JPY", None)
 
 
@@ -68,8 +69,10 @@ def write_backup(
     names: Mapping[str, str] | None = None,
     drop: Sequence[str] = (),
     headers: Mapping[str, Sequence[str]] | None = None,
+    hidden: Sequence[str] = HIDDEN_SHEETS,
 ) -> Path:
-    """寫一份虛構的備援檔。`names` 換分頁名稱、`drop` 拿掉分頁、`headers` 換某一頁的表頭（鍵是分頁）。"""
+    """寫一份虛構的備援檔，分頁用正式名稱、`hidden` 的分頁隱藏（預設同範本：信箱、評等）。
+    `names` 換分頁名稱、`drop` 拿掉分頁、`headers` 換某一頁的表頭（鍵都是分頁）。"""
     names = dict(names or {})
     headers = dict(headers or {})
     wb = openpyxl.Workbook()
@@ -108,5 +111,8 @@ def write_backup(
             ws.append(list(headers.get(key, default)))
             for row in rows:
                 ws.append(list(row))
+    for key in hidden:
+        if key not in drop:
+            wb[names.get(key, key)].sheet_state = "hidden"
     wb.save(path)
     return path

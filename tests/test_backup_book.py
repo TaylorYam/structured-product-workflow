@@ -1,6 +1,6 @@
 """備援檔的讀取（#613、ADR 0035）：程式現建的虛構備援檔用 `read_backup` 讀成型別化的資料，不連資料庫。
 
-交易明細、BBG_Data、起單建檔讀出來的值要和現有讀取端讀單獨的檔案時相同；今日日股開盤、信箱、評等是新分頁。
+交易明細、BBG_DATA、起單建檔讀出來的值要和現有讀取端讀單獨的檔案時相同；日股開盤、信箱、評等是新分頁。
 資料全部虛構。
 """
 
@@ -30,6 +30,7 @@ from backup_synth import (
 from db_synth import write_daily
 from order_synth import CONFIG, HEADERS, PREFIXES, A, B, write_sheet
 from sp_workflow.backup_book import (
+    HIDDEN_SHEETS,
     INITIAL_LABEL,
     MAILBOX_HEADERS,
     MAILBOX_SHEET,
@@ -62,7 +63,9 @@ def details(book, sheet: str) -> list[tuple[int, str]]:
 def test_trades_and_prices_read_like_the_daily_update(tmp_path: Path) -> None:
     trades = [*TRADES, {**TRADES[0], "TDCC": "12345", "金額": "很多"}, {**TRADES[1], "備註": "Cancel"}]
     prices = [*PRICES, ("CCC UN", "虛構公司", "n/a", 1.0, 2.0, 3.0, 4.0)]
-    book = read_backup(write_backup(tmp_path / "b.xlsx", trades=trades, prices=prices))
+    # 分頁名稱同每日更新（BBG_Data）：股價不是數字的訊息寫的是分頁名稱，兩邊才會一字不差
+    names = {PRICE_SHEET: "BBG_Data"}
+    book = read_backup(write_backup(tmp_path / "b.xlsx", trades=trades, prices=prices, names=names))
     alone = read_daily(write_daily(tmp_path / "d.xlsx", trades, prices), prices=True)
 
     for name in (f.name for f in dataclasses.fields(alone)):
@@ -124,7 +127,7 @@ def test_loading_does_not_pull_in_psycopg() -> None:
     assert result.stdout.strip() == "False"
 
 
-# ---------------------------------------------------------------- 今日日股開盤
+# ---------------------------------------------------------------- 日股開盤
 
 
 def test_opening_price_problems_skip_only_that_row(tmp_path: Path) -> None:
@@ -161,7 +164,9 @@ def test_an_empty_opening_sheet_has_no_date(tmp_path: Path) -> None:
 def test_opening_prices_from_two_days_stop_the_book(tmp_path: Path) -> None:
     opens = [open_line("1111 JT"), open_line("2222 JT", day=dt.datetime(2026, 10, 15))]
 
-    with pytest.raises(BackupBookError, match=re.escape("「今日日股開盤」的取價日不只一天：2026-10-15（第 3 列起）")):
+    with pytest.raises(
+        BackupBookError, match=re.escape("「日股開盤(需要再貼)」的取價日不只一天：2026-10-15（第 3 列起）")
+    ):
         read_backup(write_backup(tmp_path / "b.xlsx", opens=opens))
 
 
@@ -254,7 +259,7 @@ def test_a_missing_sheet_stops_the_book(tmp_path: Path, sheet: str) -> None:
 def test_every_missing_sheet_is_listed_at_once(tmp_path: Path) -> None:
     path = write_backup(tmp_path / "b.xlsx", drop=[MAILBOX_SHEET, RATING_SHEET, PRICE_SHEET])
 
-    with pytest.raises(BackupBookError, match=re.escape("缺少分頁：BBG_Data（或 BBG_DATA）、信箱、評等，整份不讀")):
+    with pytest.raises(BackupBookError, match=re.escape("缺少分頁：BBG_DATA（或 BBG_Data）、信箱、評等，整份不讀")):
         read_backup(path)
 
 
@@ -265,10 +270,10 @@ def test_every_missing_sheet_is_listed_at_once(tmp_path: Path) -> None:
         (
             PRICE_SHEET,
             [*PRICE_HEADERS[:2], "收盤價", *PRICE_HEADERS[3:]],
-            "「BBG_Data」的欄名和範本不同，整份不匯入：D2",
+            "「BBG_DATA」的欄名和範本不同，整份不匯入：D2",
         ),
         (ORDER_SHEET, [h for h in HEADERS if h != "KO Type"], "備援檔「起單建檔」 的表頭少了：KO Type"),
-        (OPEN_SHEET, OPEN_HEADERS[1:], "「今日日股開盤」的表頭不對，整份不讀：A1 應為「取價日」"),
+        (OPEN_SHEET, OPEN_HEADERS[1:], "「日股開盤(需要再貼)」的表頭不對，整份不讀：A1 應為「取價日」"),
         (MAILBOX_SHEET, ["名字", "Email"], "「信箱」的表頭不對，整份不讀：B1 應為「信箱」，實際是「Email」"),
         (RATING_SHEET, RATING_HEADERS[:-1], "「評等」的表頭不對，整份不讀：G1 應為「生效日」，實際是「空白」"),
     ],
@@ -282,9 +287,9 @@ def test_wrong_headers_stop_the_book_naming_the_sheet(tmp_path: Path, sheet: str
 
 
 def test_a_price_date_that_is_not_a_date_stops_the_book(tmp_path: Path) -> None:
-    path = write_backup(tmp_path / "b.xlsx", price_date="今天", names={PRICE_SHEET: "BBG_DATA"})
+    path = write_backup(tmp_path / "b.xlsx", price_date="今天", names={PRICE_SHEET: "BBG_Data"})
 
-    with pytest.raises(BackupBookError, match=re.escape("「BBG_DATA」的 C1 應為取價日（日期），實際是「今天」")):
+    with pytest.raises(BackupBookError, match=re.escape("「BBG_Data」的 C1 應為取價日（日期），實際是「今天」")):
         read_backup(path)
 
 
@@ -299,12 +304,14 @@ def test_a_file_that_is_not_excel_stops(tmp_path: Path) -> None:
 # ---------------------------------------------------------------- 分頁名稱與範本
 
 
-def test_the_sample_sheet_names_are_accepted(tmp_path: Path) -> None:
-    names = {PRICE_SHEET: "BBG_DATA", OPEN_SHEET: "日股開盤(需要再貼)", MAILBOX_SHEET: " 信箱 "}
+def test_the_old_sheet_names_are_still_accepted(tmp_path: Path) -> None:
+    """正式名稱是範本上的（BBG_DATA、日股開盤(需要再貼)）；#611 原本的名稱照樣讀，名稱前後空白不管。"""
+    names = {PRICE_SHEET: "BBG_Data", OPEN_SHEET: "今日日股開盤", MAILBOX_SHEET: " 信箱 "}
     book = read_backup(write_backup(tmp_path / "b.xlsx", names=names))
 
-    assert book.sheets[PRICE_SHEET] == "BBG_DATA"
-    assert book.sheets[OPEN_SHEET] == "日股開盤(需要再貼)"
+    assert (PRICE_SHEET, OPEN_SHEET) == ("BBG_DATA", "日股開盤(需要再貼)")
+    assert book.sheets[PRICE_SHEET] == "BBG_Data"
+    assert book.sheets[OPEN_SHEET] == "今日日股開盤"
     assert book.sheets[MAILBOX_SHEET] == " 信箱 "
     assert book.opens.opens["1111 JT"] == Decimal("1234.5")
 
@@ -316,7 +323,8 @@ def test_two_names_for_one_sheet_stop_the_book(tmp_path: Path) -> None:
     wb.save(path)
 
     with pytest.raises(
-        BackupBookError, match=re.escape("有 2 個分頁都是今日日股開盤：「今日日股開盤」、「日股開盤（需要再貼）」")
+        BackupBookError,
+        match=re.escape("有 2 個分頁都是日股開盤(需要再貼)：「日股開盤(需要再貼)」、「日股開盤（需要再貼）」"),
     ):
         read_backup(path)
 
@@ -324,7 +332,10 @@ def test_two_names_for_one_sheet_stop_the_book(tmp_path: Path) -> None:
 def test_the_template_has_every_sheet_and_reads_once_filled(tmp_path: Path) -> None:
     path = write_template(tmp_path / "t.xlsx")
     wb = openpyxl.load_workbook(path)
-    assert wb.sheetnames == [SHEET_NAMES[sheet][0] for sheet in SHEET_NAMES]
+    assert wb.sheetnames == ["交易明細", "起單建檔", "BBG_DATA", "日股開盤(需要再貼)", "信箱", "評等"]
+    assert {ws.title: ws.sheet_state for ws in wb.worksheets} == {
+        name: "hidden" if name in HIDDEN_SHEETS else "visible" for name in wb.sheetnames
+    }
     assert [c.value for c in wb[MAILBOX_SHEET][1]] == list(MAILBOX_HEADERS)
     assert wb[PRICE_SHEET].max_row == 2  # 只有表頭，沒有任何資料
     wb[PRICE_SHEET]["C1"] = dt.datetime(2026, 10, 16)
@@ -342,3 +353,17 @@ def test_the_template_has_every_sheet_and_reads_once_filled(tmp_path: Path) -> N
         (),
     )
     assert list(book.prices.rows) == ["AAA UW"]
+
+
+@pytest.mark.parametrize("hidden", [HIDDEN_SHEETS, ()], ids=["hidden", "visible"])
+def test_hidden_mailbox_and_rating_sheets_are_read(tmp_path: Path, hidden) -> None:
+    """信箱、評等在範本裡隱藏（使用者 2026-12-01 定案）；隱藏或不隱藏讀出來都一樣。"""
+    path = write_backup(tmp_path / "b.xlsx", hidden=hidden)
+    states = {ws.title: ws.sheet_state for ws in openpyxl.load_workbook(path).worksheets}
+    assert [states[name] for name in HIDDEN_SHEETS] == ["hidden" if hidden else "visible"] * 2
+
+    book = read_backup(path)
+
+    assert [p.name for p in book.mailbox.people] == ["Amy", "Bob"]
+    assert [(r.issuer, r.role) for r in book.ratings.ratings] == [("XBANK", "發行機構"), ("XBANK", "保證機構")]
+    assert book.problems == ()

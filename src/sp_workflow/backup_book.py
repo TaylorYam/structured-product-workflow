@@ -5,21 +5,22 @@
 | 分頁 | 讀法 |
 | --- | --- |
 | 交易明細 | 同每日更新的交易明細（`daily_import.read_daily_sheets`：新舊版面、取消列、FC1／FC2） |
-| BBG_Data | 同每日更新的 BBG_Data（C1 取價日、`PRICE_HEADERS`），同一個讀取端 |
-| 今日日股開盤 | 第 1 列表頭同回補股價 CSV（`PRICE_CSV_HEADERS`）；只讀取價日、代碼、開盤價 → `OpeningPrices` |
+| BBG_DATA | 同每日更新的 BBG_Data（C1 取價日、`PRICE_HEADERS`），同一個讀取端 |
+| 日股開盤(需要再貼) | 第 1 列表頭同回補股價 CSV（`PRICE_CSV_HEADERS`）；只讀取價日、代碼、開盤價 → `OpeningPrices` |
 | 起單建檔 | 同每天的起單建檔（`order_terms.sheet_rows`）；`BackupBook.order_rows` 解讀成 `OrderRow` |
-| 信箱 | 第 1 列表頭 `MAILBOX_HEADERS`，一人一列 → `mailbox.Mailbox`；檢查同 `person_from`／`alias_from` |
-| 評等 | 第 1 列表頭 `RATING_HEADERS`，一個機構一個生效日一列 → `credit_ratings.RatingRows`；檢查同 `entity_from`／`rating_from` |
+| 信箱（範本隱藏） | 第 1 列表頭 `MAILBOX_HEADERS`，一人一列 → `mailbox.Mailbox`；檢查同 `person_from`／`alias_from` |
+| 評等（範本隱藏） | 第 1 列表頭 `RATING_HEADERS`，一個機構一個生效日一列 → `credit_ratings.RatingRows`；檢查同 `entity_from`／`rating_from` |
 
 規則：
 - 整份不能用時丟 `BackupBookError`（`OperatorError`），訊息寫出哪一頁、缺什麼：打不開、缺分頁（一次列出全部）、
-  同一個分頁有兩種寫法、表頭不對、交易明細與 BBG_Data 照每日匯入整份不匯入的情況（含 C1 不是日期、沒有任何股價）、
-  起單建檔找不到表頭或少欄、今日日股開盤的取價日不只一天。
-- 個別列的問題不讓整份失敗：交易明細與 BBG_Data 的照每日匯入記在 `DailyFile`（擋下、取消、股價不是數字、代碼衝突）；
-  起單建檔的格子讀不懂記在 `OrderRow.notes`；今日日股開盤、信箱、評等的記在 `BackupBook.problems`，那一列（或那個別名）不讀。
-- 分頁名稱比對前後空白、全半形與大小寫都不管；`SHEET_NAMES` 另外接受使用者 2026-12-01 範例上的名稱
-  （BBG_DATA、日股開盤(需要再貼)）。表頭後面多出的欄不讀、不算錯（信箱、評等是人維護的，可以自己加備註欄）。
-- 今日日股開盤只放當天的開盤價（ADR 0035）：取價日要是同一天；整頁都沒有代碼時 `price_date` 是 None（那天沒有
+  同一個分頁有兩種寫法、表頭不對、交易明細與 BBG_DATA 照每日匯入整份不匯入的情況（含 C1 不是日期、沒有任何股價）、
+  起單建檔找不到表頭或少欄、日股開盤的取價日不只一天（使用者 2026-12-01 定案：不改成只略過那些列）。
+- 個別列的問題不讓整份失敗：交易明細與 BBG_DATA 的照每日匯入記在 `DailyFile`（擋下、取消、股價不是數字、代碼衝突）；
+  起單建檔的格子讀不懂記在 `OrderRow.notes`；日股開盤、信箱、評等的記在 `BackupBook.problems`，那一列（或那個別名）不讀。
+- 正式分頁名稱是範本上的名稱（使用者 2026-12-01 定案）：交易明細、起單建檔、BBG_DATA、日股開盤(需要再貼)、信箱、評等。
+  比對時前後空白、全半形與大小寫都不管，也接受 #611 原本的名稱（BBG_Data、今日日股開盤）。
+  信箱、評等在範本裡隱藏（`HIDDEN_SHEETS`）；讀取時隱藏的分頁照讀。表頭後面多出的欄不讀、不算錯。
+- 日股開盤只放當天的開盤價（ADR 0035）：取價日要是同一天；整頁都沒有代碼時 `price_date` 是 None（那天沒有
   明日開盤價的商品就不用貼），缺價格由算核對條件的地方（#614）處理。
 """
 
@@ -50,21 +51,22 @@ if TYPE_CHECKING:
 
 TRADE_SHEET = daily_import.TRADE_SHEET  # 交易明細
 ORDER_SHEET = "起單建檔"
-PRICE_SHEET = daily_import.PRICE_SHEET  # BBG_Data
-OPEN_SHEET = "今日日股開盤"
+PRICE_SHEET = "BBG_DATA"
+OPEN_SHEET = "日股開盤(需要再貼)"
 MAILBOX_SHEET = "信箱"
 RATING_SHEET = "評等"
-# 分頁 → 接受的名稱（第一個是範本印的名稱）；後面的是使用者 2026-12-01 範例上的寫法
+# 分頁 → 接受的名稱：第一個是正式名稱、範本印的（使用者 2026-12-01 定案）；後面是 #611 原本的名稱
 SHEET_NAMES: Mapping[str, tuple[str, ...]] = {
     TRADE_SHEET: (TRADE_SHEET,),
     ORDER_SHEET: (ORDER_SHEET,),
-    PRICE_SHEET: (PRICE_SHEET, "BBG_DATA"),
-    OPEN_SHEET: (OPEN_SHEET, "日股開盤(需要再貼)"),
+    PRICE_SHEET: (PRICE_SHEET, daily_import.PRICE_SHEET),
+    OPEN_SHEET: (OPEN_SHEET, "今日日股開盤"),
     MAILBOX_SHEET: (MAILBOX_SHEET,),
     RATING_SHEET: (RATING_SHEET,),
 }
+HIDDEN_SHEETS = (MAILBOX_SHEET, RATING_SHEET)  # 人維護的兩頁，範本裡隱藏（使用者 2026-12-01 定案）
 
-# 今日日股開盤：第 1 列表頭同回補股價 CSV（使用者的範例兩者完全相同），只讀取價日、代碼、開盤價
+# 日股開盤：第 1 列表頭同回補股價 CSV（使用者的範例兩者完全相同），只讀取價日、代碼、開盤價
 OPEN_HEADERS = PRICE_CSV_HEADERS
 _OPEN_DATE, _OPEN_CODE, _OPEN_PRICE = 0, 1, 4
 # 信箱：一人一列，同信箱維護畫面的欄；別名用「、」「,」「;」或換行分開
@@ -73,7 +75,7 @@ MAILBOX_HEADERS = ("名字", "信箱", "單位", "固定副本", "別名")
 RATING_HEADERS = ("上手", "角色", "名稱", "標準普爾", "穆迪", "惠譽", "生效日")
 INITIAL_LABEL = "最初"
 
-_HEADER_ROW = 1  # 今日日股開盤、信箱、評等的表頭列
+_HEADER_ROW = 1  # 日股開盤、信箱、評等的表頭列
 _EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")  # 同資料庫 mailbox.person_email_format（0002）
 _ALIAS_SPLIT = re.compile(r"[、,，;；\n]")
 _YES = frozenset(("是", "y", "yes", "v", "true", "1"))
@@ -96,7 +98,7 @@ class BackupBookError(OperatorError):
 
 @dataclass(frozen=True)
 class BookProblem:
-    """今日日股開盤、信箱、評等某一列的問題；那一列（或那個別名）不讀，其他列照讀。"""
+    """日股開盤、信箱、評等某一列的問題；那一列（或那個別名）不讀，其他列照讀。"""
 
     sheet: str  # 檔案裡的分頁名稱
     row: int  # Excel 列號
@@ -108,7 +110,7 @@ class BookProblem:
 
 @dataclass(frozen=True)
 class OpeningPrices:
-    """今日日股開盤：開盤那一天與各代碼當天的開盤價。"""
+    """日股開盤：開盤那一天與各代碼當天的開盤價。"""
 
     price_date: dt.date | None  # 取價日（開盤那一天）；整頁沒有代碼時是 None
     opens: Mapping[str, Decimal] = field(default_factory=dict)  # 代碼（只去頭尾空白）→ 開盤價
@@ -121,16 +123,16 @@ class BackupBook:
 
     path: Path
     sheets: Mapping[str, str]  # 分頁（`SHEET_NAMES` 的鍵）→ 檔案裡實際的名稱
-    daily: DailyFile  # 交易明細＋BBG_Data（`daily.prices` 一定有）
+    daily: DailyFile  # 交易明細＋BBG_DATA（`daily.prices` 一定有）
     orders: Mapping[str, list[tuple[int, dict[str, object]]]]  # 起單建檔的原始格子，同 `order_terms.read_sheet`
     opens: OpeningPrices
     mailbox: Mailbox
     ratings: RatingRows
-    problems: tuple[BookProblem, ...] = ()  # 今日日股開盤、信箱、評等的個別列問題
+    problems: tuple[BookProblem, ...] = ()  # 日股開盤、信箱、評等的個別列問題
 
     @property
     def prices(self) -> daily_import.DailyPrices:
-        assert self.daily.prices is not None  # read_backup 一定讀 BBG_Data
+        assert self.daily.prices is not None  # read_backup 一定讀 BBG_DATA
         return self.daily.prices
 
     def order_rows(self, issuer_prefixes: Mapping[str, str], calendar: TradingCalendar) -> tuple[OrderRow, ...]:
@@ -164,7 +166,8 @@ def read_backup(path: Path) -> BackupBook:
 
 
 def write_template(path: Path) -> Path:
-    """寫一份空白的備援檔範本：六個分頁、只有表頭（同 `read_backup` 認的位置），沒有任何資料。"""
+    """寫一份空白的備援檔範本：六個分頁用正式名稱、只有表頭（同 `read_backup` 認的位置），沒有任何資料；
+    信箱、評等兩頁隱藏（`HIDDEN_SHEETS`）。"""
     wb = openpyxl.Workbook()
     trades = wb.active
     trades.title = TRADE_SHEET
@@ -177,6 +180,8 @@ def write_template(path: Path) -> Path:
     prices.append([None, *PRICE_HEADERS])
     for name, headers in ((OPEN_SHEET, OPEN_HEADERS), (MAILBOX_SHEET, MAILBOX_HEADERS), (RATING_SHEET, RATING_HEADERS)):
         wb.create_sheet(name).append(list(headers))
+    for name in HIDDEN_SHEETS:
+        wb[name].sheet_state = "hidden"
     wb.save(path)
     return path
 
@@ -238,7 +243,7 @@ def _shown(value: object) -> str:
     return sheet_cells.text(value, dash_is_none=False) or "空白"
 
 
-# ---------- 今日日股開盤 ----------
+# ---------- 日股開盤 ----------
 
 
 def _read_opens(title: str, rows: Sequence[tuple[object, ...]], problems: list[BookProblem]) -> OpeningPrices:
