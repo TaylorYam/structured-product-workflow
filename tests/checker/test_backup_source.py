@@ -225,7 +225,8 @@ def test_next_open_products_price_from_the_opening_page(tmp_path) -> None:
     [
         (
             [open_line("1111 JT", 1234.5, day=dt.datetime(2026, 11, 9))],
-            "的日期 2026-11-09 不等於 Strike date 2026-11-06",
+            "的日期 2026-11-09 不等於 Strike date 2026-11-06（例如交易日隔天休市），算不出進場價；"
+            "請在 Strike date 日股開盤後，在這份備援檔重貼「日股開盤(需要再貼)」再重新載入",
         ),
         ([], "沒有開盤價；日股開盤後貼上再核對"),
         ([open_line("2222 JT", 99, day=NEXT_DAY)], "UL_1 1111 JT 沒有開盤價"),
@@ -409,8 +410,9 @@ def test_a_backup_changed_after_reading_stops_the_check(tmp_path) -> None:
     assert raised.value.reason_code == "source_changed"
 
 
-def test_backup_from_the_trade_date_asks_for_the_next_days_backup(tmp_path) -> None:
-    """BBG_DATA 取價日等於交易日（交易當天的備援檔，價格是前一天收盤）：停在等股價，提示用交易隔天的備援檔。"""
+def test_bbg_data_from_the_trade_date_asks_for_the_next_days_pull_in_this_backup(tmp_path) -> None:
+    """BBG_DATA 取價日等於交易日（交易當天取價，價格是前一天收盤）：停在等股價，提示在同一份備援檔貼交易日隔天取價的
+    BBG_DATA（一個交易日一份備援檔，#614 定案；不是換另一份備援檔，那份的交易明細沒有這檔，#618）。"""
     s = spec()
     book = backup_of(tmp_path, s, price_date=dt.datetime.combine(TRADE_DAY, dt.time()))
 
@@ -418,7 +420,8 @@ def test_backup_from_the_trade_date_asks_for_the_next_days_backup(tmp_path) -> N
 
     assert not source.sheet.rows
     assert source.sheet.absent[s.product_code] == (
-        "備援檔「BBG_DATA」的取價日 2026-11-05 沒有晚於 Strike date 2026-11-05，還算不出進場價；請用交易隔天的備援檔核對"
+        "備援檔「BBG_DATA」的取價日 2026-11-05 沒有晚於 Strike date 2026-11-05，還算不出進場價；"
+        "請在這份備援檔貼交易日隔天取價的「BBG_DATA」，再重新載入"
     )
 
 
