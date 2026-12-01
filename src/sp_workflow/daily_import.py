@@ -414,10 +414,16 @@ def read_daily(path: Path, *, prices: bool) -> DailyFile:
         trade_sheet = _trade_sheet(wb)
         if prices and PRICE_SHEET not in wb.sheetnames:
             raise DailyImportError(f"每日更新缺少工作表「{PRICE_SHEET}」")
-        layout, trade_rows = _trade_rows(trade_sheet)
-        parsed = DailyFile(_read_prices(wb[PRICE_SHEET]) if prices else None, layout)
+        return read_daily_sheets(trade_sheet, wb[PRICE_SHEET] if prices else None)
     finally:
         wb.close()
+
+
+def read_daily_sheets(trade_sheet: Any, price_sheet: Any | None) -> DailyFile:
+    """`read_daily` 讀已打開的兩張工作表（openpyxl 的 worksheet）；備援檔（#613）的交易明細與 BBG_Data 也用這裡讀，
+    解讀規則只有這一份。`price_sheet` 是 None 時只讀交易明細。錯誤訊息裡的工作表名稱用工作表自己的名稱。"""
+    layout, trade_rows = _trade_rows(trade_sheet)
+    parsed = DailyFile(_read_prices(price_sheet) if price_sheet is not None else None, layout)
     _parse_trades(trade_rows, parsed)
     return parsed
 
@@ -497,13 +503,14 @@ def _read_prices(sheet: Any) -> DailyPrices:
     width = PRICE_FIRST_COLUMN - 1 + len(PRICE_HEADERS)
     rows = [(tuple(row) + (None,) * width)[:width] for row in sheet.iter_rows(max_col=width, values_only=True)]
     blank = (None,) * width
-    prices = DailyPrices(_price_date(rows[PRICE_DATE_ROW - 1] if len(rows) >= PRICE_DATE_ROW else blank))
-    _check_price_headers(rows[PRICE_HEADER_ROW - 1] if len(rows) >= PRICE_HEADER_ROW else blank)
+    title = sheet.title
+    prices = DailyPrices(_price_date(rows[PRICE_DATE_ROW - 1] if len(rows) >= PRICE_DATE_ROW else blank, title))
+    _check_price_headers(rows[PRICE_HEADER_ROW - 1] if len(rows) >= PRICE_HEADER_ROW else blank, title)
     for number, row in enumerate(rows[PRICE_FIRST_ROW - 1 :], PRICE_FIRST_ROW):
-        _add_price(prices, number, row[PRICE_FIRST_COLUMN - 1 :], PRICE_SHEET, PRICE_HEADERS[2:])
+        _add_price(prices, number, row[PRICE_FIRST_COLUMN - 1 :], title, PRICE_HEADERS[2:])
     if not prices.rows and not prices.conflicts:
         raise DailyImportError(
-            f"「{PRICE_SHEET}」沒有任何股價（第 {PRICE_FIRST_ROW} 列起都沒有代碼），整份不匯入；請確認取價是否完成"
+            f"「{title}」沒有任何股價（第 {PRICE_FIRST_ROW} 列起都沒有代碼），整份不匯入；請確認取價是否完成"
         )
     _list_conflicts(prices)
     return prices
@@ -573,7 +580,7 @@ def read_price_csv(path: Path) -> tuple[dt.date, DailyPrices]:
     return close_date, prices
 
 
-def _price_date(row: Sequence[Any]) -> dt.date:
+def _price_date(row: Sequence[Any], title: str) -> dt.date:
     value = row[PRICE_DATE_COLUMN - 1]
     if isinstance(value, dt.datetime):
         return value.date()
@@ -581,16 +588,16 @@ def _price_date(row: Sequence[Any]) -> dt.date:
         return value
     where = f"{get_column_letter(PRICE_DATE_COLUMN)}{PRICE_DATE_ROW}"
     shown = sheet_cells.text(value, dash_is_none=False) or "空白"
-    raise DailyImportError(f"「{PRICE_SHEET}」的 {where} 應為取價日（日期），實際是「{shown}」，整份不匯入")
+    raise DailyImportError(f"「{title}」的 {where} 應為取價日（日期），實際是「{shown}」，整份不匯入")
 
 
-def _check_price_headers(row: Sequence[Any]) -> None:
+def _check_price_headers(row: Sequence[Any], title: str) -> None:
     for i, want in enumerate(PRICE_HEADERS):
         got = sheet_cells.text(row[PRICE_FIRST_COLUMN - 1 + i])
         if got != want:
             where = f"{get_column_letter(PRICE_FIRST_COLUMN + i)}{PRICE_HEADER_ROW}"
             raise DailyImportError(
-                f"「{PRICE_SHEET}」的欄名和範本不同，整份不匯入：{where} 應為「{want}」，實際是「{got or '空白'}」"
+                f"「{title}」的欄名和範本不同，整份不匯入：{where} 應為「{want}」，實際是「{got or '空白'}」"
             )
 
 
