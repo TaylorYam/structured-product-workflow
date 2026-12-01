@@ -12,8 +12,9 @@
   寫出原因。不支援的商品：交易明細略過的（`DailyFile.other_products`）。
 - 信箱與固定副本：備援檔的信箱分頁。沒有固定副本時每一檔待處理、原因寫進結果清單（`no_fixed_cc`），其他原因照列。
 - 結果清單「資料來源」頁：備援檔、核對結果檔的檔名與 SHA-256（取代「最近一次每日匯入」），以及信箱分頁略過的列。
-整批不能用（設定檔、備援檔或核對結果檔讀不了）時丟 `MailDraftError`，訊息只寫檔名。只建草稿、不寄出，不寫資料庫、
-不留步驟紀錄；範本用內建的寄信格式範本（不讀 `.env`）。這個 module 不 import `psycopg`。
+整批不能用（設定檔、備援檔或核對結果檔讀不了，或讀的時候被改過：讀前讀後的 SHA-256 不同）時丟 `MailDraftError`，
+訊息只寫檔名。只建草稿、不寄出，不寫資料庫、不留步驟紀錄；範本用內建的寄信格式範本（不讀 `.env`）。
+這個 module 不 import `psycopg`。
 """
 
 from __future__ import annotations
@@ -111,10 +112,8 @@ class BackupMail:
             raise MailDraftError(f"{str(exc).splitlines()[0]}{NOTHING_DRAFTED}") from exc
         except ImportConfigError as exc:
             raise MailDraftError(f"{exc}{NOTHING_DRAFTED}") from exc
-        book = self._read(self.backup, "備援檔", read_backup)  # 先讀：找不到、打不開時的訊息比較清楚
-        backup_digest = self._read(self.backup, "備援檔", sha256_file)
-        rows = self._read(self.result, "核對結果檔", lambda path: result_rows(path, fmt))
-        result_digest = self._read(self.result, "核對結果檔", sha256_file)
+        book, backup_digest = self._snapshot(self.backup, "備援檔", read_backup)
+        rows, result_digest = self._snapshot(self.result, "核對結果檔", lambda path: result_rows(path, fmt))
         self._loaded = _Loaded(book, config, rows)
         skipped = [str(p) for p in book.problems if p.sheet == book.sheets[MAILBOX_SHEET]]
         info = (
@@ -125,6 +124,19 @@ class BackupMail:
             *(("信箱分頁略過", text) for text in skipped),
         )
         return MailBatch(book.mailbox, info)
+
+    def _snapshot(self, path: Path, what: str, read: Callable[[Path], Any]) -> tuple[Any, str]:
+        """讀一個檔，回傳讀到的與 SHA-256；同 `BackupSource.conditions`，讀前讀後各算一次，不一樣（讀的時候被改過）就整批
+        不做。讀前算不了（找不到、打不開）時交給 `read` 寫出清楚的原因。"""
+        try:
+            before: str | None = sha256_file(path)
+        except OSError:
+            before = None
+        value = self._read(path, what, read)
+        after = self._read(path, what, sha256_file)
+        if after != before:
+            raise MailDraftError(f"讀取期間{what} {path.name} 已變更，請重新建立草稿{NOTHING_DRAFTED}")
+        return value, after
 
     def _read(self, path: Path, what: str, read: Callable[[Path], Any]) -> Any:
         """讀一個檔；讀不了時丟 `MailDraftError`（只寫檔名，不印完整路徑）。"""

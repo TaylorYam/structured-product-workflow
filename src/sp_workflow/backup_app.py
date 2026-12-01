@@ -121,6 +121,11 @@ class BackupReturnTab(ReturnTab):
     def __init__(self, notebook: ttk.Notebook, memory: FolderMemory, db: DatabaseLogin, **kwargs) -> None:
         super().__init__(notebook, memory, db, **kwargs)
         self.generic_button.pack_forget()
+        self.started_result = ""  # 放回開始時的核對結果檔：完成時帶到寄信草稿頁（欄位在放回途中可能被改）
+
+    def start(self) -> None:
+        self.started_result = self.result_var.get().strip()
+        super().start()
 
 
 class BackupMailTab(MailDraftTab):
@@ -183,6 +188,13 @@ class BackupMailTab(MailDraftTab):
             messagebox.showerror(BACKUP_TITLE, "請先在視窗最上方按「選擇…」選當天的備援檔。", parent=self.master)
             return
         result, config = Path(result_text), self.config_paths()
+        question = (  # 同正式視窗：先讓作業人員看到用的是哪兩份檔，確認後才建草稿
+            f"備援檔：{backup.name}\n核對結果檔：{result.name}\n\n"
+            "交易日不是這份備援檔那天的商品，請換成交易日那份備援檔再建草稿。\n\n要用這兩份檔建立草稿嗎？"
+        )
+        if not messagebox.askyesno(BACKUP_TITLE, question, parent=self.master):
+            self.status_var.set("已取消，沒有建立任何草稿。")
+            return
         self.runner.run_local(
             lambda: create_backup_drafts(text, root, out, result, backup, config),
             "建立草稿中…（在根目錄底下搜尋商品資料夾）",
@@ -263,7 +275,7 @@ class BackupWindow:
             self.notebook,
             memory,
             self.db,
-            on_returned=lambda tdccs: self.mail.receive_returned(tdccs, self.returning.result_var.get()),
+            on_returned=lambda tdccs: self.mail.receive_returned(tdccs, self.returning.started_result),
             on_next=lambda: self.notebook.select(self.mail.frame),
             config_paths=lambda: self.session.paths,
             background=background,

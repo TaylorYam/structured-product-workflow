@@ -21,6 +21,7 @@ import pytest
 from backup_synth import person, rating, write_backup
 from db_synth import inventory, price, seed_mailbox, seed_observable, seed_products, trade, write_daily
 from order_synth import A, B, sheet_line
+from sp_workflow import backup_mail
 from sp_workflow.backup_book import MAILBOX_SHEET, OPEN_SHEET, read_backup
 from sp_workflow.backup_mail import NO_FIXED_CC, NOT_IN_RESULT, REPEATED_IN_RESULT, create_backup_drafts
 from sp_workflow.backup_source import risk_of
@@ -191,6 +192,43 @@ def test_reasons_go_to_the_list_and_other_products_carry_on(tmp_path: Path, root
     assert [d.tdcc for d in drafter.drafts] == [A]
     listed = list(openpyxl.load_workbook(receipt.list_path).active.iter_rows(min_row=2, values_only=True))
     assert [(r[0], r[1], r[4]) for r in listed][1] == (B, PENDING, NOT_IN_RESULT)
+
+
+def test_blocked_and_cancelled_trade_rows_are_reasons(tmp_path: Path, root: Path, out: Path) -> None:
+    """交易明細這檔被擋下（金額沒有值）或列都已取消：沒有 FC，原因分別寫出來（同核對）。"""
+    trades = [{**trade(A, "Amy", "北區", 1), "備註": "Cancel"}, {**trade(B, "Amy", "北區", 1), "金額": None}]
+    backup = write_backup(tmp_path / "備援檔.xlsx", trades=trades, people=PEOPLE, ratings=RATINGS)
+    result = write_result(tmp_path / "核對結果.xlsx", [result_line(A), result_line(B)])
+    for tdcc in (A, B):
+        passed_folder(root, tdcc)
+
+    receipt, drafter = run(f"{A} {B}", root, out, result, backup)
+
+    reasons = {o.tdcc: (o.status, o.reason) for o in receipt.outcomes}
+    assert reasons[A] == (PENDING, "備援檔的「交易明細」這檔的列都已取消")
+    assert reasons[B][0] == PENDING and reasons[B][1].startswith("備援檔的「交易明細」這檔有問題：")
+    assert "金額" in reasons[B][1] and drafter.drafts == []
+
+
+def test_a_file_changed_while_reading_stops_the_batch(tmp_path: Path, root: Path, out: Path, monkeypatch) -> None:
+    """同核對：備援檔、核對結果檔讀前讀後的 SHA-256 不同（讀的時候被改過）就整批不做。"""
+    backup = write_backup(tmp_path / "備援檔.xlsx", trades=[trade(A, "Amy", "北區", 1)], people=PEOPLE)
+    result = write_result(tmp_path / "核對結果.xlsx", [result_line(A)])
+    passed_folder(root, A)
+    for changed in (backup, result):
+        seen: list[Path] = []
+
+        def digest(path: Path, changed: Path = changed, seen: list[Path] = seen) -> str:
+            seen.append(path)
+            return f"第 {seen.count(path)} 次" if path == changed else "同一份"
+
+        monkeypatch.setattr(backup_mail, "sha256_file", digest)
+        with pytest.raises(
+            MailDraftError,
+            match=re.escape(f"讀取期間{'備援檔' if changed == backup else '核對結果檔'} {changed.name} 已變更"),
+        ):
+            run(A, root, out, result, backup)
+    assert list(out.iterdir()) == []
 
 
 def test_without_a_fixed_cc_every_product_waits_with_the_reason(tmp_path: Path, root: Path, out: Path) -> None:

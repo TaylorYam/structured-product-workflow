@@ -29,7 +29,11 @@ from sp_workflow.backup_book import ORDER_SHEET
 from sp_workflow.backup_source import NO_WRITE_BACK
 from sp_workflow.local_settings import FILE_NAME
 from sp_workflow.preparation import LIST_NAME, PENDING_SUFFIX
+from sp_workflow.returning import RETURNED, ReturnOutcome, ReturnReceipt
+from sp_workflow.step_records import Recorded
 from sp_workflow.tabs import base as tabs_base
+from sp_workflow.tabs import returning as tabs_returning
+from sp_workflow.window_actions import ReturnResult
 from test_backup_source import OTHER, backup_of, pdfs_of, spec, trade_line
 from window_synth import texts
 
@@ -127,9 +131,14 @@ def test_backup_window_runs_every_step_without_a_database(
     monkeypatch.setattr(mail_drafts, "OutlookDrafter", lambda: drafts.append)
     (tmp_path / "清單").mkdir()
     mail.out_var.set(str(tmp_path / "清單"))
+    asked = []
+    monkeypatch.setattr(messagebox, "askyesno", lambda title, question, **k: asked.append(question) or True)
 
     mail.start()  # 4 寄信草稿
 
+    [question] = asked  # 同正式視窗：建草稿前先確認用的是哪兩份檔
+    assert f"備援檔：{book.name}" in question and f"核對結果檔：{result.name}" in question
+    assert str(tmp_path) not in question, "只寫檔名"
     [listed] = (tmp_path / "清單").glob("寄信草稿清單_*.xlsx")
     assert [d.tdcc for d in drafts] == [s.product_code], mail.status_var.get()
     assert drafts[0].to == ("amy@example.com",) and drafts[0].cc == ("bob@example.com",), "收件人、副本讀備援檔信箱"
@@ -374,4 +383,33 @@ def test_mail_drafts_need_a_result_file_and_a_backup(master, tmp_path, immediate
 
     assert shown == ["請先選擇核對結果檔（商品資料讀它的「回填後」）。", "請先在視窗最上方按「選擇…」選當天的備援檔。"]
     assert not mail.working and mail.kpis.winfo_manager() == ""
+    window.choice.choose(tmp_path / "備援檔.xlsx")
+    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: False)
+    mail.start()  # 確認時按「否」：不建草稿
+
+    assert shown[2:] == [] and mail.status_var.get() == "已取消，沒有建立任何草稿。"
+    assert not mail.working and not any(tmp_path.glob("寄信草稿清單_*.xlsx"))
     assert any("備援檔的承作 FC 與信箱" in t for t in texts(mail.frame, ttk.Label)), "說明寫備援檔，不寫資料庫"
+
+
+def test_mail_drafts_get_the_result_file_the_return_started_with(
+    master, tmp_path, immediate, no_database, monkeypatch
+) -> None:
+    """放回途中改了放回頁的核對結果檔欄位：寄信草稿頁拿的是放回開始時用的那一份（放回真正讀的）。"""
+    window = open_window(master, tmp_path, immediate)
+    used, tdcc = tmp_path / "用的.xlsx", spec().product_code
+
+    def fake_return(settings, batch, result):
+        assert result == used
+        window.returning.result_var.set(str(tmp_path / "別的.xlsx"))  # 放回途中被改
+        outcome = ReturnOutcome(tdcc, RETURNED, RETURNED)
+        return ReturnResult(ReturnReceipt(tmp_path / "放回清單.xlsx", (outcome,)), Recorded(skipped=True))
+
+    monkeypatch.setattr(tabs_returning, "run_return", fake_return)
+    window.returning.batch_var.set(str(tmp_path))
+    window.returning.result_var.set(str(used))
+
+    window.returning.start()
+
+    assert window.mail.tdcc_text.get("1.0", tk.END).split() == [tdcc]
+    assert window.mail.result_var.get() == str(used)
