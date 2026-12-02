@@ -102,7 +102,7 @@ def test_a_list_cannot_be_both_delivered_and_registered():
         fields.build()
 
 
-# 每個說明書範本的合成文件：（合成器模組, Spec 類別名稱）；涵蓋註冊表的全部說明書範本
+# 每個說明書範本的合成文件：（合成器模組, Spec 類別名稱）；涵蓋註冊表的全部說明書範本（只做辨識的範本不讀出，不列）
 SYNTH_SPECS = [
     ("barc_synth", "Spec"),
     ("barc_synth", "StepdownSpec"),
@@ -145,7 +145,8 @@ SYNTH_SPECS = [
 
 
 def test_synth_specs_cover_every_term_sheet_template():
-    assert len(set(SYNTH_SPECS)) == len(SYNTH_SPECS) == sum(len(issuer.templates) for issuer in REGISTRY)
+    read = sum(1 for issuer in REGISTRY for t in issuer.templates if not t.detect_only)
+    assert len(set(SYNTH_SPECS)) == len(SYNTH_SPECS) == read
 
 
 @pytest.mark.parametrize(("module", "spec_name"), SYNTH_SPECS)

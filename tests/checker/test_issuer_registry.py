@@ -4,6 +4,8 @@
   家族文件」的測試：母 parser 不再寫反向條件）。
 - 三份要一致的登記：註冊表的商品家族範本、`config/issuer_prefixes.toml` 的 `[auto_check_products]`、審查標準的
   `[issuer.<x>.product_names.<P>]`。
+- 只做範本辨識的範本（`Template.detect_only`，例：Barclays BEN，workflow #645）：合成文件在這家上手停在它（不支援的範本版本），
+  不在 `[auto_check_products]` 開放、也不需要名稱樣板。
 - `with_calendar` 搬到上手後，對 CA Super Bull、CA BEN 是 no-op（它只在沒有 Non-Call 時補第一個觀察日）。
 """
 
@@ -32,7 +34,12 @@ FAMILY_SPECS = {
     "SG": [("sg_synth", "Spec"), ("sg_synth", "BenSpec"), ("sg_synth", "DacnSpec")],
     "NOMURA": [("nomura_synth", "Spec"), ("nomura_synth", "DacnSpec")],
     "NATIXIS": [("natixis_synth", "Spec"), ("natixis_synth", "DacnSpec"), ("natixis_synth", "StepdownSpec")],
-    "BARC": [("barc_synth", "Spec"), ("barc_synth", "StepdownSpec"), ("barc_synth", "DacnSpec")],
+    "BARC": [
+        ("barc_synth", "Spec"),
+        ("barc_synth", "StepdownSpec"),
+        ("barc_synth", "DacnSpec"),
+        ("barc_synth", "BenSpec"),
+    ],
     "CA": [
         ("ca_synth", "Spec"),
         ("ca_synth", "SbSpec"),
@@ -71,7 +78,8 @@ def test_issuers_are_registered_once_and_fcn_template_comes_last():
 @pytest.mark.parametrize("code", sorted(FAMILY_SPECS))
 def test_each_family_document_hits_exactly_its_own_template(tmp_path, code):
     """同代號的每個商品家族：合成說明書與投資人須知在這家上手剛好命中自己的範本，在整個註冊表也只有這一個命中。
-    沒有自己投資人須知範本的家族（`Template.iis` 是 None，例：CA FCN_Stepdown，workflow #546），投資人須知由同上手的 FCN 範本認。"""
+    沒有自己投資人須知範本的家族（`Template.iis` 是 None，例：CA FCN_Stepdown，workflow #546），投資人須知由同上手的 FCN 範本認。
+    只做辨識的範本（`detect_only`）：這家上手與整個註冊表都停在它（不支援的範本版本），沒有命中。"""
     issuer = by_code(code)
     templates = list(reversed(issuer.templates))  # FAMILY_SPECS 依 FCN、家族的順序列
     for (module, spec_name), template in zip(FAMILY_SPECS[code], templates, strict=True):
@@ -81,8 +89,15 @@ def test_each_family_document_hits_exactly_its_own_template(tmp_path, code):
         folder.mkdir()
         pdf = synth.build_pdf(folder / f"{spec.product_code}_TS.pdf", spec)
         for fn, path in ((detect, pdf), (detect_iis, iis_path(pdf))):
-            want = template if fn is detect or template.iis is not None else issuer.templates[-1]
             lines = _lines(path)
+            if template.detect_only:
+                for registry in ((issuer,), REGISTRY):
+                    got, result = fn(lines, registry)
+                    assert got is None and result.reason_code == "template_unsupported", (code, path.name)
+                own = (template.detect if fn is detect else template.iis.detect)(lines)
+                assert own.unsupported and not own.matched, (code, path.name)
+                continue
+            want = template if fn is detect or template.iis is not None else issuer.templates[-1]
             got, result = fn(lines, (issuer,))
             assert got is want, (code, spec_name, path.name, result.message)
             whole, _ = fn(lines)
@@ -100,11 +115,16 @@ def _toml(name: str) -> dict:
 
 
 def test_family_templates_are_registered_in_both_tomls():
-    """每個登記的商品家族範本，在 `[auto_check_products]` 開放給該上手，審查標準也有該上手該商品的名稱樣板。"""
+    """每個登記的商品家族範本，在 `[auto_check_products]` 開放給該上手，審查標準也有該上手該商品的名稱樣板；只做辨識的範本
+    （`detect_only`）反過來不開放（還沒有核對規則，參考條件表寫該商品時照「還沒開放」轉人工）。"""
     opened = _toml("issuer_prefixes.toml")["auto_check_products"]
     names = _toml("review_standard.toml")["issuer"]
     for issuer in REGISTRY:
         for template in issuer.templates:
+            if template.detect_only:
+                for product in template.products:
+                    assert issuer.code not in opened.get(product, ()), (issuer.code, product)
+                continue
             for product in template.products - {FCN, FCN_EXPRESS}:
                 assert issuer.code in opened.get(product, ()), (issuer.code, product)
                 assert product in names[issuer.code.lower()].get("product_names", {}), (issuer.code, product)
