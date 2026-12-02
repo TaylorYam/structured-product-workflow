@@ -10,6 +10,10 @@
 
 DACN（`DacnSpec`，docs/checker/templates/sg-zh-dacn.md、sg-zh-dacn-iis.md，workflow #369）：第 8 項區間累積配息公式、
 「配息率 = X%（相當於年配息率Y%）」與 n(i)／N(i) 定義，第 15 項五個情境；投資人須知收益分配事項同樣改寫。
+
+BEN（`BenSpec`，docs/checker/templates/sg-zh-ben.md、sg-zh-ben-iis.md，workflow #637）：現行版 Digital，第 8 項到期公式
+「×(100%+紅利)」與「紅利=X%」、門檻價；第 12 項沒有日期表；第 14 項 (3) 参與率不適用；第 15 項三個情境；投資人須知的商品簡介
+與收益分配事項同樣改寫。
 """
 
 from __future__ import annotations
@@ -42,6 +46,8 @@ from reference_synth import (
 
 NAME = STANDARD["issuer"]["sg"]["product_name"]
 DACN_NAME = STANDARD["issuer"]["sg"]["product_names"][DACN_PRODUCT]
+BEN_PRODUCT = "BEN"
+BEN_NAME = STANDARD["issuer"]["sg"]["product_names"][BEN_PRODUCT]
 WARNING = STANDARD["issuer"]["sg"]["fixed_warning"]
 WARNING_CH1 = STANDARD["issuer"]["sg"]["fixed_warning_variants"][0]
 ISSUER = STANDARD["issuer"]["sg"]["issuer_name"]
@@ -235,6 +241,37 @@ class DacnSpec(Spec):
         return self.first_callable if self.guaranteed is None else self.guaranteed
 
 
+@dataclass
+class BenSpec(Spec):
+    """SG BEN 合成規格（docs/checker/templates/sg-zh-ben.md、sg-zh-ben-iis.md）：現行版 Digital；沒有配息、沒有 KO、無 KI，
+    `annual` 是紅利（不年化，同參考條件表 `Coupon p.a. (%)`）；`barrier` 是門檻價 %（None → 同執行價）。預設照樣本的型態
+    （1 檔、美元、3 個月），數值是虛構的。情境二的最差標的收盤價 = 執行價 × 80%。"""
+
+    ki: str = "none"
+    tenor: int = 3
+    count: int = 1
+    autocall: bool = False
+    annual: Decimal = Decimal("7.25")
+    strike: Decimal = Decimal("92.00")
+    barrier: Decimal | None = None
+
+    @property
+    def template(self) -> dict[str, Any]:
+        return BEN_NAME
+
+    @property
+    def name_zh(self) -> str:
+        return BEN_NAME["zh"].format(tenor=self.tenor, ccy_zh=self.currency_zh)
+
+    @property
+    def name_en(self) -> str:
+        return BEN_NAME["en"].format(tenor=self.tenor, ccy=self.ccy)
+
+    @property
+    def bonus_barrier(self) -> Decimal:
+        return self.strike if self.barrier is None else self.barrier
+
+
 # 範本規格 §2.1 的固定寫法（說明書）與投資人須知範本規格 §1.1（a、b 由 `_dacn_coupon` 填）
 DACN_TS_DEFINITIONS = (
     "n(i)(i={a}-{b}) = 於第i個配息週期內對所有連結標的而言均為預定交易日之日數內，所有連結標的收盤價皆大於或等於其執行價的預定交易日"
@@ -303,6 +340,8 @@ def _price_table(d: FlowDoc, s: Spec, section: str, *, reprint: bool) -> None:
     d.section = section
     x = TABLE_X
     cols: list[tuple[str, Decimal | None, list[str]]] = [("期初價格", None, [])]
+    if isinstance(s, BenSpec):
+        cols.append(("門檻價", s.bonus_barrier, [f"(期初價格的{s.bonus_barrier:.2f}%)"]))
     if s.autocall:
         cols.append(("自動提前出場價", s.ko, [f"(期初價格的{s.ko:.2f}%)"]))
     if s.ki != "none":
@@ -314,7 +353,7 @@ def _price_table(d: FlowDoc, s: Spec, section: str, *, reprint: bool) -> None:
     heads += [(px, [label, *(pct if reprint else [])]) for px, (label, _, pct) in zip(x["prices"], cols, strict=False)]
     rows = []
     for i, u in enumerate(s.underlyings, 1):
-        cells = [(x["k"], [f"k={i}"])] if s.count > 1 or reprint else []
+        cells = [(x["k"], [f"k={i}"])] if s.count > 1 or reprint or isinstance(s, BenSpec) else []
         if not reprint:
             cells += [(x["name"], [u.name]), (x["code"], u.ticker.split(" ")), (x["type"], ["股票"])]
         for px, (_, pct, _) in zip(x["prices"], cols, strict=False):
@@ -514,6 +553,61 @@ def _dacn_scenarios(d: FlowDoc, s: DacnSpec) -> None:
         )
 
 
+def _ben_scenarios(d: FlowDoc, s: BenSpec) -> None:
+    """BEN 第 15 項三個情境（範本規格 §3.4）：情境一現金結算面額 ×(100%+紅利)、情境二、三實體交付（收盤價 = 執行價 × 80%、
+    0）。表現最差的是第 1 檔。"""
+    strike = price(s.initials[0], s.strike)
+    strike_text = s.money(strike, s.underlying_ccy, 4)
+    total = s.amount(int(s.total))
+    gross = 100 + s.annual
+    amount = int(s.total * gross / 100)
+    d.section = "scen.一"
+    d.text(28, "情境一：較佳情況")
+    d.text(28, "假設於最終評價日連結標的收盤價大於或等於門檻價，到期日以現金結算收益：")
+    d.text(28, f"總投資金額 = {s.units} 單位面額×{s.amount(s.denom)}×(100%+{s.annual:.2f}%)")
+    d.text(136, f"＝{total}×{gross:.2f}%")
+    d.text(136, f"＝{s.amount(amount)}")
+    d.text(28, "如以現金結算到期日收益，本產品總報酬率")
+    d.text(136, "＝[(到期贖回金額 / 總投資金額) -1]×100%")
+    d.text(136, f"＝({s.amount(amount)} / {total})-1")
+    d.text(136, f"＝{s.annual:.2f}%（平均年化報酬率：{(s.annual * 12 / s.tenor).quantize(Q2, ROUND_HALF_UP)}%）")
+    for number, title, close in (
+        ("二", "較差情況", (strike * Decimal("0.8")).quantize(Q4, ROUND_HALF_UP)),
+        ("三", "最差情況", Decimal(0)),
+    ):
+        d.section = f"scen.{number}"
+        close_text = s.money(close, s.underlying_ccy, 4 if close else 0)
+        quantity = (Decimal(s.denom) / strike).quantize(Q4, ROUND_CEILING)
+        whole = int(quantity.quantize(Decimal(1), ROUND_DOWN))
+        frac = quantity - whole
+        cash = (close * frac).quantize(Q2, ROUND_CEILING)
+        d.text(28, f"情境{number}：{title}")
+        d.text(
+            28,
+            f"假設於最終評價日最差表現之連結標的(k=1)收盤價={close_text}小於執行價，於到期日以實體交付應實際交付數並支付"
+            "剩餘金額的形式結算收益：",
+        )
+        d.text(28, "數額計算")
+        d.text(136, "= 每單位面額 / 於最終評價日最差表現之連結標的執行價")
+        d.text(136, f"= {s.amount(s.denom)} / {strike_text}")
+        d.text(136, f"= {quantity:,.4f}")
+        d.text(28, "應實際交付數")
+        d.text(136, f"= 數額向下調整至最接近的整數位 = {whole:,} 單位")
+        d.text(28, "加上現金交割")
+        d.text(136, f"= {close_text}x{frac:.4f}")
+        d.text(136, f"= {s.money(cash)}")
+        d.text(28, "總投資金額")
+        d.text(
+            136,
+            f"= {s.units} 單位面額，因此，到期日將獲得最終評價日最差表現之連結標的{whole * s.units:,} 單位加上現金"
+            f"{s.money(cash * s.units)}",
+        )
+        exact = close / strike * 100 - 100
+        r, y = exact.quantize(Q2, ROUND_HALF_UP), (exact * 12 / s.tenor).quantize(Q2, ROUND_HALF_UP)
+        d.text(28, "（如以現金結算到期日收益，本產品總報酬率")
+        d.text(28, f"= {{[{total}x({close_text} / {strike_text})]/ {total}}} -1 = {r}%（平均年化報酬率：{y}%))")
+
+
 def build_iis_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), used: set[Edit] | None = None) -> Path:
     """SG 中文投資人須知（docs/checker/templates/sg-zh-iis.md）：與 `s` 的說明書、參考條件表列一致，預設 4 頁；`edits` 改字。"""
     d = LAYOUT.doc(edits, used, "iis")
@@ -563,9 +657,10 @@ def build_iis_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), used: set[
     w.line(28, "貳、境外結構型商品事項")
     w.line(28, "1.")
     w.line(40, "商品簡介：")
+    ben = isinstance(s, BenSpec)
     for t in (
         "受託及銷售對象：專業投資人 及OSU客戶",
-        "本商品風險程度：本商品風險程度為RR4",
+        "本商品風險程度：RR4" if ben else "本商品風險程度：本商品風險程度為RR4",
         "保證機構之長期債務信用評等：截至本中文投資人須知刋印日期，" + ratings_text(s.guarantor_ratings),
         "本商品之發行評等：專業投資人及OSU客戶不適用",
         f"計價幣別：{unit}",
@@ -584,8 +679,10 @@ def build_iis_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), used: set[
         f"發行日/交割日：{s.date(s.issue_date)}",
         f"{s.valuation_term}：{s.date(s.final_date)}",
         f"到期日：{s.date(s.maturity_date)}",
-        "預定交易日、配息週期起始日、配息週期終止日與配息日：請見中文產品說明書。",
-        f"商品開始受理申購日期：{s.date(s.trade_date)}起",
+        "預定交易日、評價日：請見中文產品說明書。"
+        if ben
+        else "預定交易日、配息週期起始日、配息週期終止日與配息日：請見中文產品說明書。",
+        f"商品開始受理申購日期：{s.date(s.trade_date)}" + ("" if ben else "起"),
         "開始受理贖回日期：發行日後第一個營業日",
         "後續受理贖回日期：自開始受理贖回日至到期日之前五個營業日。（營業日需同時為台北、香港及紐約營業日）",
     ):
@@ -649,7 +746,10 @@ def _iis_table(d: FlowDoc, s: Spec) -> None:
     """商品簡介標的表（真實欄列版面）：表頭每格拆成多行、表頭帶 %；新版面期初價格與下一欄價格擠在同一行（同真實樣本）。"""
     d.section = "summary.table"
     x = TABLE_X
+    ben = isinstance(s, BenSpec)
     cols: list[tuple[str, Decimal | None]] = [("期初價格", None)]
+    if ben:
+        cols.append(("門檻價", s.bonus_barrier))
     if s.autocall:
         cols.append(("自動提前出場價", s.ko))
     if s.ki != "none":
@@ -662,14 +762,14 @@ def _iis_table(d: FlowDoc, s: Spec) -> None:
         (x["type"], ["連結標的", "資產種類"]),
     ]
     for px, (head, pct) in zip(x["prices"], cols, strict=False):
-        shown = pct is not None and (head != "執行價" or s.iis_strike_pct)
+        shown = pct is not None and (head != "執行價" or s.iis_strike_pct) and not ben  # BEN 表頭都沒寫 %
         heads.append((px, [head, "(連結標的", f"期初價格的{pct:.2f}%)"] if shown else [head]))
     rows = []
     for i, u in enumerate(s.underlyings, 1):
         code = u.ticker.split(" ") if s.iis_ticker_wrap else [u.ticker]
         cells = [(x["k"], [str(i)]), (x["name"], [u.name]), (x["code"], code), (x["type"], ["股票"])]
         values = [s.money(u.initial if pct is None else price(u.initial, pct), s.underlying_ccy, 4) for _, pct in cols]
-        if s.legacy:  # 舊版面各格分開；新版面期初價格與下一欄價格擠在同一行（同真實樣本）
+        if s.legacy or ben:  # 舊版面與 BEN 各格分開；新版面期初價格與下一欄價格擠在同一行（同真實樣本）
             cells += [(px, [v]) for px, v in zip(x["prices"], values, strict=False)]
         else:
             cells.append((x["prices"][0], [values[0] + values[1]]))
@@ -683,6 +783,9 @@ def _iis_coupon(d: FlowDoc, s: Spec, unit: str, worst: str) -> None:
     d.section = "coupon"
     d.w.line(28, "2.")
     d.w.line(40, "收益分配事項，舉例如下：")
+    if isinstance(s, BenSpec):
+        _ben_iis_coupon(d, s, unit)
+        return
     kind = "自動提前出場贖回金額或到期贖回金額" if s.autocall else "到期贖回金額"
     d.text(40, f"主要給付項目為配息金額及{kind}：")
     if isinstance(s, DacnSpec):  # 沒有「於配息日…給付」那一行，配息公式直接接在「■」後（投資人須知範本規格 §1）
@@ -761,6 +864,29 @@ def _iis_coupon(d: FlowDoc, s: Spec, unit: str, worst: str) -> None:
     d.text(40, "(1) 受託或銷售不成立之情形：發行機構保留權利取消該商品之發行。")
 
 
+def _ben_iis_coupon(d: FlowDoc, s: BenSpec, unit: str) -> None:
+    """BEN 收益分配事項（投資人須知範本規格 §1）：沒有配息與自動提前出場，到期公式、紅利、交股句。"""
+    ks = "、 ".join(str(i) for i in range(1, s.count + 1))
+    for t in (
+        "主要給付項目為到期贖回金額：",
+        f"■於到期日，發行機構將依下列計算公式以 {unit}為計價單位給付：",
+        "■到期贖回金額：若不曾發生任何自動提前出場事件，到期日將依下列 (1)、(2)方式贖回：",
+        "(1) 若於最終評價日最差表現之連結標的收盤價大於或等於門檻價，到期贖回金額＝每單位面額×(100%+紅利)",
+        f"紅利= {s.annual:.2f}%",
+        "(2) 若於最終評價日最差表現之連結標的收盤價小於執行價，到期將實體交付該連結標的之應實際交付數並支付剩餘金額：",
+        "應實際交付數 = 數額向下調整至最接近的整數位",
+        "數額 = 每單位面額 / 於最終評價日最差表現之連結標的之執行價，並無條件進入至小數點第四位。",
+        "收盤價：請參閱中文產品說明書。",
+        f"最差表現之連結標的：指連結標的(k)(k={ks}) 表現較差者。",
+        "連結標的表現：(連結標的之收盤價/連結標的期初價格)-1",
+    ):
+        d.text(40, t)
+    d.w.line(28, "3. 贖回價金之計算：")
+    d.text(40, "自動提前出場贖回金額、到期贖回金額之計算：請參考上述收益分配事項")
+    d.w.line(28, "4. 受託或銷售不成立之處理：")
+    d.text(40, "(1) 受託或銷售不成立之情形：發行機構保留權利取消該商品之發行。")
+
+
 def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = True) -> Path:
     """合成 SG 說明書 `<商品代號>_TS.pdf`；`edits` 依段落代號改字（兩份都套用）；`iis` 時旁邊另寫一份投資人須知。"""
     used: set[Edit] = set()  # 說明書與投資人須知共用：改字換到哪一份都算
@@ -826,6 +952,9 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
         15: "投資收益計算方法，包含本金虧損之機率及以情境分析解說最大可能獲利、損失及其他狀況之平均年化報酬率：",
         26: "ISIN 代碼：XS1999900001",
     }
+    if isinstance(s, BenSpec):
+        titles[13] = "配息資料及其計算公式：詳情請參閱上述第一章第8 項「主要給付項目及其計算方式」。"
+        titles[14] = "到期贖回計算公式，包含最低保證配息率及參與率："
     for n in range(1, 27):
         _article(d, n, titles.get(n, "範本說明。"))
         if n == 5:
@@ -854,6 +983,10 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
             write_notes(d.w, s.underlyings, "inline", x=50, label="({k})", heading=None, width=48)
         elif n == 12:
             _dates(d, s, ends, payments)
+        elif n == 14 and isinstance(s, BenSpec):
+            _sub(d, 1, "到期贖回計算公式：請參考上述第一章第8 項「主要給付項目及其計算方式」部份。")
+            _sub(d, 2, "到期最低保證配息率：請參考上述第一章第13 項「配息資料及其計算公式」部份。")
+            _sub(d, 3, "参與率：本商品不適用。")
         elif n == 15:
             _sub(d, 1, "投資收益計算方法：請參閱上述第一章第8項。")
             _sub(d, 2, "本金虧損之機率：本商品並無本金保障。")
@@ -862,9 +995,11 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
             d.text(86, "發行機構並無發生提前終止事件並履行本商品的所有義務且投資人並未申請提前贖回。")
             d.text(86, f"總投資金額 = {s.units}單位面額 = {s.amount(int(s.total))}")
             d.text(86, f"天期：{s.months(s.tenor)}")
-            d.text(86, f"配息率 = {s.monthly} %")
+            d.text(86, f"配息率 = {s.annual:.2f}%" if isinstance(s, BenSpec) else f"配息率 = {s.monthly} %")
             _price_table(d, s, "art15.table", reprint=True)
-            if isinstance(s, DacnSpec):
+            if isinstance(s, BenSpec):
+                _ben_scenarios(d, s)
+            elif isinstance(s, DacnSpec):
                 _dacn_scenarios(d, s)
             else:
                 _scenarios(d, s)
@@ -969,7 +1104,46 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
     return w.save(path)
 
 
+def _ben_article8(d: FlowDoc, s: BenSpec, unit: str) -> None:
+    """BEN 第 8 項（範本規格 §3.1）：沒有配息與自動提前出場，(1) 到期公式與紅利、(2) 交股句、門檻價與執行價定義、價格表。"""
+    d.text(50, "主要給付項目為到期贖回金額：")
+    d.text(50, "■")
+    d.text(68, f"於到期日，發行機構將依下列計算公式以 {unit}為計價單位給付：")
+    d.text(68, "到期贖回金額：到期日將依下列 (1)、(2)方式贖回：")
+    _sub(d, 1, "若於最終評價日最差表現之連結標的收盤價大於或等於門檻價，", 72)
+    d.text(86, "到期贖回金額＝每單位面額×(100% + 紅利)")
+    d.text(86, f"紅利= {s.annual:.2f}%")
+    _sub(
+        d,
+        2,
+        "若於最終評價日最差表現之連結標的收盤價小於執行價，於到期日將實體交付該連結標的之應實際交付數並支付剩餘金額。",
+        72,
+    )
+    d.text(86, "應實際交付數 = 數額向下調整至最接近的整數位")
+    d.text(86, "數額 = 每單位面額 / 於最終評價日最差表現連結標的執行價，並無條件進入至小數點第四位。")
+    d.text(
+        86,
+        "倘計算數額之結果有畸零數，則該畸零數應乘以於最終評價日最差表現之連結標的收盤價，並無條件進入至小數點第二位，"
+        "以現金支付（「剩餘金額」）。",
+    )
+    d.text(50, "收盤價：就股票及一預定交易日而言，交易所於當日公佈有關連結標的之官方收盤價。")
+    ks = "、 ".join(str(i) for i in range(1, s.count + 1))
+    d.text(
+        50,
+        f"最差表現之連結標的：指連結標的(k)(k={ks}) 表現較差者。惟若有兩個或以上之連結標的表現一樣，由計算代理機構全權決定"
+        "何者為最差表現之連結標的。",
+    )
+    d.text(50, "連結標的表現：（連結標的之收盤價／連結標的期初價格）-1")
+    d.text(50, "期初價格：連結標的於訂價日之價格")
+    d.text(50, f"門檻價：連結標的期初價格的{s.bonus_barrier:.2f}%")
+    d.text(50, f"執行價：連結標的期初價格的{s.strike:.2f}%")
+    _price_table(d, s, "art8.table", reprint=False)
+
+
 def _article8(d: FlowDoc, s: Spec, unit: str, worst_of: str) -> None:
+    if isinstance(s, BenSpec):
+        _ben_article8(d, s, unit)
+        return
     kind = "自動提前出場贖回金額或到期贖回金額" if s.autocall else "到期贖回金額"
     d.text(50, f"主要給付項目為配息金額及{kind}：")
     d.text(68, f"於配息日，發行機構將依下列計算公式以{unit}為計價單位給付：")
@@ -1080,7 +1254,25 @@ def _article8(d: FlowDoc, s: Spec, unit: str, worst_of: str) -> None:
     _price_table(d, s, "art8.table", reprint=False)
 
 
+def _ben_dates(d: FlowDoc, s: BenSpec) -> None:
+    """BEN 第 12 項（範本規格 §3.2）：年期、訂價日、發行日、最終評價日、到期日（項號跳過 (4)），沒有日期表。"""
+    _sub(d, 1, f"商品年期：{s.months(s.tenor)}")
+    _sub(d, 2, f"訂價日：{s.date(s.trade_date)}")
+    _sub(d, 3, f"發行日∕交割日：{s.date(s.issue_date)}")
+    _sub(
+        d,
+        5,
+        f"最終評價日：{s.date(s.final_date)}；如當日非所有連結標的之預定交易日，次一所有連結標的之預定交易日為之。",
+    )
+    _sub(d, 6, f"到期日：{s.date(s.maturity_date)}（惟應遵守營業日順延慣例）")
+    _sub(d, 7, "預定交易日：指就連結標的而言，各交易所原定在其各自之正常交易時段開盤之任何日子。")
+    d.text(50, "營業日：紐約之商業銀行和外匯市場於結算款項並為一般業務營業的日子。")
+
+
 def _dates(d: FlowDoc, s: Spec, ends, payments) -> None:
+    if isinstance(s, BenSpec):
+        _ben_dates(d, s)
+        return
     _sub(d, 1, f"商品年期：{s.months(s.tenor)}")
     _sub(d, 2, f"訂價日：{s.date(s.trade_date)}")
     _sub(d, 3, f"發行日／交割日：{s.date(s.issue_date)}")
@@ -1168,10 +1360,13 @@ def _dates(d: FlowDoc, s: Spec, ends, payments) -> None:
 
 
 def row(spec: Spec, **overrides: Any) -> dict[str, Any]:
-    """與 `spec` 一致的參考條件表列；DACN 的 Product 寫 DACN、「配息門檻(%)」= 執行價 %（表頭沒有這欄時不會寫出）。"""
+    """與 `spec` 一致的參考條件表列；DACN 的 Product 寫 DACN、「配息門檻(%)」= 執行價 %（表頭沒有這欄時不會寫出）；BEN 的
+    Product 寫 BEN、參與率 0（Digital）、「配息門檻(%)」= 門檻價 %。"""
     out = reference_row(spec)
     if isinstance(spec, DacnSpec):
         set_dacn(out, spec.strike, spec.barrier)
+    elif isinstance(spec, BenSpec):
+        out.update({"Product": BEN_PRODUCT, "參與率(%)": 0, "配息門檻(%)": float(spec.bonus_barrier)})
     out.update(overrides)
     return out
 

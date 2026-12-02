@@ -13,7 +13,7 @@ from typing import NamedTuple
 from ..schema import Line, ParsedField
 from ..standard_fields import Money
 from ..text import squash
-from . import money, sg_tables
+from . import money, price_table, sg_tables
 from .common import NUM, SCENARIO_HEAD, Amount, Hit, dec, hits, one
 from .layout import TextIndex
 
@@ -278,15 +278,18 @@ def _scenario(number: str, title: str, lines: list[Line]) -> Scenario:
     return s
 
 
-def section(lines: list[Line], count: int | None) -> ScenarioSection:
-    """§15(3)：假設（到重印表之前）、重印標的表（「配息率 = X %」之後到情境一之前）、各情境（依「情境X：」切開）。"""
+def section(
+    lines: list[Line], count: int | None, spec: price_table.TableSpec = sg_tables.REPRINT_TABLE
+) -> ScenarioSection:
+    """§15(3)：假設（到重印表之前）、重印標的表（「配息率 = X %」之後到情境一之前，`spec` 是表的欄位；SG BEN 多門檻價欄）、
+    各情境（依「情境X：」切開）。"""
     heads = [i for i, ln in enumerate(lines) if SCENARIO_HEAD.match(squash(ln.text))]
     head_end = heads[0] if heads else len(lines)
     rate_at = next((i for i, ln in enumerate(lines[:head_end]) if squash(ln.text).startswith("配息率=")), None)
     assumptions = lines[: rate_at + 1] if rate_at is not None else lines[:head_end]
     ti = TextIndex(assumptions)
     if rate_at is not None and heads:
-        table = sg_tables.price_table("scenario_table", lines[rate_at + 1 : head_end], sg_tables.REPRINT_TABLE, count)
+        table = sg_tables.price_table("scenario_table", lines[rate_at + 1 : head_end], spec, count)
     else:
         table = ParsedField.missing("scenario_table", "找不到第 15 項重印標的表（「配息率 = X %」到情境一之前）")
     scenarios = []

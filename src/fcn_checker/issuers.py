@@ -48,6 +48,7 @@ from .parsers import (
     natixis_stepdown_iis,
     nomura_dacn_iis,
     nomura_iis,
+    sg_ben_iis,
     sg_dacn_iis,
     sg_iis,
     ubs_dacn_iis,
@@ -82,6 +83,7 @@ from .parsers import natixis_stepdown as natixis_stepdown_parser
 from .parsers import nomura as nomura_parser
 from .parsers import nomura_dacn as nomura_dacn_parser
 from .parsers import sg as sg_parser
+from .parsers import sg_ben as sg_ben_parser
 from .parsers import sg_dacn as sg_dacn_parser
 from .parsers import ubs as ubs_parser
 from .parsers import ubs_dacn as ubs_dacn_parser
@@ -143,6 +145,8 @@ from .rules import nomura_dacn as nomura_dacn_rules
 from .rules import nomura_dacn_iis as nomura_dacn_iis_rules
 from .rules import nomura_iis as nomura_iis_rules
 from .rules import sg as sg_rules
+from .rules import sg_ben as sg_ben_rules
+from .rules import sg_ben_iis as sg_ben_iis_rules
 from .rules import sg_dacn as sg_dacn_rules
 from .rules import sg_dacn_iis as sg_dacn_iis_rules
 from .rules import sg_iis as sg_iis_rules
@@ -526,6 +530,28 @@ SG_DACN = Template(
         rules=sg_dacn_iis_rules.run_all,
     ),
     products=frozenset({DACN}),
+)
+
+# SG BEN（workflow #637）：依第 8 項到期公式「每單位面額×(100%+紅利)」辨識，排在 SG FCN 前面（樣本都是 Digital）
+SG_BEN = Template(
+    code=sg_rules.ISSUER,
+    template_id=sg_ben_parser.TEMPLATE_ID,
+    label="SG BEN 中文產品說明書",
+    parser_version=sg_ben_parser.PARSER_VERSION,
+    not_covered=tuple(sg_ben_rules.NOT_COVERED),
+    detect=sg_ben_parser.detect,
+    read=sg_ben_parser.read,
+    rules=sg_ben_rules.run_all,
+    iis=IisTemplate(
+        template_id=sg_ben_iis.TEMPLATE_ID,
+        label="SG BEN 中文投資人須知",
+        parser_version=sg_ben_iis.PARSER_VERSION,
+        detect=sg_ben_iis.detect,
+        read=sg_ben_iis.read,
+        not_covered=(_IIS_SAMPLES,),
+        rules=sg_ben_iis_rules.run_all,
+    ),
+    products=frozenset({BEN}),
 )
 
 CITI = Template(
@@ -970,7 +996,7 @@ REGISTRY: tuple[Issuer, ...] = (
     Issuer(HSBC.code, (HSBC_BEN, HSBC_SUPER_BULL, HSBC), ratings=True),
     Issuer(MS.code, (MS_DACN, MS_BEN, MS), reference_fields=ms_rules.REFERENCE_FIELDS, ratings=True),
     Issuer(BNP.code, (BNP_DACN, BNP_SUPER_BULL, BNP), reference_fields=bnp_rules.REFERENCE_FIELDS, ratings=True),
-    Issuer(SG.code, (SG_DACN, SG), reference_fields=sg_rules.REFERENCE_FIELDS, ratings=True),
+    Issuer(SG.code, (SG_DACN, SG_BEN, SG), reference_fields=sg_rules.REFERENCE_FIELDS, ratings=True),
     Issuer(CITI.code, (CITI,), reference_fields=citi_rules.REFERENCE_FIELDS, ratings=True),
     Issuer(JPM.code, (JPM_DACN, JPM), reference_fields=jpm_rules.REFERENCE_FIELDS, ratings=True),
     Issuer(NOMURA.code, (NOMURA_DACN, NOMURA), ratings=True),

@@ -148,16 +148,16 @@ def detect(lines: Sequence[Line]) -> DetectionResult:
     return DetectionResult(not failed, failed, evidence)
 
 
-def _table(lines: list[Line], fields: dict[str, ParsedField]) -> None:
-    """商品簡介價格表（範本規格 §4.4，`parsers/price_table.py` 讀，以彭博代碼切列）；表頭的 % 讀成 KO／KI／執行價 %，
-    表頭沒寫 % 的欄不核對 %（SG6 執行價）。"""
+def _table(lines: list[Line], fields: dict[str, ParsedField], spec: price_table.TableSpec = IIS_TABLE) -> None:
+    """商品簡介價格表（範本規格 §4.4，`parsers/price_table.py` 讀，以彭博代碼切列；`spec` 是表的欄位，SG BEN 多門檻價欄）；
+    表頭的 % 讀成 KO／KI／執行價 %，表頭沒寫 % 的欄不核對 %（SG6 執行價）。"""
     start = next((i for i, ln in enumerate(lines) if squash(ln.text).startswith("連結標的資產：")), None)
     end = next((i for i, ln in enumerate(lines) if squash(ln.text).startswith("商品年期：")), None)
     if start is None or end is None or end <= start:
         names = ("underlyings", "underlying_prices", "strike_pct", "ko_pct", "ki_pct")
         fields.update({n: ParsedField.missing(n, "找不到商品簡介「連結標的資產」價格表") for n in names})
         return
-    table = price_table.read("underlying_table", lines[start + 1 : end], IIS_TABLE)
+    table = price_table.read("underlying_table", lines[start + 1 : end], spec)
     fields["underlyings"] = price_table.underlyings(table)
     rows = len(table.value.rows) if table.ok else 0
     fields["underlying_prices"] = price_table.price_rows(table, names=[f"k={k}" for k in range(1, rows + 1)])
