@@ -2,11 +2,13 @@
 
 系統不支援的上手或商品種類（「4 核對」是未支援上手／不支援樣態，不能人工放行）不會回填 ISIN、比價日，也不會鎖住，
 比價一直是「沒有比價日」。這裡讓任何還沒鎖住的商品（使用者決定不限不支援的）照核對寫回的方式補上：
-- 輸入（`ManualCheck`）：ISIN、比價日（依序，1～12 期）、期初定價 VWAP 時各標的進場價；原因沿用人工維護的原因欄。
+- 輸入（`ManualCheck`）：ISIN、比價日（照期別，第 n 個是比價日_n；沒有比價日的期別用「-」佔住，#648）、
+  期初定價 VWAP 時各標的進場價；原因沿用人工維護的原因欄。程式不猜期別：放在哪一格照作業人員輸入。
 - 檢查（`problems`，全部列出、任一項不過就什麼都不寫）：還沒鎖住；核對條件是完成；有 Issue date（鎖住後不能改）；
-  ISIN 是 2 碼英文＋9 碼英數＋1 碼數字；比價日不超過 12 期、由小到大不重複、最後一期等於 Final valuation date
-  （同比價的檢查，`observation.autocall_problem`）；VWAP 每個標的都有大於 0 的進場價。
-- 寫入（`confirm`，在呼叫端的 transaction 裡）：ISIN、比價日 1～12（沒用到的期別寫空白）、VWAP 的四個價格
+  ISIN 是 2 碼英文＋9 碼英數＋1 碼數字；比價日不超過 12 期、由小到大不重複、最後一個等於 Final valuation date
+  （同比價的檢查，`observation.autocall_problem`）；每日觀察＋KO 每期往下降時每一期的結束日都要填、最後一個在天期那一期
+  （`_step_problems`，#648）；VWAP 每個標的都有大於 0 的進場價。
+- 寫入（`confirm`，在呼叫端的 transaction 裡）：ISIN、比價日 1～12（照期別，「-」與沒用到的期別寫空白）、VWAP 的四個價格
   （執行價、KI、KO 由進場價乘比例算，比例空白時空白，同更正 VWAP 的算法）都走 `product_terms.backfill`，
   值有改變時 `workflow.backfill_log` 留原值；另記一筆「人工核對」（原因），結果檔欄寫 `RESULT_FILE`。最後鎖住。
 比價由呼叫端接著做（`window_actions.manual_check`）。
@@ -25,11 +27,12 @@ from typing import TYPE_CHECKING
 
 from fcn_checker.backfill_values import AUTOCALL_SLOTS, ISIN, SLOTS, Target, UnderlyingPrice
 from fcn_checker.fields import PRICE_FIELDS
+from fcn_checker.products import rule_or_fcn
 from sp_workflow.check_terms import is_vwap
 from sp_workflow.database import OperatorError, require_in_transaction
 from sp_workflow.observation import autocall_problem
 from sp_workflow.order_terms import parse_date
-from sp_workflow.product_record import derived_prices, round_price, same_value
+from sp_workflow.product_record import DAILY_KO_TYPES, derived_prices, round_price, same_value
 from sp_workflow.product_store import Stored, locked, read
 from sp_workflow.product_terms import REOPEN, backfill, lock_checked, log_backfill
 from sp_workflow.status import CheckTerms
@@ -39,6 +42,8 @@ if TYPE_CHECKING:
 
 RESULT_FILE = "人工核對（人工維護）"  # 回填紀錄的結果檔欄：不是核對結果檔
 LOG_ITEM = "人工核對"  # 回填紀錄的項目：這一筆記原因（新值）
+BLANK_SLOT = "-"  # 比價日輸入裡佔住空期別的寫法（#648）
+BLANK_SLOTS = frozenset((BLANK_SLOT, "－", "–", "—"))  # 全形與從 Word、Excel 貼來的長破折號也認得
 _ISIN = re.compile(r"[A-Z]{2}[A-Z0-9]{9}[0-9]")
 
 
@@ -52,12 +57,13 @@ class ManualCheckError(OperatorError):
 
 @dataclass(frozen=True)
 class ManualCheck:
-    """人工核對要回填的值。`autocall` 是比價日（依序）；`initial` 是 VWAP 的進場價（標的序號 → 價格）；
+    """人工核對要回填的值。`autocall` 是比價日照期別：第 n 個是比價日_n，None 是空白的期別（輸入「-」，#648）；
+    `initial` 是 VWAP 的進場價（標的序號 → 價格）；
     `seen` 是畫面打開時資料庫的條件（`Draft.stored`），和現在不同時不寫（同人工維護存檔）。"""
 
     tdcc: str
     isin: str
-    autocall: tuple[dt.date, ...]
+    autocall: tuple[dt.date | None, ...]
     initial: Mapping[int, Decimal] = field(default_factory=dict)
     reason: str = ""
     seen: Mapping[str, object] | None = None
@@ -69,6 +75,17 @@ class ManualCheckReceipt:
     changes: int  # 改了幾個值（回填紀錄的筆數，不含「人工核對」那一筆）
 
 
+def filled(autocall: Sequence[dt.date | None]) -> list[tuple[int, dt.date]]:
+    """照期別輸入的比價日裡有填的（比價日第幾格, 日期）。"""
+    return [(slot, day) for slot, day in enumerate(autocall, 1) if day is not None]
+
+
+def by_period(autocall: Mapping[int, dt.date | None]) -> list[dt.date | None]:
+    """資料庫的比價日（格 → 日期）→ 照期別的輸入（第 n 個是比價日_n，空白的期別 None），到最後一個有填的格為止。"""
+    last = max((slot for slot, day in autocall.items() if day is not None), default=0)
+    return [autocall.get(slot) for slot in range(1, last + 1)]
+
+
 def parse_entry(
     tdcc: str,
     isin: str,
@@ -77,15 +94,21 @@ def parse_entry(
     reason: str = "",
     seen: Mapping[str, object] | None = None,
 ) -> ManualCheck:
-    """視窗打的字 → `ManualCheck`。比價日以換行、逗號、頓號或空白分開；看不懂的丟 `OperatorError`（全部列出）。
+    """視窗打的字 → `ManualCheck`。比價日以換行、逗號、頓號或空白分開，照期別：第 n 個是比價日_n，「-」佔住沒有
+    比價日的期別（#648）、最後面的「-」不算；看不懂的丟 `OperatorError`（全部列出）。
     格式以外的檢查（期數、順序、最終比價日、ISIN）在 `problems`。"""
     found: list[str] = []
-    days: list[dt.date] = []
+    days: list[dt.date | None] = []
     for n, text in enumerate((t for t in re.split(r"[\s,，、;；]+", dates) if t), 1):
+        if text in BLANK_SLOTS:
+            days.append(None)
+            continue
         try:
             days.append(parse_date(text))
         except ValueError:
-            found.append(f"第 {n} 個比價日「{text}」看不懂（寫成 2026-10-21）")
+            found.append(f"第 {n} 個比價日「{text}」看不懂（寫成 2026-10-21，沒有比價日的期別寫 -）")
+    while days and days[-1] is None:
+        days.pop()
     initial: dict[int, Decimal] = {}
     for seq, text in prices.items():
         cleaned = text.replace(",", "").strip()
@@ -126,6 +149,7 @@ def problems(stored: Stored | None, entry: ManualCheck) -> list[str]:
     if not _ISIN.fullmatch(entry.isin):
         found.append(f"ISIN「{entry.isin}」格式不對（2 碼英文＋9 碼英數＋1 碼數字）")
     found += _autocall_problems(entry.autocall, stored.columns["final_valuation_date"])
+    found += _step_problems(entry.autocall, stored.columns)
     for seq, code in needs_initial(stored):
         price = entry.initial.get(seq)
         if price is None or price <= 0:
@@ -133,15 +157,43 @@ def problems(stored: Stored | None, entry: ManualCheck) -> list[str]:
     return found
 
 
-def _autocall_problems(dates: Sequence[dt.date], final: dt.date | None) -> list[str]:
+def _autocall_problems(autocall: Sequence[dt.date | None], final: dt.date | None) -> list[str]:
     """比價前的檢查（`autocall_problem`）之外，人工輸入另外檢查期數與順序。"""
     found = []
-    if len(dates) > SLOTS:
-        found.append(f"比價日有 {len(dates)} 期，最多 {SLOTS} 期")
+    if len(autocall) > SLOTS:
+        found.append(f"比價日有 {len(autocall)} 期，最多 {SLOTS} 期")
+    dates = [day for _, day in filled(autocall)]
     if any(b <= a for a, b in zip(dates, dates[1:], strict=False)):
         found.append("比價日要由小到大、不重複")
     problem = autocall_problem(dates, final)
     return [*found, problem] if problem else found
+
+
+def _step_problems(autocall: Sequence[dt.date | None], p: Mapping[str, object]) -> list[str]:
+    """每日觀察＋KO 每期往下降（#537）要知道每一期從哪天到哪天：第一個可提前出場期起每一期的結束日都要填（中間不能用「-」），
+    最後一個在天期那一期（比價日_天期，同說明書核對的回填）；期數不夠時比價會用錯期別的 KO%（#648）。
+    不會提前出場的（Non-Call 等於天期）不比 KO，不檢查。"""
+    tenor = p["tenor_months"]
+    if p["ko_type"] not in DAILY_KO_TYPES or not p["ko_step_pct"]:
+        return []
+    if rule_or_fcn(p["product"]).no_early_exit(p["non_call_months"], tenor):
+        return []
+    slots = [slot for slot, _ in filled(autocall)]
+    if not slots:
+        return []  # 「沒有比價日」由 `_autocall_problems` 說
+    what = "每日觀察的 KO 每期往下降：比價日要從第一個可提前出場期起填每一期的結束日"
+    found = []
+    blank = [n for n in range(slots[0], slots[-1] + 1) if n not in slots]
+    if blank:
+        found.append(f"{what}，中間不能用「-」留空（第 {'、'.join(map(str, blank))} 期空白）")
+    if not isinstance(tenor, int):
+        found.append(f"{what}，但沒有天期，不知道應有幾期")
+    elif slots[-1] != tenor:
+        found.append(
+            f"{what}，最後一個要放在第 {tenor} 期（天期 {tenor} 個月），現在在第 {slots[-1]} 期；"
+            "第一個可提前出場期之前的期別寫 -"
+        )
+    return found
 
 
 def confirm(conn: psycopg.Connection, entry: ManualCheck, *, user: str | None = None) -> ManualCheckReceipt:

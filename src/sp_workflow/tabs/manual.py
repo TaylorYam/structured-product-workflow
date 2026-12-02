@@ -15,7 +15,7 @@ from sp_workflow.check_terms import is_vwap
 from sp_workflow.database import ConnectionSettings
 from sp_workflow.import_config import ImportConfig
 from sp_workflow.local_settings import FolderMemory
-from sp_workflow.manual_check import ManualCheck, parse_entry
+from sp_workflow.manual_check import BLANK_SLOT, ManualCheck, by_period, filled, parse_entry
 from sp_workflow.order_terms import format_field
 from sp_workflow.preparation import parse_tdccs
 from sp_workflow.product_export import ExportReceipt, summary_name
@@ -386,7 +386,7 @@ class MaintenanceTab(Tab):
             self.master,
             draft.tdcc,
             isin=(stored.isin if stored else None) or "",
-            autocall=[day for _, day in sorted((stored.autocall or {}).items()) if day] if stored else [],
+            autocall=by_period(stored.autocall or {}) if stored else [],
             final=final if isinstance(final, dt.date) else None,
             vwap=underlyings if vwap else (),
             reason=self.reason_var.get(),
@@ -397,10 +397,13 @@ class MaintenanceTab(Tab):
         if not isinstance(entry, ManualCheck):
             return
         prices = "與各標的的價格" if entry.initial else ""
+        days = filled(entry.autocall)
+        slots = "、".join(f"比價日_{slot} {day}" for slot, day in days)
         if not messagebox.askyesno(
             TITLE,
             f"確定 {draft.tdcc} 已經人工核對過說明書？\n\n"
-            f"會寫入 ISIN {entry.isin}、{len(entry.autocall)} 個比價日{prices}，然後鎖住（跳過自動核對），接著比價。\n"
+            f"會寫入 ISIN {entry.isin}、{len(days)} 個比價日{prices}，然後鎖住（跳過自動核對），接著比價。\n"
+            f"比價日照期別放：{slots}（其他期別空白）。\n"
             "鎖住後商品條件只能照更正的規則改。",
             icon=messagebox.WARNING,
             default=messagebox.NO,
@@ -436,7 +439,8 @@ class MaintenanceTab(Tab):
 
 
 class ManualCheckForm(Form):
-    """人工核對完成的輸入視窗：ISIN、比價日（一行一個，依序）、期初定價 VWAP 時各標的的進場價。"""
+    """人工核對完成的輸入視窗：ISIN、比價日（一行一期，照期別；沒有比價日的期別寫「-」，#648）、
+    期初定價 VWAP 時各標的的進場價。"""
 
     def __init__(
         self,
@@ -444,7 +448,7 @@ class ManualCheckForm(Form):
         tdcc: str,
         *,
         isin: str,
-        autocall: Sequence[dt.date],
+        autocall: Sequence[dt.date | None],
         final: dt.date | None,
         vwap: Sequence[tuple[int, str]],
         reason: str,
@@ -458,14 +462,21 @@ class ManualCheckForm(Form):
         )
         self.isin_var = self.entry("ISIN", isin, width=20)
         self.label("比價日")
-        self.dates = tk.Text(self.body, width=20, height=8, font=(NUMBER_FONT, 10), undo=True)
-        self.dates.insert("1.0", "\n".join(day.isoformat() for day in autocall))
+        self.dates = tk.Text(self.body, width=20, height=12, font=(NUMBER_FONT, 10), undo=True)
+        self.dates.insert("1.0", "\n".join(BLANK_SLOT if day is None else day.isoformat() for day in autocall))
         self.dates.grid(row=self.row, column=1, sticky="w", pady=(0, 4))
         self.dates.bind("<Return>", self._newline)  # Enter 換行，不送出
         self.fields.append(self.dates)
         self.row += 1
         shown = "空白" if final is None else final.isoformat()
-        self.note(f"一行一個、依序（第 1 期在最上面），1～12 期；最後一個要等於 Final valuation date {shown}。")
+        self.note(
+            "一行一期、照期別（第 n 行是比價日_n），1～12 期；沒有比價日的期別寫 -；"
+            f"最後一個要等於 Final valuation date {shown}。"
+        )
+        self.note(
+            "照說明書核對回填的放法：每期觀察從第一個可提前出場期起每期都填；每日觀察填第一個可提前出場期與最後一期"
+            "（天期那一期，例如 6 個月放第 6 行），中間寫 -；每日觀察的 KO 每期往下降從第一個可提前出場期起填每一期的結束日，Non-Call 期間的期別寫 -。"
+        )
         if lookback:
             self.note(
                 "BEN：說明書有回顧期間（lookback）時，先在編輯區填 Lookback end date 存檔再按這裡；鎖住後比價照它算。"

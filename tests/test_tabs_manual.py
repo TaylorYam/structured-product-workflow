@@ -646,6 +646,7 @@ def test_manual_check_writes_locks_and_reopens_the_product(master, tmp_path: Pat
     assert asked == [("", {})], "收盤價的商品不用輸入進場價"
     assert sent == [entry]
     assert "會寫入 ISIN XS1234567890、2 個比價日，然後鎖住（跳過自動核對），接著比價。" in questions[0]
+    assert "比價日照期別放：比價日_1 2027-01-15、比價日_2 2027-04-15（其他期別空白）。" in questions[0]
     assert tab.status_var.get() == "已人工核對並鎖住 029199990001（寫入 3 個值）。比價：這次沒有跑。"
     assert tab.intro_var.get().startswith("已核對通過、條件已鎖住"), "重新打開，換成更正的規則"
     assert str(tab.manual_check_button.cget("state")) == "disabled"
@@ -670,7 +671,7 @@ def test_the_manual_check_form_reads_dates_one_per_line_and_vwap_prices(master) 
         master,
         A_TDCC,
         isin="xs1234567890",
-        autocall=[dt.date(2027, 1, 15)],
+        autocall=[dt.date(2027, 1, 15), None],  # 空白的期別帶出「-」（#648）
         final=dt.date(2027, 4, 15),
         vwap=[(1, "AAA UW"), (2, "BBB UN")],
         reason="不支援",
@@ -688,7 +689,7 @@ def test_the_manual_check_form_reads_dates_one_per_line_and_vwap_prices(master) 
     assert form.read() == ManualCheck(
         A_TDCC,
         "XS1234567890",
-        (dt.date(2027, 1, 15), dt.date(2027, 4, 15)),
+        (dt.date(2027, 1, 15), None, dt.date(2027, 4, 15)),
         {1: Decimal(50), 2: Decimal("20.1")},
         "不支援",
         {"Coupon p.a. (%)": Decimal("12.5")},
