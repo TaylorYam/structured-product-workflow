@@ -10,6 +10,7 @@ import pytest
 
 from fcn_checker.extraction import extract_lines
 from fcn_checker.issuers import HSBC_SUPER_BULL
+from fcn_checker.parsers import hsbc_super_bull, hsbc_super_bull_iis
 from fcn_checker.schema import CheckStatus as S
 from harness import field_problems as problems
 from harness import flagged
@@ -103,10 +104,11 @@ def test_new_version_swapped_ko_and_strike_header_pcts_are_reported(tmp_path):
     assert len(bad) == 2, problems(r)
 
 
-def _unsupported(item) -> None:
+def _unsupported(item, said: str = hsbc_super_bull.OLD_VERSION) -> None:
+    """不支援的範本版本；錯訊是說明書（預設）或投資人須知的 `OLD_VERSION` 整句。"""
     detect = rule(item.report, "template.detect")[0]
     assert (detect.status, detect.reason_code) == (S.REVIEW_REQUIRED, "template_unsupported"), problems(item.report)
-    assert "寫法和舊版、新版都不同" in detect.message and "不能人工放行" in detect.message
+    assert said in detect.message and "不能人工放行" in detect.message
     assert item.status_label == "不支援的範本版本" and item.release_problem
 
 
@@ -169,7 +171,7 @@ def test_new_investor_sheet_with_another_second_item_is_not_supported(tmp_path, 
     """新版投資人須知第二寫成舊版句或其他句 → 不支援的範本版本（投資人須知範本規格 §4 條件 4）。"""
     new = "收益分配事項：本商品支付固定配息，有關配息及提前出場計算，請見產品說明書第一章第11 項之說明。"
     _, iis = check_pair(tmp_path, N0, edits=[Edit(new, sentence, "iis.p2")])
-    _unsupported(iis)
+    _unsupported(iis, hsbc_super_bull_iis.OLD_VERSION)
 
 
 def test_memory_event_wording_needs_review(tmp_path):

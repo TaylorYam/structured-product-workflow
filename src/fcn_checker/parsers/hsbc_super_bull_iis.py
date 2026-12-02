@@ -3,6 +3,7 @@ HSBC FCN 投資人須知（parsers/hsbc_iis.py），先照它讀出，再讀第�
 
 支援舊版（自動提前贖回）與新版（自動提前到期，workflow #606）：版本由中文名稱決定（`hsbc_super_bull.version_of`），第二要是
 那一版的固定句；認得出是 HSBC Super Bull、但第二不是名稱那一版的句子時辨識交出「不支援的範本版本」（範本規格 §1、§4）。
+說明書過渡版（#640）的投資人須知和新版相同（名稱自動提前到期、第二是新版句），照新版讀。
 """
 
 from __future__ import annotations
