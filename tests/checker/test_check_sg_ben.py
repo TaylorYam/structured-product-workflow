@@ -157,8 +157,10 @@ def test_unsampled_variants_go_to_manual_review(tmp_path, spec, word):
         [Edit("参與率：本商品不適用。", "参與率：100%。", "ts.art14")],
         [Edit("股權連結結構型商品", "固定配息股權連結結構型商品", "ts.cover")],
         [Edit("Equity Linked Notes", "Bonus Equity Linked Notes", "ts.cover")],
+        [Edit("期初價格：連結標的於訂價日之價格", "期初價格：連結標的於訂價日之價格；下限價：不適用", "ts.art8")],
+        [Edit("紅利= 7.25%", "紅利= 7.25%；紅利= 7.25%", "ts.art8")],
     ],
-    ids=["maturity-formula", "delivery", "participation", "zh-name", "en-name"],
+    ids=["maturity-formula", "delivery", "participation", "zh-name", "en-name", "ki-price", "two-bonuses"],
 )
 def test_other_term_sheet_wording_is_not_supported(tmp_path, edits):
     ts, _ = check_pair(tmp_path, edits=edits)
@@ -168,11 +170,27 @@ def test_other_term_sheet_wording_is_not_supported(tmp_path, edits):
     assert ts.status_label == "不支援的範本版本" and ts.release_problem
 
 
-def test_other_investor_sheet_wording_is_not_supported(tmp_path):
-    edit = Edit("小於執行價，到期將實體交付", "小於門檻價，到期將實體交付", "iis.coupon")
+@pytest.mark.parametrize(
+    "edit",
+    [
+        Edit("小於執行價，到期將實體交付", "小於門檻價，到期將實體交付", "iis.coupon"),
+        Edit("收盤價：請參閱中文產品說明書。", "下限價：不適用。收盤價：請參閱中文產品說明書。", "iis.coupon"),
+    ],
+    ids=["delivery", "ki-price"],
+)
+def test_other_investor_sheet_wording_is_not_supported(tmp_path, edit):
     _, iis = check_pair(tmp_path, edits=[edit])
     detect = rule(iis.report, "template.detect")[0]
     assert (detect.status, detect.reason_code) == (S.REVIEW_REQUIRED, "template_unsupported"), detect.message
+
+
+def test_investor_sheet_autocall_paragraph_goes_to_manual_review(tmp_path):
+    """收益分配事項出現「自動提前出場事件：」段：判定不出沒有自動提前出場，轉人工覆核。"""
+    edit = Edit(
+        "收盤價：請參閱中文產品說明書。", "自動提前出場事件：不適用。收盤價：請參閱中文產品說明書。", "iis.coupon"
+    )
+    _, iis = check_pair(tmp_path, edits=[edit])
+    assert flagged(iis.report, "iis.has_autocall", S.REVIEW_REQUIRED), problems(iis.report)
 
 
 def test_autocall_wording_in_article_12_goes_to_manual_review(tmp_path):

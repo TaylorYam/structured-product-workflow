@@ -1,6 +1,7 @@
 """本機 SG BEN 真實樣本（workflow #637）；交易資料不進 Git，CI 自動略過。測試碼不含真實商品代號或數值。
 
-樣本為說明書＋投資人須知成對（`real_data.BEN` 裡 SG 的部分）。斷言與探勘結論一致（docs/checker/templates/sg-zh-ben.md §4、
+樣本為說明書＋投資人須知成對（`real_data.BEN` 裡 SG 的部分：探勘 3 對中的 2 對；第 3 對在參考條件表回報包，只由本機試跑涵蓋，
+見核對規則 §6）。斷言與探勘結論一致（docs/checker/templates/sg-zh-ben.md §4、
 docs/checker/rules/sg-ben-check-rules.md §5）：說明書與投資人須知都是現行版、辨識成 SG BEN；沒有一份被認成 SG FCN 或 DACN。
 都是 Digital（參與率 0）、單一標的、門檻價 % = 執行價 %、沒有 KO、無 KI；紅利的其他出處 = 第 8 項；投資人須知的紅利 = 同商品
 說明書。說明書第二章事業名稱缺漏是文件本身的錯（交由共用規則判錯），其他欄位都讀得到。參考條件表要另外準備，整批核對的試跑

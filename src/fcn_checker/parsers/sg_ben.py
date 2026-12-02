@@ -127,7 +127,7 @@ class SgBenTermSheet(sg.SgTermSheet):
 
 
 def read(lines: Sequence[Line]) -> SgBenTermSheet:
-    """先照 SG FCN 讀出，再改讀 BEN 不同的段落（範本規格 §3、§4）。"""
+    """先照 SG FCN 讀出，再改讀 BEN 不同的段落（範本規格 §3、§5）。"""
     base = sg.read(lines)
     doc = base.document
     fields = dict(base.fields)
@@ -176,7 +176,9 @@ def read(lines: Sequence[Line]) -> SgBenTermSheet:
     n = len(tickers.value) if tickers.ok else None
     table = sg_tables.price_table("underlying_table", sg._table_region(art8), PRICE_TABLE, n)
     fields["underlying_table"] = table
-    sg._prices(fields, table, tickers, has_autocall=True)  # 沒有 KO：不補 KO 價
+    # 借用 `has_autocall=True` 的路徑只為了「不補 KO 價 = 期初價格」：BEN 沒有 KO，參考條件表 KO 價不核對（ADR 0029），
+    # 不是說本商品有自動提前出場（沒有 KO 由 `_no_autocall` 判定）
+    sg._prices(fields, table, tickers, has_autocall=True)
 
     # 第 15 項情境：重印表多門檻價欄；配息率與年化不交給共用規則（BEN 的「配息率」是紅利，情境一年化不是年利率）
     sec = sg_scenario.section(doc.span_lines(doc.subitems(arts.get(15)).get(3)), n, REPRINT_TABLE)
@@ -195,10 +197,10 @@ def read(lines: Sequence[Line]) -> SgBenTermSheet:
 
 
 def _no_ki(fields: dict[str, ParsedField], t8: TextIndex, art8: list[Line]) -> None:
-    """無 KI（範本規格 §4.2）：第 8 項沒有「下限價」、(2) 交股句直接比執行價、價格表沒有下限價欄（表的欄位由 `PRICE_TABLE`
+    """無 KI（範本規格 §5）：第 8 項沒有「下限價」、(2) 交股句直接比執行價、價格表沒有下限價欄（表的欄位由 `PRICE_TABLE`
     決定）。"""
     problems = []
-    if "下限價" in t8.text:
+    if "下限價" in t8.text:  # 辨識已由 `NOT_IN_ART8` 擋下（不支援的範本版本），這裡只是防線
         problems.append("第 8 項有下限價")
     if not fields["delivery_formula"].ok:
         problems.append("第 8 項 (2) 不是小於執行價交股")
@@ -215,7 +217,7 @@ def _no_ki(fields: dict[str, ParsedField], t8: TextIndex, art8: list[Line]) -> N
 
 
 def _no_autocall(fields: dict[str, ParsedField], t8: TextIndex, art8: list[Line], t12: TextIndex) -> None:
-    """沒有 KO（範本規格 §4.1）：第 8 項是「主要給付項目為到期贖回金額」的寫法、第 8 項與第 12 項沒有自動提前出場，三者都
+    """沒有 KO（範本規格 §5）：第 8 項是「主要給付項目為到期贖回金額」的寫法、第 8 項與第 12 項沒有自動提前出場，三者都
     成立才判定；判定後 KO 每期觀察、非記憶式、Non-Call = 天期，比價日只有最終評價日（`ben.maturity_only`）。"""
     problems = []
     opening = exactly_one("no_autocall", t8, PAYMENTS, "第 8 項開頭不是「主要給付項目為到期贖回金額」的寫法")
