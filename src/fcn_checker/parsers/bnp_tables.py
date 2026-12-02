@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import replace
 from decimal import Decimal
 
@@ -30,6 +31,9 @@ BARRIER_LABEL = ("barrier", r"定界價格\(BarrierPrice\)[:：]")
 DACN_PRICE_LABELS = tuple(
     x for label in PRICE_LABELS for x in ((label, BARRIER_LABEL) if label[0] == "ki" else (label,))
 )
+# FCN_Stepdown 標的表：沒有自動提前贖回價格列（每期 KO% 在第 14 項日期表，docs/checker/templates/bnp-zh-stepdown.md §1，workflow #642）
+STEPDOWN_PRICE_LABELS = tuple(label for label in PRICE_LABELS if label[0] != "ko")
+REQUIRED_ROWS = ("initial", "strike", "ko", "currency")  # 範本有宣告的這幾列一定要有（下限價格列只在有 KI 時出現）
 PRICE = r"([\d,]+\.\d{4})"
 _CURRENCY_PEEK = 8  # 貨幣列讀不到幣別字時，帶出標籤後幾個字給人工覆核看
 # 說明書第 11 項「N 即期初價格之X%」、第 18 項「N，即期初價格之X%」；投資人須知「N,即期初價格之X%」（半形逗號）
@@ -59,6 +63,10 @@ DATE_HEADERS = {
 }
 DATE_KEYS = {"D": ("start", "end", "payment"), "P": ("pricing", "payment"), "SB": ("pricing", "redemption")}
 NOT_APPLICABLE = "不適用"  # P 型第一個可提前出場期之前的自動提前贖回評價日
+# FCN_Stepdown 的 P 型日期表多一欄每期 KO%（表頭去空白、接在 P 型表頭之後；每格「即期初價格之N.NN%」，workflow #642）
+KO_COLUMN = "自動提前贖回價格(AutomaticEarlyRedemptionPrice)"
+KO_CELL = re.compile(r"即期初價格之(\d+\.\d{2})%")
+HEADER_CELLS_MAX = 12  # 日期表表頭最多看幾格（含 KO 欄的英文拆行）
 
 FEE_PATTERNS = {  # 第四章第 2 項費用表（去空白）：費用項目名稱 → 該列費率欄的寫法
     "申購費用": r"申購費用申購價金的(\d+(?:\.\d+)?%[~～]\d+(?:\.\d+)?%)",
@@ -89,7 +97,8 @@ def price_table(
             return ParsedField.invalid(name, lines, f"標的表「{col}」列標籤出現多次")
         if hits:
             found[col] = hits[0]
-    missing = [col for col in ("initial", "strike", "ko", "currency") if col not in found]
+    declared = {col for col, _ in labels}
+    missing = [col for col in REQUIRED_ROWS if col in declared and col not in found]
     if missing:
         return ParsedField.invalid(name, lines, "標的表缺少列標籤：" + "、".join(missing))
     order = [col for col, _ in labels if col in found]
@@ -307,13 +316,30 @@ def ticker_lines(lines: list[Line]) -> list[Line]:
     return lines[starts[0] : ends[0]]
 
 
+def date_headers(lines: Sequence[Line]) -> list[str]:
+    """每個日期表表頭（「j」之後到第一個期別數字之前的各格，去空白接起來）；給商品家族辨識看表頭有沒有 KO 欄。"""
+    out = []
+    for i, ln in enumerate(lines):
+        if squash(ln.text) != "j":
+            continue
+        cells = []
+        for nxt in lines[i + 1 : i + 1 + HEADER_CELLS_MAX]:
+            if re.fullmatch(r"\d{1,2}", squash(nxt.text)):
+                break
+            cells.append(squash(nxt.text))
+        out.append("".join(cells))
+    return out
+
+
 def date_table(lines: list[Line]) -> ParsedField:
     """第 14 項日期表：表頭「j」之後的表頭格決定表型（D 配息期開始日／結束日／配息日、P 自動提前贖回評價日／配息日、
     SB 自動提前贖回評價日／自動提前贖回日）；
-    資料列到下一個「(n)」子項為止。P 型自動提前贖回評價日可為「不適用」。
+    資料列到下一個「(n)」子項為止。P 型自動提前贖回評價日可為「不適用」。FCN_Stepdown 的 P 型表頭後面多一欄
+    「自動提前贖回價格(Automatic Early Redemption Price)」（`KO_COLUMN`），每格「即期初價格之N.NN%」或「不適用」。
 
     值：{"type": "D"|"P", "rows": [各列 dict], "row_lines": [各列原文行]}；D 列為 period／start／end／payment，
-    P 列為 period／pricing（None 為不適用）／payment，SB 列為 period／pricing／redemption（都要是日期）。
+    P 列為 period／pricing（None 為不適用）／payment（有 KO 欄時另有 ko：Decimal，None 為不適用），SB 列為
+    period／pricing／redemption（都要是日期）。
     """
     name = "date_table"
     heads = [i for i, ln in enumerate(lines) if squash(ln.text) == "j"]
@@ -323,7 +349,9 @@ def date_table(lines: list[Line]) -> ParsedField:
     if first is None:
         return ParsedField.invalid(name, lines[heads[0] :], "日期表沒有資料列")
     header_cells = [squash(ln.text) for ln in lines[heads[0] + 1 : first]]
-    kind = DATE_HEADERS.get("".join(header_cells))
+    header = "".join(header_cells)
+    ko_column = header.endswith(KO_COLUMN) and DATE_HEADERS.get(header.removesuffix(KO_COLUMN)) == "P"
+    kind = "P" if ko_column else DATE_HEADERS.get(header)
     if kind is None:
         return ParsedField.invalid(name, lines[heads[0] : first], "日期表表頭不是已知的寫法")
     end = next((i for i in range(first, len(lines)) if re.match(r"^[(（]\d{1,2}[)）]", lines[i].text)), len(lines))
@@ -345,17 +373,31 @@ def date_table(lines: list[Line]) -> ParsedField:
                 return ParsedField.invalid(name, [ln], "日期表日期不合法")
         elif t == NOT_APPLICABLE and kind == "P":
             value = None
+        elif ko_column and (ko := KO_CELL.fullmatch(t)):
+            value = Decimal(ko[1])
         else:
             return ParsedField.invalid(name, [ln], "日期表出現無法辨識的儲存格")
         rows[-1]["cells"].append(value)
         row_lines[-1].append(ln)
     out = []
-    keys = DATE_KEYS[kind]
+    keys = (*DATE_KEYS[kind], "ko") if ko_column else DATE_KEYS[kind]
     for row, lns in zip(rows, row_lines, strict=True):
         cells = row["cells"]
-        if len(cells) != len(keys) or cells[-1] is None or (kind == "D" and None in cells):
+        if len(cells) != len(keys) or not _cells_fit(kind, dict(zip(keys, cells, strict=False))):
             return ParsedField.invalid(name, lns, f"日期表第 {row['period']} 列欄位數或內容不符範本")
         out.append({"period": row["period"], **dict(zip(keys, cells, strict=True))})
     if not out or [r["period"] for r in out] != list(range(1, len(out) + 1)):
         return ParsedField.invalid(name, lines[first:end], "日期表期數不是從 1 起連續")
     return ParsedField.present(name, {"type": kind, "rows": out, "row_lines": row_lines}, lines[first:end])
+
+
+def _cells_fit(kind: str, row: dict) -> bool:
+    """一列各格的內容符合欄位：KO 欄是百分比或不適用，其他欄是日期；配息日（P）、末欄（SB 自動提前贖回日）與 D 型每一格
+    不可為不適用（P 型自動提前贖回評價日可以）。"""
+    for key, value in row.items():
+        if key == "ko":
+            if not (value is None or isinstance(value, Decimal)):
+                return False
+        elif isinstance(value, Decimal) or (value is None and not (kind == "P" and key == "pricing")):
+            return False
+    return True

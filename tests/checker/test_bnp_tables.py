@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+import pytest
+
 from fcn_checker.parsers import bnp, bnp_tables
 from fcn_checker.schema import Line
 
@@ -251,3 +253,56 @@ def test_cells_merged_into_one_line_before_a_page_break_are_split_back():
     assert table.ok, table.note
     assert table.value["pcts"]["strike"] == [Decimal("70.00"), Decimal("70.00")]
     assert [r["prices"]["strike"] for r in table.value["rows"]] == [Decimal("280.0000"), Decimal("140.0000")]
+
+
+# ---------------------------------------------------------------- FCN_Stepdown 日期表 KO 欄（workflow #642）
+
+
+def _date_table(*rows: tuple[str, ...], header: tuple[str, ...] | None = None) -> list[Line]:
+    """第 14 項 P 型日期表：表頭「j」、各欄表頭，之後每列「期別、各格」一格一行（照真實樣本的擷取順序）；日期虛構。"""
+    header = header or ("自動提前贖回評價日", "配息日", "自動提前贖回價格", "(Automatic Early", "Redemption Price)")
+    out = [ln(11, 68, 200, "j"), *(ln(11, 120 + 100 * i, 200 + i, t) for i, t in enumerate(header))]
+    for k, row in enumerate(rows, start=1):
+        y = 240 + 18 * k
+        out += [ln(11, 67, y, str(k)), *(ln(11, 120 + 150 * i, y, t) for i, t in enumerate(row))]
+    return [*out, ln(11, 63, 420, "(9) 營業日：虛構城市之營業日。")]
+
+
+def test_stepdown_date_table_reads_the_ko_column():
+    table = bnp_tables.date_table(
+        _date_table(
+            ("2031 年3 月10 日", "2031 年3 月13 日", "即期初價格之101.00%"),
+            ("2031 年4 月10 日", "2031 年4 月15 日", "即期初價格之99.50%"),
+        )
+    )
+    assert table.ok, table.note
+    assert table.value["type"] == "P"
+    assert [r["ko"] for r in table.value["rows"]] == [Decimal("101.00"), Decimal("99.50")]
+
+
+def test_fcn_date_table_has_no_ko_key():
+    header = ("自動提前贖回評價日", "配息日")
+    table = bnp_tables.date_table(_date_table(("2031 年3 月10 日", "2031 年3 月13 日"), header=header))
+    assert table.ok and "ko" not in table.value["rows"][0]
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        ("2031 年3 月10 日", "即期初價格之101.00%", "2031 年3 月13 日"),  # KO 格在配息日欄
+        ("2031 年3 月10 日", "2031 年3 月13 日", "2031 年3 月14 日"),  # KO 欄是日期
+        ("2031 年3 月10 日", "2031 年3 月13 日", "即期初價格之101.0%"),  # 不是 2 位小數
+        ("2031 年3 月10 日", "2031 年3 月13 日"),  # 少一格
+    ],
+    ids=["ko-in-payment-column", "date-in-ko-column", "one-decimal", "missing-cell"],
+)
+def test_stepdown_date_table_rows_out_of_shape_are_invalid(row):
+    assert not bnp_tables.date_table(_date_table(row)).ok
+
+
+def test_ko_column_after_a_daily_header_is_not_a_known_header():
+    """KO 每日觀察（D 型）加 KO 欄沒有樣本：表頭不認得（說明書範本判不支援）。"""
+    header = ("配息期開始日", "配息期結束日", "配息日", "自動提前贖回價格", "(Automatic Early", "Redemption Price)")
+    row = ("2031 年2 月10 日", "2031 年3 月10 日", "2031 年3 月13 日", "即期初價格之101.00%")
+    table = bnp_tables.date_table(_date_table(row, header=header))
+    assert not table.ok and "表頭" in table.note

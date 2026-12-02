@@ -298,6 +298,8 @@ Non-Call = 天期時：中英文名稱沒有「自動提前贖回」／`Early Re
 
 交叉驗證：商品代號前 3 碼應為 `082`；與辨識結果不一致轉人工覆核。
 
+FCN_Stepdown 的名稱與骨架和本範本相同，由第 14 項日期表的 `自動提前贖回價格` 欄辨識，先試 [`bnp-zh-stepdown-pd`](bnp-zh-stepdown.md)（workflow #642）；本範本的辨識條件不變。
+
 負面測試：本機 BARC、HSBC、MS、SG、UBS 樣本皆不含 `BNP Paribas Issuance B.V.`，不應被判定為本範本；BNP 樣本也不含 `Barclays Bank PLC`、`香港上海滙豐銀行`、`英商摩根士丹利`。BNP 投資人須知（`_IIS`，4 頁）不應被判定為說明書範本。
 
 ## 9. 文件資訊、固定文字與用語
