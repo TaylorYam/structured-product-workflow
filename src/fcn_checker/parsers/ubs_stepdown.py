@@ -112,12 +112,13 @@ def _table_problems(table: ParsedField, coupon: ParsedField) -> list[str]:
 
 def version_problems(ts: ubs.UbsTermSheet) -> list[str]:
     """商品家族標記成立後，現行寫法（範本規格 §4）中不成立的項目，全部列出。讀得到、但不是樣本型態的值（非記憶式、KO 每期、
-    Non-Call ≥ 2、KI 不是期末觀察、單一標的、美元以外）在這裡判範本不支援；讀不到的照 UBS FCN 由共用規則轉人工覆核。"""
+    Non-Call ≥ 2、KI 不是期末觀察、單一標的、美元以外）在這裡判範本不支援；讀不到的（含提前出場觀察日句）照 UBS FCN 由共用規則
+    轉人工覆核。"""
     f = ts.fields
     art8 = article8(ts.document)
     out = _table_problems(ko_table(art8), f["coupon_table"])
     wording = f["ko_wording_art8"]
-    if not (wording.ok and wording.value == ("D", 1)):
+    if wording.ok and wording.value != ("D", 1):
         out.append(
             "商品基本資料八提前出場觀察日不是「每日觀察，為自第1 個配息觀察期間結束日…至期末訂價日（含）的任一預定交易日」"
             "（KO 每期觀察、Non-Call ≥ 2 沒有樣本）"
@@ -142,7 +143,7 @@ def detect(lines: Sequence[Line]) -> DetectionResult:
     本範本；缺任一項 → 不支援的範本版本。有 Stepdown 標記、但骨架不成立的文件也停在本範本（不退回 FCN 範本）。"""
     doc, failed, evidence = ubs.skeleton(lines, ubs.NAME_ZH_MARK, ubs.NAME_EN_MARK)
     if not has_family_mark(article8(doc)):
-        mark = "商品基本資料八沒有「期初價格之N.NN%」（不是 Stepdown）"
+        mark = "商品基本資料八沒有「價格之N%」（不是 Stepdown）"
         return DetectionResult(False, [*failed, mark], evidence)
     if failed:
         return DetectionResult(False, failed, evidence, claimed=True)

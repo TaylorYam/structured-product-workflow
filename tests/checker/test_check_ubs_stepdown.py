@@ -214,6 +214,15 @@ def test_unsupported_message_lists_every_failed_condition(tmp_path):
         assert reason in message, message
 
 
+def test_unreadable_ko_observation_sentence_goes_to_review_not_unsupported(tmp_path):
+    """八的提前出場觀察日句讀不出來 → 照 UBS FCN 由共用規則轉人工覆核（可人工放行），不判範本不支援（審查建議 1）。"""
+    edit = Edit("每日觀察，為自第1 個配息觀察期間結束日", "每日觀察，為自第一個配息觀察期間結束日", "ts.art8")
+    report = check(tmp_path, edits=[edit])
+    detect = rule(report, "template.detect")[0]
+    assert detect.status == S.PASS, problems(report)
+    assert report.status == S.REVIEW_REQUIRED and problems(report), problems(report)
+
+
 def test_fcn_document_with_the_stepdown_mark_stays_in_the_stepdown_template(tmp_path):
     """UBS FCN 說明書八多一個「期初價格之N%」：停在 Stepdown 範本、判不支援的範本版本，不退回 FCN 範本。"""
     edit = Edit("• 提前出場給付：", "• 提前出場給付：提前出場價為期初價格之100.00%。", "ts.art8")
