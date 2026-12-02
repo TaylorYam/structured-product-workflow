@@ -84,6 +84,47 @@ def test_supported_stepdown_pairs_pass_and_fill(tmp_path, spec):
     assert filled == spec.ends and filled[-1] == spec.final_date, slots
 
 
+@pytest.mark.parametrize(
+    ("spec", "iso"),
+    [
+        (StepdownSpec(product_code="082199990021", currency_zh="美元", fx=None), "USD"),
+        (StepdownSpec(product_code="082199990038", currency_zh="日圓", fx=None, annual=Decimal("8")), "JPY"),
+        (StepdownSpec(product_code="082199990039", currency_zh="境外人民幣", fx=None, count=2, tenor=5), "CNH"),
+        (StepdownSpec(product_code="082199990040", currency_zh="英鎊", fx=Decimal("1.36335"), tenor=7), "GBP"),
+    ],
+    ids=["usd", "jpy", "cnh", "gbp-fx"],
+)
+def test_currencies_other_than_zar_pass_like_bnp_fcn(tmp_path, spec, iso):
+    """計價幣別照 BNP FCN（workflow #659）：南非幣以外的幣別照常認成 Stepdown 範本、說明書與投資人須知都通過。"""
+    ts, iis = check_pair(tmp_path, spec)
+    assert (ts.report.template, iis.report.template) == (BNP_STEPDOWN.template_id, BNP_STEPDOWN.iis.template_id)
+    assert ts.report.status == S.PASS, problems(ts.report)
+    assert iis.report.status == S.PASS, problems(iis.report)
+    for report in (ts.report, iis.report):
+        assert {x.expected for x in rule(report, "field.currency")} == {iso}
+    assert f"共 {spec.tenor} 期" in rule(ts.report, "field.ko_levels")[0].message
+
+
+USD = StepdownSpec(product_code="082199990041", currency_zh="美元", fx=None)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "edit", "rule_id"),
+    [
+        ({"承作幣別": "JPY"}, None, "field.currency"),
+        ({}, Edit("計價幣別：美元", "計價幣別：日圓", "ts.art5"), "doc.currency_consistency"),
+    ],
+    ids=["sheet-currency", "art5-currency"],
+)
+def test_currency_differences_are_reported_for_non_zar_stepdown(tmp_path, overrides, edit, rule_id):
+    """非南非幣的 Stepdown 也照 BNP FCN 核對幣別（workflow #659）：表上承作幣別和說明書不同、說明書第 5 項計價幣別和其他
+    出處不同 → 不一致，仍由 Stepdown 範本認（不判範本不支援）。"""
+    report = check(tmp_path, USD, edits=[edit] if edit else [], **overrides)
+    assert rule(report, "template.detect")[0].status == S.PASS, problems(report)
+    assert report.template == BNP_STEPDOWN.template_id
+    assert flagged(report, rule_id, S.MISMATCH), problems(report)
+
+
 def test_ko_step_differs_from_sheet(tmp_path):
     report = check(tmp_path, **{"KO降幅(%)": 2.0})
     only(report, STEP_RULES)
@@ -178,7 +219,6 @@ def test_ko_column_words_outside_the_date_table_header_are_not_a_stepdown_mark(t
         (StepdownSpec(product_code="082199990018", ki="none"), None, "觸及生效事件觀察日不是期末評價日"),
         (StepdownSpec(product_code="082199990019", ki="D"), None, "觸及生效事件觀察日不是期末評價日"),
         (StepdownSpec(product_code="082199990020", count=1), None, "單一標的"),
-        (StepdownSpec(product_code="082199990021", currency_zh="美元", fx=None), None, "南非幣以外的幣別沒有樣本"),
         (StepdownSpec(product_code="082199990022", ko_row=True), None, "標的表有自動提前贖回價格列"),
         (S0, Edit("即期初價格之100.50%", "即期初價格之100.5%", "ts.art14.table"), "讀不到第 14 項日期表"),
     ],
@@ -191,7 +231,6 @@ def test_ko_column_words_outside_the_date_table_header_are_not_a_stepdown_mark(t
         "no-ki",
         "ki-daily",
         "single-underlying",
-        "usd",
         "ko-row-in-underlying-table",
         "unreadable-ko-cell",
     ],

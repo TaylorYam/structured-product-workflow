@@ -64,7 +64,7 @@ CA FCN_Stepdown 的文件（workflow #546 已實作）：[說明書範本](templ
 
 UBS FCN_Stepdown 的文件（workflow #641 已實作）：[說明書範本](templates/ubs-zh-stepdown.md)、[參考條件表對照](order-formats/ubs-stepdown-reference.md)、[核對規則](rules/ubs-stepdown-check-rules.md)；投資人須知用 UBS FCN 的 [`ubs-zh-iis`](templates/ubs-zh-iis.md)（KO% 每期固定往下降、記憶式、KO 每日、Non-Call 1、KI 到期觀察、多標的、美元；商品基本資料八每期 KO 表用期別對齊配息表；每期 KO 格寫「目標價格之N%」與沒有樣本的型態轉人工；D 型比價日每一期都填，ADR 0033）。
 
-BNP FCN_Stepdown 的文件（workflow #642 已實作）：[說明書範本](templates/bnp-zh-stepdown.md)、[投資人須知範本](templates/bnp-zh-stepdown-iis.md)、[參考條件表對照](order-formats/bnp-stepdown-reference.md)、[核對規則](rules/bnp-stepdown-check-rules.md)（KO% 每期固定往下降、記憶式、KO 每期觀察、Non-Call 1、KI 到期觀察、多標的、南非幣；第一章第 14 項日期表多一欄每期 KO%，名稱和 BNP FCN 相同；沒有樣本的型態轉人工）。
+BNP FCN_Stepdown 的文件（workflow #642 已實作）：[說明書範本](templates/bnp-zh-stepdown.md)、[投資人須知範本](templates/bnp-zh-stepdown-iis.md)、[參考條件表對照](order-formats/bnp-stepdown-reference.md)、[核對規則](rules/bnp-stepdown-check-rules.md)（KO% 每期固定往下降、記憶式、KO 每期觀察、Non-Call 1、KI 到期觀察、多標的，幣別照 BNP FCN（workflow #659）；第一章第 14 項日期表多一欄每期 KO%，名稱和 BNP FCN 相同；沒有樣本的型態轉人工）。
 
 Barclays DACN 的文件（workflow #547 已實作）：[說明書範本](templates/barc-zh-dacn.md)、[投資人須知範本](templates/barc-zh-dacn-iis.md)、[參考條件表對照](order-formats/barc-dacn-reference.md)、[核對規則](rules/barc-dacn-check-rules.md)（只支援現行版範本；名稱和 FCN 相同，靠 §14 配息公式辨識；KO 每日＋記憶式、多標的、KI 無／到期、美元、保證 1 期；其他沒有樣本的型態轉人工；§16 一般、最差情況用文件寫的 n/N 驗算每期配息、累積、最終現金交割金額與總報酬率（workflow #577；n/N 本身不核，N 是 0、算式重複或金額不是 0 卻沒寫期數轉人工）；依假設算出的年化報酬率不核）。
 

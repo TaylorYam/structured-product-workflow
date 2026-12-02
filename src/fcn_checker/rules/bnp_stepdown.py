@@ -16,8 +16,8 @@ NOT_COVERED = [
     *(x for x in bnp.NOT_COVERED if x["rule_id"] != "doc.template_variants"),
     {
         "rule_id": "doc.template_variants",
-        "description": "只支援樣本的型態（KO 每期觀察＋記憶式、Non-Call 1、KI 期末觀察、多標的、南非幣）：KO 每日觀察、非記憶式、"
-        "Non-Call ≥ 2、KI 每日／每期觀察或無 KI、單一標的、南非幣以外的幣別、KO% 不是每期固定往下降、第 11 項標的表有"
+        "description": "只支援樣本的型態（KO 每期觀察＋記憶式、Non-Call 1、KI 期末觀察、多標的；幣別照 BNP FCN）：KO 每日觀察、"
+        "非記憶式、Non-Call ≥ 2、KI 每日／每期觀察或無 KI、單一標的、KO% 不是每期固定往下降、第 11 項標的表有"
         "自動提前贖回價格列 → 範本不支援",
     },
 ]
