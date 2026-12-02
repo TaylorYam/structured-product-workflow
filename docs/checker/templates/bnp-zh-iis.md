@@ -123,6 +123,8 @@
 
 不成立 → 範本不符，轉人工覆核。
 
+FCN_Stepdown 投資人須知的骨架和本範本相同，由收益分配事項參照說明書第 14 項那一句辨識，先試 [`bnp-zh-stepdown-iis`](bnp-zh-stepdown-iis.md)（workflow #642）；本範本的辨識條件不變。
+
 負面測試：BNP 說明書沒有投資人須知標題與上述段落標題；BARC、HSBC、MS、SG、UBS 的說明書與投資人須知都不含 `issued by BNP Paribas Issuance B.V.`。BNP 投資人須知也不應被判定為 BNP 說明書範本（說明書辨識要求 `中文產品說明書(適用於專業投資人及OSU客戶)` 標題）。
 
 ## 7. 樣本總表

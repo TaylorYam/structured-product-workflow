@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FAMILY_SPECS = {
     "HSBC": [("hsbc_synth", "Spec"), ("hsbc_synth", "SbSpec"), ("hsbc_synth", "BenSpec")],
     "MS": [("ms_synth", "Spec"), ("ms_ben_synth", "BenSpec"), ("ms_synth", "DacnSpec")],
-    "BNP": [("bnp_synth", "Spec"), ("bnp_synth", "SbSpec"), ("bnp_synth", "DacnSpec")],
+    "BNP": [("bnp_synth", "Spec"), ("bnp_synth", "StepdownSpec"), ("bnp_synth", "SbSpec"), ("bnp_synth", "DacnSpec")],
     "SG": [("sg_synth", "Spec"), ("sg_synth", "BenSpec"), ("sg_synth", "DacnSpec")],
     "NOMURA": [("nomura_synth", "Spec"), ("nomura_synth", "DacnSpec")],
     "NATIXIS": [("natixis_synth", "Spec"), ("natixis_synth", "DacnSpec"), ("natixis_synth", "StepdownSpec")],
