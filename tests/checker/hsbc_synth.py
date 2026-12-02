@@ -5,7 +5,8 @@
 改字製造錯誤用 `edits`（tests/checker/pdf_writer.py 的 `Edit`），段落代號：說明書 `ts.cover`（第一章之前）、第一章各條
 `ts.art{n}`（第 12 條價格表 `ts.art12.table`、第 18 條情境表 `ts.art18.table`）、其他各章 `ts.ch二`～`ts.ch五`；
 投資人須知 `iis.p1`～`iis.p4`（依頁）。Super Bull（`SbSpec`，#314）的第 11 條提前贖回表另有 `ts.art11.ko`；BEN（`BenSpec`，
-#375）沒有配息與提前贖回，第 11、16～18 條另有寫法。
+#375）沒有配息與提前贖回，第 11、16～18 條另有寫法。DACN（`DacnSpec`，workflow #644）第 11 條(1)、第 12 條(1)、第 18 條
+與投資人須知收益分配事項另有寫法，第 18 條情境一～三各是 `ts.art18.s1`～`ts.art18.s3`。
 """
 
 from __future__ import annotations
@@ -22,7 +23,19 @@ from fcn_checker.parsers import hsbc_ben
 from fcn_checker.parsers.super_bull import add_months
 from harness import STANDARD, SynthChecks, iis_path
 from pdf_writer import FONT, Edit, PdfWriter, require_used, zh_date
-from reference_synth import FITCH, MOODYS, SP, UL, ProductSpec, Ratings, price, quote_iso, reference_row, write_notes
+from reference_synth import (
+    FITCH,
+    MOODYS,
+    SP,
+    UL,
+    ProductSpec,
+    Ratings,
+    price,
+    quote_iso,
+    reference_row,
+    set_dacn,
+    write_notes,
+)
 
 CENT = Decimal("0.01")
 SB_PRODUCT = "Super Bull"
@@ -297,6 +310,62 @@ class BenSpec(Spec):
         return (Decimal(self.denom) / self.k).quantize(Decimal("0.0001"), ROUND_HALF_UP)
 
 
+DACN_PRODUCT = "DACN"
+DACN_NAME = STANDARD["issuer"]["hsbc"]["product_names"][DACN_PRODUCT]
+# DACN 價格表各欄的左緣（多一欄區間下限價；表格字小一號才放得下）
+DACN_X = {**TABLE_X, "strike": 300.0, "barrier": 360.0, "ko": 420.0, "ki": 490.0}
+DACN_SIZE = 6
+
+
+@dataclass
+class DacnSpec(Spec):
+    """HSBC DACN 合成規格（docs/checker/templates/hsbc-zh-dacn.md、hsbc-zh-dacn-iis.md，workflow #644）：版面同 FCN 每日
+    觀察型，第 11 條(1) 第 1（至 g）期固定配息、第 g + 1 至 T 期變動配息率 × (nt/Nt)，第 12 條(1) 價格表多一欄區間下限價
+    （`barrier`%），第 18 條情境一（第 g + 1 期提前到期）、二（第 g + 1 至 T 期各有 `nt` 天累積）、三（沒有累積、交股）。
+    g = Non-Call = `first_callable`。預設 4 檔、美元、6 個月、記憶式、無 KI、K% 70、區間下限價 65%、KO% 100、年利率
+    13.7%（年利率 ÷ 12 不整除，情境配息要用不先進位的月利率才算得對；組合不等於任何真實樣本）。"""
+
+    annual: Decimal = Decimal("13.7")
+    strike: Decimal = Decimal("70.0000")
+    barrier: Decimal = Decimal("65.0000")
+    ko: Decimal = Decimal("100.0000")
+    memory: bool = True
+    ko_obs: str = "D"
+    ki: str = "none"
+    count: int = 4
+    tenor: int = 6
+    first_callable: int = 1
+    nt: int = 7  # 情境一、二每期累積的預定交易日數（Nt 假設 20）
+    worse: Decimal = Decimal("40")
+
+    @property
+    def name(self):
+        return DACN_NAME["zh"].format(
+            tenor=self.tenor, ccy_zh=self.currency_zh, memory_zh="記憶式" if self.memory else ""
+        )
+
+    @property
+    def en(self):
+        return DACN_NAME["en"].format(
+            maxi_en="Maxi " if len(self.underlyings) > 1 else "",
+            daily_en="Daily " if self.ko_obs == "D" else "",
+            memory_en="Memory " if self.memory else "",
+        )
+
+    def accrual(self, periods: int, nt: int | None = None) -> Decimal:
+        """變動配息：面額 × 年利率 ÷ 12（不先進位）× nt/20 × 期數，最後才四捨五入。"""
+        nt = self.nt if nt is None else nt
+        return (self.denom * self.annual / 1200 * nt / 20 * periods).quantize(CENT, ROUND_HALF_UP)
+
+    @property
+    def k(self) -> Decimal:
+        return price(self.underlyings[0].initial, self.strike)
+
+    @property
+    def shares(self) -> Decimal:
+        return (Decimal(self.denom) / self.k).quantize(Decimal("0.0001"), ROUND_HALF_UP)
+
+
 def slash(d: dt.date) -> str:
     """Super Bull 提前贖回表的日期寫法 `YYYY/M/D`。"""
     return f"{d.year}/{d.month}/{d.day}"
@@ -319,6 +388,7 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
     first = s.first_callable
     sb = isinstance(s, SbSpec)
     ben = isinstance(s, BenSpec)
+    dacn = isinstance(s, DacnSpec)
 
     def line(t, x=110):
         t = w.edit(t)
@@ -352,7 +422,7 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
         Super Bull 舊版的自動提前贖回價欄在執行價欄前面（新版同 FCN），BEN 只有執行價欄；`names` 為 False 時沒有中文名稱欄（Super Bull、BEN
         情境價格表），`exchange` 為 False 時沒有交易所欄（BEN Digital 情境價格表）。"""
         w.section = section
-        x = TABLE_X
+        x = DACN_X if dacn else TABLE_X
         heads = [(x["code"], ["彭博代號"])]
         if names:
             heads.append((x["name"], ["中文名稱"]))
@@ -366,6 +436,8 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
             cols = [(f"{s.term}價", s.ko, x["strike"]), ("執行價", s.strike, x["ko"])]
         else:
             cols = [("執行價", s.strike, x["strike"]), ("自動提前到期價格", s.ko, x["ko"])]
+        if dacn:
+            cols.insert(1, ("區間下限價", s.barrier, x["barrier"]))
         if s.ki != "none":
             cols.append(("觸及不保本價格", s.ki_pct, x["ki"]))
         heads += [(at, [label, f"(即期初股價的{pct(p)}%)"]) for label, p, at in cols]
@@ -382,7 +454,7 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
             cells.append((x["initial"], [f"{u.initial:.4f}"]))
             cells += [(at, [f"{price(u.initial, p):.4f}"]) for _, p, at in cols]
             rows.append(cells)
-        w.grid(heads, rows)
+        w.grid(heads, rows, **({"size": DACN_SIZE} if dacn else {}))
 
     def sb_new_article11():
         """Super Bull 新版第 11 條（範本規格 §11.1）：開頭句；(1) 給付金額句、事件句、KO% 定義句、四欄提前到期表（決定日、
@@ -683,6 +755,99 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
         enhanced(f"情境分析二) {head}小於紅利配息率", s.close(s.below))
         delivery("情境分析三) 籃子中最差表現連結標的期末股價低於執行價(以下情境分析之零股數僅供示意)", s.close(s.worse))
 
+    def dacn_article18():
+        """DACN 第 18 條（範本規格 §5）：假設段（固定、變動配息率寫月利率）、情境價格表（沒有中文名稱欄）、情境一（第 g + 1
+        期第 nt 天提前到期）、二（第 g + 1 至 T 期各累積 nt 天）、三（沒有累積、第 1 檔交股）。配息算式寫寫出的月利率，金額
+        照年利率 ÷ 12 不先進位算。"""
+        d, g, ul = Decimal(s.denom), s.first_callable, s.underlyings[0]
+        fixed = s.coupons(g)
+
+        def cash(x: Decimal) -> str:
+            return f"{ccy} {x:,.2f}"
+
+        line(f"商品天期為{n} 個月期")
+        line(f"每單位面額為{ccy} {denom} 元，發行價格為 100%")
+        line(f"每單位期初投資金額 ={ccy} {denom} (= {denom} × 100%)")
+        line(f"期末匯率為1 {ccy} ={ccy} 1")
+        line(f"固定配息率為：{monthly}%")
+        line(f"變動配息率為：{monthly}% × (nt/Nt)")
+        line(f"配息期數 = {n}，且假設每個計息期間皆為20 個預定交易日")
+        table("art18.table", names=False)
+        w.section = "art18"
+        line("*假設天期將因不同可供選擇之商品天期而異")
+
+        def fixed_rows(head: str, times: bool = True) -> None:
+            line(f"{head} 本商品於第1 個至第{g} 個計息期間發放固定配息，故本商品將在第1 個至第{g} 個計息期間終止日後的")
+            line(f"第3 個貨幣營業日(付息日)支付固定配息金額， 第1 個至第{g} 個計息期間每單位面額配息金額")
+            line("= 每單位面額 × 固定配息率")
+            line(f"={ccy} {denom} × {monthly}%{f' × {g}' if times else ''} ={cash(fixed)}")
+
+        a1 = s.accrual(1)
+        w.section = "art18.s1"
+        line(
+            f"情境分析一) 在第1 個及第{g + 1} 個計息期間中所有預定交易日所有連結標的收盤價皆高於或等於其區間下限價，"
+            f"且在第{g + 1} 個計息期間的第{s.nt} 個預定交易日 所有連結標的皆已成為鎖定股票，即發生自動提前到期事件"
+        )
+        fixed_rows("1)")
+        line(
+            "2) 自動提前到期事件被視為在該日已發生，本商品將支付自動提前到期給付金額及相對應的計息期間之配息金額予投資人。"
+        )
+        line(f"自動提前到期給付金額為每單位面額 × 100% ={ccy} {denom} × 100% ={ccy} {denom}")
+        line(f"第{g + 1} 個計息期間每單位面額配息金額 =每單位面額 × 變動配息率")
+        line(f"={ccy} {denom} × {monthly}% × {s.nt}/20 ={cash(a1)}")
+        line(
+            "3) 每單位面額自動提前到期給付之總價值： 每單位面額自動提前到期給付金額+每單位面額配息金額-每單位面額初始投資金額"
+        )
+        line(f"={ccy} {denom} + {cash(fixed)} + {cash(a1)} - {ccy} {denom}")
+        line(f"={cash(fixed + a1)}")
+        line("4)平均年化報酬率(以簡單平均年化報酬率之方式計算) 為 9.99% (四捨五入至百分位後第二位)")
+
+        a2 = s.accrual(n - g)
+        w.section = "art18.s2"
+        line(
+            f"情境分析二) 若本商品無自動提前到期事件發生，在{n} 個計息期間中有部分預定交易日所有連結標的收盤價皆高於或等於"
+            "其區間下限價，籃子中最差表現連結標的期末股價高於或等於執行價"
+        )
+        fixed_rows("1)")
+        line(
+            f"且第{g + 1} 個至第{n} 個計息期間皆各有{s.nt} 個預定交易日(nt) 所有連結標的收盤價皆高於或等於其區間下限價"
+        )
+        line(f"第{g + 1} 個至第{n} 個計息期間每單位面額配息金額各為=每單位面額× 變動配息率")
+        line(f"={ccy} {denom} × {monthly}% × {s.nt}/ 20 × {n - g} ={cash(a2)}")
+        line(
+            "2) 假設籃子中最差表現連結標的期末股價大於執行價，就每單位面額而言，本商品將在到期日支付到期贖回金額予投資人"
+        )
+        line("3)每單位投資損益： 每單位面額到期贖回金額+每單位面額總配息金額-每單位面額期初投資金額")
+        line(f"={ccy} {denom} + {cash(fixed)} + {cash(a2)} - {ccy} {denom}")
+        line(f"={cash(fixed + a2)}")
+        line("4)平均年化報酬率(以簡單平均年化報酬率之方式計算)為9.99% (四捨五入至百分位後第二位)")
+
+        p3 = (ul.initial * s.worse / 100).quantize(Decimal("0.0001"))
+        whole = s.shares.to_integral_value(ROUND_DOWN)
+        fraction = s.shares - whole
+        rest = (p3 * fraction).quantize(CENT, ROUND_HALF_UP)
+        value = (p3 * whole + rest).quantize(CENT, ROUND_HALF_UP)
+        w.section = "art18.s3"
+        line(
+            f"情境分析三) 自動提前到期事件從未發生，在{n} 個計息期間中從未有預定交易日連結標的收盤價皆高於或等於其區間"
+            "下限價，籃子中最差表現連結標的期末股價小於執行價"
+        )
+        line("1) 於任何一個自動提前到期決定日，連結標的之評價從未大於或等於自動提前到期價格，自動提前到期事件從未發生")
+        fixed_rows("2)", times=False)
+        line(f"且第{g + 1} 個至第{n} 個計息期間皆無預定交易日(nt) 所有連結標的收盤價皆高於或等於其區間下限價，")
+        line(f"故在第{g + 1} 個至第{n} 個計息期間皆無累積配息")
+        line(f"3) 籃子中最差表現連結標的（{ul.name}）期末股價為{ccy} {p3}，低於執行價{ccy} {s.k}，就每單位面額而言，")
+        line("本商品將在到期日以籃子中最差表現連結標的實物交割予投資人")
+        line("4)每單位面額籃子中最差表現連結標的實物給付計算方式為：")
+        line(f"={ccy} {denom} × 1 / {ccy} {s.k} ={s.shares} 股")
+        line(f"將上述數字由小數點後無條件捨去即為每單位面額籃子中最差表現連結標的交割股數，在此例中為{whole} 股")
+        line(f"5)每單位面額籃子中最差表現連結標的之零股數(即{fraction} 股)則以{ccy}支付(「剩餘金額」)")
+        line(f"={ccy} {p3} × {fraction} / 1 ={cash(rest)}")
+        line(f"6)每單位面額到期贖回價值計算方式為： =({ccy} {p3} × {whole}/ 1) + {cash(rest)} ={cash(value)}")
+        line("7)每單位面額結算收益計算方式為：")
+        line(f"={cash(fixed)} + {cash(value)} - {ccy} {denom}")
+        line(f"={cash(fixed + value - d)}")
+
     w.section = "cover"
     short = s.name.replace("（以下簡稱「本商品」）", "")
     line(short, 60)
@@ -757,13 +922,32 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
             continue
         if k == 11:
             sub(1)
-            if s.express:  # 第 1 期提前到期配整期息，之後按天數攤（真實樣本寫法）
+            if dacn:  # 範本規格 §2.1：配息公式、固定與變動配息率、nt 與 Nt 定義
+                g = s.first_callable
+                line(
+                    "第1 個計息期間：每單位面額 x 固定配息率"
+                    if g == 1
+                    else f"第1 至{g} 個計息期間：每單位面額 x 固定配息率"
+                )
+                line(f"第{g + 1} 至{n} 個計息期間：每單位面額 x 變動配息率")
+                line(f"固定配息率= {s.annual}% × 1/12")
+                line(f"變動配息率= {s.annual}% × 1/12 × (nt/Nt)")
+                line(
+                    "nt 係指在該計息期間起始日至(a)終止日，或(b)自動提前到期決定日(參下述(2)定義)(以孰先者為準)，"
+                    "所有連結標的收盤價皆高於或等於區間下限價的預定交易日數。"
+                )
+                line(
+                    "Nt 係指由計算代理機構在交易日全權決定之在該計息期間之預定交易日數，如下表所列。"
+                    "為避免疑慮，Nt 不受任何調整。"
+                )
+            elif s.express:  # 第 1 期提前到期配整期息，之後按天數攤（真實樣本寫法）
                 line("第1 個計息期間:")
                 line("若發生自動提前到期事件：每單位面額 x 固定配息率x 1")
                 line("若無發生自動提前到期事件：每單位面額 x 固定配息率")
                 line(f"第2 至{n} 個計息期間：每單位面額 x 變動配息率")
                 line(f"變動配息率= {s.annual}% × 1/12 × (nt/Nt)")
-            line(f"固定配息率={s.annual}%×1/12")
+            if not dacn:
+                line(f"固定配息率={s.annual}%×1/12")
             line(f"配息期數={n}")
             line("Nt" if s.ko_obs == "D" else "付息日(如未在該計息期間自動提前到期)")
             for i, (start, end, pay) in enumerate(zip(s.starts, s.ends, s.payments, strict=True), 1):
@@ -800,7 +984,7 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
             sub(1)
             table("art12.table")
             w.section = "art12"
-            if ben and s.residue:  # Digital 樣本表後的範本殘留註記
+            if (ben and s.residue) or dacn:  # Digital 樣本表後的範本殘留註記；DACN 樣本都有同一句
                 line(hsbc_ben.DIGITAL_NOTE)
             sub(2)
             line("標的說明")
@@ -818,7 +1002,9 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
             for i, t in enumerate(vals, 1):
                 sub(i)
                 line(t)
-        if k == 18:
+        if k == 18 and dacn:
+            dacn_article18()
+        elif k == 18:
             line(f"商品天期為{n}個月期，每單位面額為{ccy}{denom}元")
             line(f"固定配息率為{monthly}%，配息期數={n}，且假設")
             table("art18.table")
@@ -984,7 +1170,13 @@ def build_iis_pdf(
         line(f"12. 發行日：預定為{zh_date(s.issue_date)}")
         line(f"13. 到期日：如未發生提前贖回之條件，目前表定為{zh_date(s.payments[-1])}。")
         line("14. 開始受理贖回日期：發行日後的次一個預定交易日(並須為台北營業日)")
-        if new_sb:  # 新版、過渡版沿用 FCN 的句子（投資人須知範本規格 §2、§3）
+        if isinstance(s, DacnSpec):  # DACN（投資人須知範本規格 §2）
+            span = "" if s.first_callable == 1 else f"至{s.first_callable}"
+            line(
+                f"第二 收益分配事項：本商品於第1{span} 個計息期間支付固定配息，之後每個付息日支付"
+                "變動配息(視連結標的收盤價是否高於或等於區間下限價而定)，有關配息及提前出場計算，請見產品說明書第一章第11 項之說明。"
+            )
+        elif new_sb:  # 新版、過渡版沿用 FCN 的句子（投資人須知範本規格 §2、§3）
             line("第二 收益分配事項：本商品支付固定配息，有關配息及提前出場計算，請見產品說明書第一章第11 項之說明。")
         elif isinstance(s, SbSpec | BenSpec):  # 沒有配息（投資人須知範本規格 §2）
             line("第二 收益分配事項：請見產品說明書第一章第11 項之說明。")
@@ -1034,8 +1226,11 @@ def row(spec: Spec, **overrides: Any) -> dict[str, Any]:
         out["參與率(%)"] = 0 if spec.digital else 100
     elif isinstance(spec, SbSpec):
         out["Product"] = SB_PRODUCT
+    elif isinstance(spec, DacnSpec):
+        set_dacn(out, spec.strike, spec.barrier)
     out.update(overrides)
     return out
 
 
 CHECKS = SynthChecks(Spec, build_pdf, row)  # 單份核對殼（harness.SynthChecks）
+DACN_CHECKS = SynthChecks(DacnSpec, build_pdf, row)
