@@ -40,7 +40,7 @@
 | Super Bull | BNP（#311）、CA（#312）、HSBC（#314） |
 | BEN | CA（#377）、HSBC（#375）、MS（#376）、SG（workflow #637） |
 | DACN | BARC（#547）、BNP（#548）、CA（#600）、DBS（#370）、GS（#601）、JPM（#643）、MS（#550）、NATIXIS（#371）、NOMURA（#368）、SG（#369）、UBS（#549） |
-| FCN_Stepdown | BARC（#544）、NATIXIS（#545）、CA（#546）、UBS（#641） |
+| FCN_Stepdown | BARC（#544）、NATIXIS（#545）、CA（#546）、UBS（#641）、BNP（#642） |
 
 Super Bull 只支援 KO 每期觀察＋非記憶式＋無 KI（`Period End`＋`NONE`），其他樣態照不支援樣態轉人工，所有上手共用。BNP Super Bull 的文件：[說明書範本](templates/bnp-zh-super-bull.md)、[投資人須知範本](templates/bnp-zh-super-bull-iis.md)、[參考條件表對照](order-formats/bnp-super-bull-reference.md)、[核對規則](rules/bnp-super-bull-check-rules.md)（只支援 2026-06 以後的範本版本）。CA Super Bull 的文件：[說明書範本](templates/ca-zh-super-bull.md)、[投資人須知範本](templates/ca-zh-super-bull-iis.md)、[參考條件表對照](order-formats/ca-super-bull-reference.md)、[核對規則](rules/ca-super-bull-check-rules.md)（只支援現行版範本；境外人民幣轉人工）。HSBC Super Bull 的文件：[說明書範本](templates/hsbc-zh-super-bull.md)、[投資人須知範本](templates/hsbc-zh-super-bull-iis.md)、[參考條件表對照](order-formats/hsbc-super-bull-reference.md)、[核對規則](rules/hsbc-super-bull-check-rules.md)（支援舊版（自動提前贖回）、新版（自動提前到期，workflow #606）與過渡版（名稱自動提前到期、條文結構同舊版，#640）範本；1～4 檔標的、期初定價開盤／收盤／VWAP 都有樣本；新版與過渡版的單一標的、非美元、KO% ≠ K%、多個決定日轉人工）。
 
@@ -63,6 +63,8 @@ Natixis FCN_Stepdown 的文件（workflow #545 已實作）：[說明書範本](
 CA FCN_Stepdown 的文件（workflow #546 已實作）：[說明書範本](templates/ca-zh-stepdown.md)、[參考條件表對照](order-formats/ca-stepdown-reference.md)、[核對規則](rules/ca-stepdown-check-rules.md)；投資人須知用 CA FCN 的 [`ca-zh-iis`](templates/ca-zh-iis.md)（KO% 每期固定往下降、記憶式、KO 每日、Non-Call 1；第 9 項 (1)(b) 每期 KO 表用 `i` 對齊配息表；2026-06 以前的舊範本與沒有樣本的型態轉人工；D 型比價日每一期都填，ADR 0033）。
 
 UBS FCN_Stepdown 的文件（workflow #641 已實作）：[說明書範本](templates/ubs-zh-stepdown.md)、[參考條件表對照](order-formats/ubs-stepdown-reference.md)、[核對規則](rules/ubs-stepdown-check-rules.md)；投資人須知用 UBS FCN 的 [`ubs-zh-iis`](templates/ubs-zh-iis.md)（KO% 每期固定往下降、記憶式、KO 每日、Non-Call 1、KI 到期觀察、多標的、美元；商品基本資料八每期 KO 表用期別對齊配息表；每期 KO 格寫「目標價格之N%」與沒有樣本的型態轉人工；D 型比價日每一期都填，ADR 0033）。
+
+BNP FCN_Stepdown 的文件（workflow #642 已實作）：[說明書範本](templates/bnp-zh-stepdown.md)、[投資人須知範本](templates/bnp-zh-stepdown-iis.md)、[參考條件表對照](order-formats/bnp-stepdown-reference.md)、[核對規則](rules/bnp-stepdown-check-rules.md)（KO% 每期固定往下降、記憶式、KO 每期觀察、Non-Call 1、KI 到期觀察、多標的、南非幣；第一章第 14 項日期表多一欄每期 KO%，名稱和 BNP FCN 相同；沒有樣本的型態轉人工）。
 
 Barclays DACN 的文件（workflow #547 已實作）：[說明書範本](templates/barc-zh-dacn.md)、[投資人須知範本](templates/barc-zh-dacn-iis.md)、[參考條件表對照](order-formats/barc-dacn-reference.md)、[核對規則](rules/barc-dacn-check-rules.md)（只支援現行版範本；名稱和 FCN 相同，靠 §14 配息公式辨識；KO 每日＋記憶式、多標的、KI 無／到期、美元、保證 1 期；其他沒有樣本的型態轉人工；§16 一般、最差情況用文件寫的 n/N 驗算每期配息、累積、最終現金交割金額與總報酬率（workflow #577；n/N 本身不核，N 是 0、算式重複或金額不是 0 卻沒寫期數轉人工）；依假設算出的年化報酬率不核）。
 

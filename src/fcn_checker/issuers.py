@@ -25,6 +25,7 @@ from .parsers import (
     bbva_iis,
     bnp_dacn_iis,
     bnp_iis,
+    bnp_stepdown_iis,
     bnp_super_bull_iis,
     ca_ben_iis,
     ca_dacn_iis,
@@ -58,6 +59,7 @@ from .parsers import barc_stepdown as barc_stepdown_parser
 from .parsers import bbva as bbva_parser
 from .parsers import bnp as bnp_parser
 from .parsers import bnp_dacn as bnp_dacn_parser
+from .parsers import bnp_stepdown as bnp_stepdown_parser
 from .parsers import bnp_super_bull as bnp_sb_parser
 from .parsers import ca as ca_parser
 from .parsers import ca_ben as ca_ben_parser
@@ -98,6 +100,7 @@ from .rules import bbva_iis as bbva_iis_rules
 from .rules import bnp as bnp_rules
 from .rules import bnp_dacn as bnp_dacn_rules
 from .rules import bnp_dacn_iis as bnp_dacn_iis_rules
+from .rules import bnp_stepdown as bnp_stepdown_rules
 from .rules import bnp_super_bull as bnp_sb_rules
 from .rules import bnp_super_bull_iis as bnp_sb_iis_rules
 from .rules import ca as ca_rules
@@ -488,6 +491,28 @@ BNP_DACN = Template(
         rules=bnp_dacn_iis_rules.run_all,
     ),
     products=frozenset({DACN}),
+)
+
+# BNP FCN_Stepdown（workflow #642）：名稱、骨架同 BNP FCN，第 14 項日期表多每期 KO% 欄；投資人須知的標的表也沒有 KO 列、
+# 只參照說明書第 14 項，所以另有投資人須知範本（同 Natixis FCN_Stepdown，workflow #545）
+BNP_STEPDOWN = Template(
+    code=bnp_stepdown_rules.ISSUER,
+    template_id=bnp_stepdown_parser.TEMPLATE_ID,
+    label="BNP FCN_Stepdown 中文產品說明書",
+    parser_version=bnp_stepdown_parser.PARSER_VERSION,
+    not_covered=tuple(bnp_stepdown_rules.NOT_COVERED),
+    detect=bnp_stepdown_parser.detect,
+    read=bnp_stepdown_parser.read,
+    rules=bnp_stepdown_rules.run_all,
+    iis=IisTemplate(
+        template_id=bnp_stepdown_iis.TEMPLATE_ID,
+        label="BNP FCN_Stepdown 中文投資人須知",
+        parser_version=bnp_stepdown_iis.PARSER_VERSION,
+        detect=bnp_stepdown_iis.detect,
+        read=bnp_stepdown_iis.read,
+        not_covered=(_IIS_SAMPLES,),
+    ),
+    products=frozenset({FCN_STEPDOWN}),
 )
 
 SG = Template(
@@ -995,7 +1020,12 @@ REGISTRY: tuple[Issuer, ...] = (
     Issuer(BARC.code, (BARC_DACN, BARC_STEPDOWN, BARC), reference_fields=barc_rules.REFERENCE_FIELDS, ratings=True),
     Issuer(HSBC.code, (HSBC_BEN, HSBC_SUPER_BULL, HSBC), ratings=True),
     Issuer(MS.code, (MS_DACN, MS_BEN, MS), reference_fields=ms_rules.REFERENCE_FIELDS, ratings=True),
-    Issuer(BNP.code, (BNP_DACN, BNP_SUPER_BULL, BNP), reference_fields=bnp_rules.REFERENCE_FIELDS, ratings=True),
+    Issuer(
+        BNP.code,
+        (BNP_DACN, BNP_SUPER_BULL, BNP_STEPDOWN, BNP),
+        reference_fields=bnp_rules.REFERENCE_FIELDS,
+        ratings=True,
+    ),
     Issuer(SG.code, (SG_DACN, SG_BEN, SG), reference_fields=sg_rules.REFERENCE_FIELDS, ratings=True),
     Issuer(CITI.code, (CITI,), reference_fields=citi_rules.REFERENCE_FIELDS, ratings=True),
     Issuer(JPM.code, (JPM_DACN, JPM), reference_fields=jpm_rules.REFERENCE_FIELDS, ratings=True),

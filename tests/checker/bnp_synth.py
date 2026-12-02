@@ -14,6 +14,10 @@ Super Bull（`SbSpec`，docs/checker/templates/bnp-zh-super-bull.md、bnp-zh-sup
 DACN（`DacnSpec`，docs/checker/templates/bnp-zh-dacn.md、bnp-zh-dacn-iis.md，#548）：同一套排版，標的表（含重印表與投資人須知）
 多定界價格列、第 15 項改成區間計息配息公式、第 17 項最低配息率寫月配息率、第 18 項多合格營業日總天數假設與第 g+1 期起的
 `× X% × (n ÷ M)` 算式，投資人須知配息寫法改成 `C × (nj/Nj)`；段落代號相同，參考條件表 Product 填 `DACN`、配息門檻(%) 同定界價格 %。
+FCN_Stepdown（`StepdownSpec`，docs/checker/templates/bnp-zh-stepdown.md、bnp-zh-stepdown-iis.md，workflow #642）：同一套排版，
+第 14 項 P 型日期表多一欄「自動提前贖回價格(Automatic Early Redemption Price)」（每列「即期初價格之N.NN%」）、第 11 項標的表、
+第 18 項重印表與投資人須知標的表沒有自動提前贖回價格列，投資人須知收益分配事項多一句參照說明書第 14 項；段落代號相同，
+參考條件表 Product 填 `FCN_Stepdown`、KO降幅(%) 填每期降幅（用 `STEPDOWN_HEADERS`）。
 """
 
 from __future__ import annotations
@@ -34,6 +38,8 @@ from reference_synth import (
     FITCH,
     MOODYS,
     SP,
+    STEPDOWN_HEADERS,
+    STEPDOWN_PRODUCT,
     UL,
     ProductSpec,
     Ratings,
@@ -281,6 +287,41 @@ class DacnSpec(Spec):
         return DACN_NAME
 
 
+@dataclass
+class StepdownSpec(Spec):
+    """BNP FCN_Stepdown 合成規格（workflow #642）：預設照樣本的型態（KO 每期觀察＋記憶式、Non-Call 1、KI 期末觀察、多標的、
+    南非幣、標的為美元），天期、起始 KO%、降幅、執行價 % 與下限價 % 都是樣本沒有的組合。
+
+    `ko_pcts` 直接指定日期表 KO 欄各列的 KO%（不是固定降幅的反例）；`ko_column` 日期表有沒有 KO 欄（反例：沒有時是 BNP FCN 的
+    P 型日期表）；`ko_row` 第 11 項、第 18 項與投資人須知標的表仍有自動提前贖回價格列（反例）；`iis_mark` 投資人須知寫不寫
+    參照說明書第 14 項的那一句。"""
+
+    product_code: str = "082199990010"
+    currency_zh: str = "南非幣"
+    fx: Decimal | None = Decimal("0.057500")
+    ko_obs: str = "P"
+    ki: str = "AM"
+    tenor: int = 6
+    first_callable: int = 1
+    strike: Decimal = Decimal("75.00")
+    ki_pct: Decimal = Decimal("65.00")
+    ko: Decimal = Decimal("102.00")
+    step: Decimal = Decimal("1.50")
+    ko_pcts: tuple[Decimal, ...] | None = None
+    ko_column: bool = True
+    ko_row: bool = False
+    iis_mark: bool = True
+
+    def ko_at(self, period: int) -> Decimal:
+        """日期表第 `period` 列的 KO%（第 k 列 = KO 第 1 期 = `ko`）。"""
+        if self.ko_pcts is not None:
+            return self.ko_pcts[period - 1]
+        return self.ko - self.step * (period - self.first_callable)
+
+
+STEPDOWN_IIS_MARK = "「自動提前贖回評價日」及「自動提前贖回價格」：詳細資訊請參閱中文產品說明書第一章第14 項之說明。"
+
+
 LAYOUT = FlowLayout(right=545, keep_width=True, split=split_digits, cell_gap=14, chapter_x=50)
 
 
@@ -321,7 +362,9 @@ def _underlying_table(d: FlowDoc, s: Spec, section: str, *, reprint: bool, sep: 
     d.cell(50, "期初價格(Initial Price)：")
     for v in s.initials:
         d.cell(150, _price_cell(v))
-    rows = [("執行價格(Strike Price):", s.strike), ("自動提前贖回價格(Automatic Early Redemption Price)：", s.ko)]
+    rows = [("執行價格(Strike Price):", s.strike)]
+    if not isinstance(s, StepdownSpec) or s.ko_row:  # Stepdown 標的表沒有 KO 列（workflow #642）
+        rows.append(("自動提前贖回價格(Automatic Early Redemption Price)：", s.ko))
     if s.ki != "none":
         rows.append(("下限價格(Knock-In Price)：", s.ki_pct))
     if isinstance(s, DacnSpec):
@@ -653,7 +696,8 @@ def build_iis_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), used: set[
     d.text(
         18,
         "「自動提前贖回事件」：計算代理機構將依專業合理的方式釐定，若於任一自動提前贖回評價日，"
-        f"{_ko_clause(s)}，則視為發生自動提前贖回事件。",
+        f"{_ko_clause(s)}，則視為發生自動提前贖回事件。"
+        + (STEPDOWN_IIS_MARK if isinstance(s, StepdownSpec) and s.iis_mark else ""),
     )
     lead = (
         "● 到期贖回金額：若無自動提前贖回事件且商品並無投資人提前贖回或發行機構提前買回且註銷，就每單位商品，"
@@ -1188,10 +1232,14 @@ def _dates(d: FlowDoc, s: Spec, ends, payments, starts) -> None:
         )
         _sub(d, 8, "自動提前贖回日：發生自動提前贖回事件之自動提前贖回評價日後第三個營業日。")
         header = ["自動提前贖回評價日", "配息日"]
+    ko_column = isinstance(s, StepdownSpec) and s.ko_column
     d.section = "art14.table"
     d.cell(68, "j")
     for x, t in zip((135, 287, 456), header, strict=False):
         d.cell(x, t)
+    if ko_column:  # 範本規格 bnp-zh-stepdown.md §1：第三欄表頭分三行（中文、英文前半、英文後半）
+        for t in ("自動提前贖回價格", "(Automatic Early", "Redemption Price)"):
+            d.cell(426, t)
     for j in range(1, len(ends) if isinstance(s, SbSpec) else s.tenor + 1):
         if isinstance(s, SbSpec):
             cells = [zh_date(ends[j - 1]), zh_date(payments[j - 1])]
@@ -1200,8 +1248,13 @@ def _dates(d: FlowDoc, s: Spec, ends, payments, starts) -> None:
         else:
             evaluation = zh_date(ends[j - 1]) if j >= s.first_callable else "不適用"
             cells = [evaluation, zh_date(payments[j - 1])]
+            if ko_column:
+                cells.append(f"即期初價格之{s.ko_at(j):.2f}%" if j >= s.first_callable else "不適用")
+        if ko_column and s.ko_obs == "D":  # KO 每日觀察的 Stepdown 沒有樣本（反例）：四欄
+            cells.append(f"即期初價格之{s.ko_at(j):.2f}%" if j >= s.first_callable else "不適用")
         d.cell(67, str(j))
-        for x, c in zip((125, 276, 430), cells, strict=False):
+        positions = (125, 230, 335, 430) if len(cells) == 4 else (125, 276, 430)
+        for x, c in zip(positions, cells, strict=False):
             d.cell(x, c)
         if s.breaks.get("date") == j:
             d.w.new_page()
@@ -1212,16 +1265,19 @@ def _dates(d: FlowDoc, s: Spec, ends, payments, starts) -> None:
 
 
 def _row(spec: Spec, **overrides: Any) -> dict[str, Any]:
-    """參考條件表列；Super Bull 的 Product 填 `Super Bull`；DACN 的 Product 填 `DACN`、配息門檻(%) 填定界價格 %（表頭沒有
-    這欄時不寫出）。"""
+    """參考條件表列；Super Bull 的 Product 填 `Super Bull`；DACN 的 Product 填 `DACN`、配息門檻(%) 填定界價格 %；FCN_Stepdown
+    的 Product 填 `FCN_Stepdown`、KO降幅(%) 填降幅（表頭沒有這些欄時不寫出）。"""
     if isinstance(spec, SbSpec):
         overrides = {"Product": SB_PRODUCT, **overrides}
     out = reference_row(spec)
     if isinstance(spec, DacnSpec):
         set_dacn(out, spec.strike, spec.barrier)
+    if isinstance(spec, StepdownSpec):  # KO(%) 與 KO 價是第 1 期（reference_row 已照 `ko` 算）
+        out.update({"Product": STEPDOWN_PRODUCT, "KO降幅(%)": float(spec.step)})
     out.update(overrides)
     return out
 
 
 CHECKS = SynthChecks(Spec, build_pdf, _row)  # 單份核對殼（harness.SynthChecks）
+STEPDOWN_CHECKS = SynthChecks(StepdownSpec, build_pdf, _row, STEPDOWN_HEADERS)
 check, check_pair = CHECKS.check, CHECKS.check_pair
