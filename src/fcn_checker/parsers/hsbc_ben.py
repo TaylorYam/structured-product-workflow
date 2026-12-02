@@ -255,7 +255,7 @@ def _ben_article11(fields: dict[str, ParsedField], kind: Kind, art11: list[Line]
         )
 
 
-def _table_lines(lines: list[Line]) -> list[Line]:
+def table_lines(lines: list[Line]) -> list[Line]:
     """第 12 條 (1) 的表：去掉表前的「(1)」「連結標的：」標籤行（標籤的左緣可能剛好對齊代碼的交易所碼，讓價格表把同一格
     的代碼 `ABCD UQ` 切成兩欄、認不出列）與表後的註記（`註3：[…]` 的數字會被當成價格；殘留註記另由 `_residue` 讀）。"""
     labels = [i for i, ln in enumerate(lines[:3]) if re.search(r"連結標的[:：]$", squash(ln.text))]
@@ -516,7 +516,7 @@ def read(lines: Sequence[Line]) -> HsbcBenTermSheet:
     kind = kind or "maxi"
 
     # 第 12 條 (1) 價格表（沒有 KO 價欄）、殘留註記
-    fields["price_table"] = hsbc.checked_price_table("price_table", _table_lines(sub(12, 1)), PRICE_TABLE)
+    fields["price_table"] = hsbc.checked_price_table("price_table", table_lines(sub(12, 1)), PRICE_TABLE)
     fields["underlyings"] = price_table.underlyings(fields["price_table"])
     fields["underlying_prices"] = price_table.price_rows(
         fields["price_table"],

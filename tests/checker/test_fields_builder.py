@@ -125,6 +125,7 @@ SYNTH_SPECS = [
     ("hsbc_synth", "Spec"),
     ("hsbc_synth", "SbSpec"),
     ("hsbc_synth", "BenSpec"),
+    ("hsbc_synth", "DacnSpec"),
     ("jpm_synth", "Spec"),
     ("jpm_synth", "DacnSpec"),
     ("ms_synth", "Spec"),

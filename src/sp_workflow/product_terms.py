@@ -707,9 +707,7 @@ def write(
         correction_id = None
         if changed:
             previous = None if stored is None else stored.columns
-            correction_id = _record_terms(
-                conn, tdcc, changes, previous, locked=locked_product, reason=reason, user=user
-            )
+            correction_id = record_terms(conn, tdcc, changes, previous, locked=locked_product, reason=reason, user=user)
         trade_id = None
         if trades is not None and trade_changes:
             prices = () if changed else price_changes  # 商品條件也改了時，價格記在商品條件的紀錄
@@ -738,12 +736,12 @@ def write(
         else tuple(missing_fields(product))
         if exists
         else required_fields(draft.values.get("Product")),
-        exited="" if correction_id is None else _exited(conn, tdcc),
+        exited="" if correction_id is None else exited_event(conn, tdcc),
         **_trade_receipt(trades, trade_changes, trade_id),
     )
 
 
-def _exited(conn: psycopg.Connection, tdcc: str) -> str:
+def exited_event(conn: psycopg.Connection, tdcc: str) -> str:
     """已出場的商品改了條件（#169）：最新的存續事件「事件 標的 事件日」；還沒出場時空字串。已出場的不再比價，
     事件不會跟著改。"""
     latest = lifecycle_status(conn, [tdcc])[tdcc].latest
@@ -883,7 +881,7 @@ def _changes(
     return changes
 
 
-def _record_terms(
+def record_terms(
     conn: psycopg.Connection,
     tdcc: str,
     changes: Sequence[tuple[str, object, object]],

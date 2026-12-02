@@ -1,5 +1,5 @@
-"""「7 人工維護」分頁（#115、#116、#122、#291、#527）：檢查缺資料的商品、補齊或更正資料庫裡的商品條件與交易明細、
-人工核對完成（跳過自動核對、鎖住）、匯出商品總表。存檔被擋（打開之後資料庫改過）時，再按一次「打開」重讀這一檔（#558）。"""
+"""「7 人工維護」分頁（#115、#116、#122、#291、#527、#650）：檢查缺資料的商品、補齊或更正資料庫裡的商品條件與交易明細、
+人工核對完成（跳過自動核對、鎖住）、更正已鎖住商品的比價日、匯出商品總表。存檔被擋（打開之後資料庫改過）時，再按一次「打開」重讀這一檔（#558）。"""
 
 from __future__ import annotations
 
@@ -15,7 +15,16 @@ from sp_workflow.check_terms import is_vwap
 from sp_workflow.database import ConnectionSettings
 from sp_workflow.import_config import ImportConfig
 from sp_workflow.local_settings import FolderMemory
-from sp_workflow.manual_check import BLANK_SLOT, ManualCheck, by_period, filled, parse_entry
+from sp_workflow.manual_check import (
+    BLANK_SLOT,
+    AutocallCorrection,
+    ManualCheck,
+    by_period,
+    filled,
+    parse_correction,
+    parse_entry,
+    slot_changes,
+)
 from sp_workflow.order_terms import format_field
 from sp_workflow.preparation import parse_tdccs
 from sp_workflow.product_export import ExportReceipt, summary_name
@@ -31,10 +40,12 @@ from sp_workflow.tabs.forms import Form, ask_form
 from sp_workflow.tabs.recalc import calc_status
 from sp_workflow.trade_rows import TradeRowsDraft
 from sp_workflow.window_actions import (
+    AutocallResult,
     Checked,
     ManualCheckResult,
     Opened,
     check_missing,
+    correct_autocall_dates,
     export_product_summary,
     manual_check,
     open_product,
@@ -53,7 +64,7 @@ class MaintenanceTab(Tab):
     INTROS = {
         OrderReview.LOCKED: (
             "已核對通過、條件已鎖住：存檔照更正的規則，商品維持鎖住、核對結果不動，算過核對條件的商品會重算價格。"
-            "不能留空白；Issue date 由 TS 回填，不能改。"
+            "不能留空白；Issue date 由 TS 回填，不能改。比價日放錯期別時按「更正比價日…」照說明書改正。"
         ),
         OrderReview.UNLOCKED: (
             "還沒鎖住：存檔寫進資料庫並重算核對條件。必填欄可以先空著（淺紅底），缺欄時核對條件停在待確認、不能核對；"
@@ -144,6 +155,8 @@ class MaintenanceTab(Tab):
         self.save_button.pack(side=tk.LEFT)
         self.manual_check_button = ttk.Button(buttons, text="人工核對完成…", command=self.manual_check)
         self.manual_check_button.pack(side=tk.LEFT, padx=(8, 0))
+        self.autocall_button = ttk.Button(buttons, text="更正比價日…", command=self.correct_autocall)
+        self.autocall_button.pack(side=tk.LEFT, padx=(8, 0))
         self._busy(False)
 
     def _busy(self, busy: bool) -> None:
@@ -161,8 +174,9 @@ class MaintenanceTab(Tab):
         has_draft = state if self.editor.draft is not None else tk.DISABLED
         for widget in (self.save_button, self.reason_entry):
             widget.configure(state=has_draft)
-        unlocked = self.editor.draft is not None and self.editor.draft.review == OrderReview.UNLOCKED
-        self.manual_check_button.configure(state=state if unlocked else tk.DISABLED)
+        review = None if self.editor.draft is None else self.editor.draft.review
+        self.manual_check_button.configure(state=state if review == OrderReview.UNLOCKED else tk.DISABLED)
+        self.autocall_button.configure(state=state if review == OrderReview.LOCKED else tk.DISABLED)
 
     def has_unsaved(self) -> bool:
         """有改過、還沒存檔的內容（先把編輯區還沒解讀的輸入解讀掉），包括交易明細。"""
@@ -437,8 +451,99 @@ class MaintenanceTab(Tab):
             lambda settings: open_product(settings, tdcc, paths), f"重新讀取 {tdcc}…", reopened, clear=False
         )
 
+    # ---------- 更正已鎖住商品的比價日（#650） ----------
 
-class ManualCheckForm(Form):
+    def correct_autocall(self) -> None:
+        """已鎖住的商品：照期別重新輸入比價日，寫入改了的格子、留紀錄、比價；商品維持鎖住。"""
+        draft, config, stored = self.editor.draft, self.config, self.stored
+        if self.working or draft is None or config is None or draft.review != OrderReview.LOCKED:
+            return
+        if stored is None or stored.tdcc != draft.tdcc:
+            return
+        if self.has_unsaved():
+            messagebox.showerror(TITLE, "有改過、還沒存檔的內容，請先存檔再更正比價日。", parent=self.master)
+            return
+        before = stored.autocall or {}
+        final = draft.values.get("Final valuation date")
+        form = AutocallForm(
+            self.master,
+            draft.tdcc,
+            autocall=by_period(before),
+            final=final if isinstance(final, dt.date) else None,
+            reason=self.reason_var.get(),
+            seen=draft.stored,
+        )
+        entry = ask_form(form)
+        if not isinstance(entry, AutocallCorrection):
+            return
+        changes = slot_changes(before, entry.autocall)
+        if not changes:
+            self.status_var.set(f"{draft.tdcc} 沒有改任何比價日，沒有寫入。")
+            return
+        listed = _dates_text(changes, "\n")
+        if not messagebox.askyesno(
+            TITLE,
+            f"確定照說明書更正 {draft.tdcc} 的比價日？\n\n{listed}\n\n商品維持鎖住、核對結果不動；寫入後比價全部。",
+            icon=messagebox.WARNING,
+            default=messagebox.NO,
+            parent=self.master,
+        ):
+            return
+        self.runner.run_action(
+            lambda settings: correct_autocall_dates(settings, entry, config),
+            f"更正比價日中…（{draft.tdcc}）",
+            self._autocall_corrected,
+            clear=False,
+            before=lambda: self.mark_done(False),
+        )
+
+    def _autocall_corrected(self, result: AutocallResult) -> None:
+        text = autocall_text(result)
+        if not result.receipt.saved:
+            self.status_var.set(text)
+            self.mark_done(True)
+            return
+        tdcc, paths = result.receipt.tdcc, self.config_paths()
+
+        def reopened(opened: Opened) -> None:  # 重新打開：帶出更正後的比價日
+            self._opened(opened)
+            self.status_var.set(text)
+            self.mark_done(True)
+
+        self.runner.run_action(
+            lambda settings: open_product(settings, tdcc, paths), f"重新讀取 {tdcc}…", reopened, clear=False
+        )
+
+
+class _DatesForm(Form):
+    """有比價日輸入框的視窗（人工核對完成、更正比價日）：一行一期、照期別，沒有比價日的期別寫「-」（#648）。"""
+
+    dates: tk.Text
+
+    def dates_field(self, autocall: Sequence[dt.date | None], final: dt.date | None) -> None:
+        self.label("比價日")
+        self.dates = tk.Text(self.body, width=20, height=12, font=(NUMBER_FONT, 10), undo=True)
+        self.dates.insert("1.0", "\n".join(BLANK_SLOT if day is None else day.isoformat() for day in autocall))
+        self.dates.grid(row=self.row, column=1, sticky="w", pady=(0, 4))
+        self.dates.bind("<Return>", self._newline)  # Enter 換行，不送出
+        self.fields.append(self.dates)
+        self.row += 1
+        shown = "空白" if final is None else final.isoformat()
+        self.note(
+            "一行一期、照期別（第 n 行是比價日_n），1～12 期；沒有比價日的期別寫 -；"
+            f"最後一個要等於 Final valuation date {shown}。"
+        )
+        self.note(
+            "照說明書核對回填的放法：每期觀察從第一個可提前出場期起每期都填；每日觀察填第一個可提前出場期與最後一期"
+            "（天期那一期，例如 6 個月放第 6 行），中間寫 -；每日觀察的 KO 每期往下降從第一個可提前出場期起填每一期的結束日，Non-Call 期間的期別寫 -。"
+        )
+
+    def _newline(self, _event: tk.Event) -> str:
+        self.dates.insert(tk.INSERT, "\n")
+        return "break"
+
+
+class ManualCheckForm(_DatesForm):
     """人工核對完成的輸入視窗：ISIN、比價日（一行一期，照期別；沒有比價日的期別寫「-」，#648）、
     期初定價 VWAP 時各標的的進場價。"""
 
@@ -461,22 +566,7 @@ class ManualCheckForm(Form):
             "自己核對完說明書後，照說明書輸入下面的值。按確定會先檢查，再問一次才寫入、鎖住（跳過自動核對），接著比價。"
         )
         self.isin_var = self.entry("ISIN", isin, width=20)
-        self.label("比價日")
-        self.dates = tk.Text(self.body, width=20, height=12, font=(NUMBER_FONT, 10), undo=True)
-        self.dates.insert("1.0", "\n".join(BLANK_SLOT if day is None else day.isoformat() for day in autocall))
-        self.dates.grid(row=self.row, column=1, sticky="w", pady=(0, 4))
-        self.dates.bind("<Return>", self._newline)  # Enter 換行，不送出
-        self.fields.append(self.dates)
-        self.row += 1
-        shown = "空白" if final is None else final.isoformat()
-        self.note(
-            "一行一期、照期別（第 n 行是比價日_n），1～12 期；沒有比價日的期別寫 -；"
-            f"最後一個要等於 Final valuation date {shown}。"
-        )
-        self.note(
-            "照說明書核對回填的放法：每期觀察從第一個可提前出場期起每期都填；每日觀察填第一個可提前出場期與最後一期"
-            "（天期那一期，例如 6 個月放第 6 行），中間寫 -；每日觀察的 KO 每期往下降從第一個可提前出場期起填每一期的結束日，Non-Call 期間的期別寫 -。"
-        )
+        self.dates_field(autocall, final)
         if lookback:
             self.note(
                 "BEN：說明書有回顧期間（lookback）時，先在編輯區填 Lookback end date 存檔再按這裡；鎖住後比價照它算。"
@@ -488,10 +578,6 @@ class ManualCheckForm(Form):
             self.prices[seq] = self.entry(f"UL_{seq} {code} 進場價", "", width=16)
         self.finish_layout()
 
-    def _newline(self, _event: tk.Event) -> str:
-        self.dates.insert(tk.INSERT, "\n")
-        return "break"
-
     def read(self) -> ManualCheck:
         return parse_entry(
             self.tdcc,
@@ -501,6 +587,60 @@ class ManualCheckForm(Form):
             self.reason,
             self.seen,
         )
+
+
+class AutocallForm(_DatesForm):
+    """更正已鎖住商品的比價日（#650）：帶出資料庫目前的比價日（照格子，空白的期別帶「-」），照說明書改正。"""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        tdcc: str,
+        *,
+        autocall: Sequence[dt.date | None],
+        final: dt.date | None,
+        reason: str,
+        seen: Mapping[str, object] | None = None,
+    ) -> None:
+        super().__init__(parent, f"更正比價日：{tdcc}")
+        self.tdcc, self.reason, self.seen, self.opened = tdcc, reason, seen, tuple(autocall)
+        self.note(
+            "已鎖住的商品：照說明書把比價日放到正確的期別。按確定會先檢查，再列出改了哪幾格問一次才寫入；"
+            "商品維持鎖住、核對結果不動，接著比價。"
+        )
+        self.dates_field(autocall, final)
+        self.finish_layout()
+
+    def read(self) -> AutocallCorrection:
+        return parse_correction(self.tdcc, self.dates.get("1.0", tk.END), self.reason, self.seen, self.opened)
+
+
+def autocall_text(result: AutocallResult) -> str:
+    """更正比價日的結果：改了哪幾格、紀錄編號、這檔比價後的狀態；已出場的提醒存續事件不會跟著改。"""
+    receipt = result.receipt
+    if not receipt.saved:
+        return f"{receipt.tdcc} 沒有改任何比價日，沒有寫入。"
+    text = (
+        f"已更正 {receipt.tdcc} 的比價日（第 {receipt.correction_id} 次更正）：{_dates_text(receipt.changes)}。"
+        "商品維持鎖住，核對結果沒有變。"
+    )
+    if result.observation is not None:
+        text += "\n" + observation_text(result.observation, "更正")
+        found = result.observation.receipt
+        mine = [r for r in (found.results if found else ()) if r.tdcc == receipt.tdcc]
+        if mine:
+            reason = f"（{mine[0].reason}）" if mine[0].reason else ""
+            text += f"這檔比價：{mine[0].status}{reason}。"
+    if receipt.exited:
+        text += (
+            f"\n注意：這檔已出場（{receipt.exited}），不再比價，存續事件不會跟著改；"
+            "結果和上手通知不同時，到「8 進度」提出異議。"
+        )
+    return text
+
+
+def _dates_text(changes: Iterable[tuple[str, dt.date | None, dt.date | None]], sep: str = "、") -> str:
+    return sep.join(f"{item} {before or '空白'} → {after or '空白'}" for item, before, after in changes)
 
 
 def correction_text(receipt: Receipt) -> str:
