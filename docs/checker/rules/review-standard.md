@@ -232,6 +232,7 @@ OOS 中 HSBC 週五交易、下週一刊印，以及受理申購從交易日前�
 - **風險等級寫法**（`issuer.jpm.risk_level_formats`）：沒有【】，寫在 `風險程度等級為`、`歸類為` 之後（同 MS 的無括號寫法）。
 - **禁用語允許片語**（`wording.allowed_phrases`，所有上手生效）：加入「受託投資/受託買賣」（警語 7.，說明書 2 次、投資人須知 1 次）。本機全部樣本只有 JPM 有這個寫法，其他上手結果不變。
 - **商品名稱樣板**（`issuer.jpm.product_name`）：中文 `摩根大通{天期}個月{幣別中文}計價連結股權固定配息可自動提前出場結構型商品(無擔保)(不保本)(下稱「本商品」)`；英文 `JPMorgan {天期}Months {幣別代碼} Link to Equity Securities Callable Fixed Coupon Note (Unsecured)(Non-Principal Protected)`。**不分記憶式、KI、標的數**，不用 `{autocall_*}`、`{underlying_*}` 佔位符；英文忽略空白比對（`normalize_en = ["whitespace"]`）。
+- **DACN 商品名稱樣板**（`issuer.jpm.product_names.DACN`，workflow #643；參考條件表 Product 是 DACN 時用這個樣板）：中文 `摩根大通{天期}個月{幣別中文}計價連結股權區間配息可自動提前出場結構型商品(無擔保)(不保本)`；英文 `JPMorgan {天期}Months {幣別代碼} Link to Equity Securities Callable Range Accrual Coupon Note (Unsecured)(Non-Principal Protected)`。和 FCN 只差產品字樣（`固定配息` → `區間配息`、`Fixed Coupon` → `Range Accrual Coupon`），其他同 FCN（不分記憶式、KI、標的數；英文忽略空白比對，樣本有 `6 Months` 帶空白的寫法）。
 - **發行機構全名**（`issuer.jpm.issuer_name`）：`荷蘭商J.P. Morgan Structured Products B.V.`；封面（`發行機構註冊地：` 句內）、第 II 部分 1.(1) 兩處相同；第 I 部分沒有出處。JPM 目前只有這一個發行主體（2026-10-15 確認）。
 - **保證機構名稱**（`issuer.jpm.guarantor_name`）：cover、ch2 = `美商摩根大通銀行股份有限公司(JPMorgan Chase Bank, N.A.)`；ch1（第 I 部分第 3 項簡稱）= `美商摩根大通銀行股份有限公司`；地址不核對。投資人須知相關機構 2. 用 cover、警語 5. 用 ch1。
 - **總代理人名稱**（`issuer.jpm.agent_name`，cover／ch2）：`美商摩根大通銀行股份有限公司台北分公司`；地址電話、負責人不核對。

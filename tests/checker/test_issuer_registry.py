@@ -43,6 +43,7 @@ FAMILY_SPECS = {
     "DBS": [("dbs_synth", "Spec"), ("dbs_synth", "DacnSpec")],
     "UBS": [("ubs_synth", "Spec"), ("ubs_synth", "DacnSpec")],
     "GS": [("gs_synth", "Spec"), ("gs_synth", "DacnSpec")],
+    "JPM": [("jpm_synth", "Spec"), ("jpm_synth", "DacnSpec")],
 }
 
 
@@ -161,6 +162,8 @@ CLAIM_MARKS = [
     ("UBS", "ubs_synth", "iis", "區間累計配息"),
     ("MS", "ms_synth", "pd", "區間累積配息"),
     ("MS", "ms_synth", "iis", "區間累積配息"),
+    ("JPM", "jpm_synth", "pd", "x N1/N2"),
+    ("JPM", "jpm_synth", "iis", "x N1/N2"),
 ]
 
 

@@ -8,8 +8,8 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import NamedTuple
 
@@ -67,6 +67,7 @@ NAME_EN_HEAD = "JPMorgan"
 NAME_EN_BODY = "Link to Equity Securities Callable Fixed Coupon Note"
 ARTICLES = 26  # 第 I 部分條數
 PAGE_MARK = re.compile(r"^(\d+)\s*/\s*(\d+)$")  # 頁碼「N/M」（頁面底部；第 2 組為總頁數）
+ARTICLE_NO = re.compile(r"^\d{1,2}\.(?!\d)")  # 行首條號「N.」（去空白後）
 D = r"(\d{4}年\d{1,2}月\d{1,2}日)"
 PCT = r"(\d+(?:\.\d+)?)%"
 CCY = money.CURRENCY
@@ -159,6 +160,21 @@ SCENARIO_STRIKE = r"每單位面額/執行價x適用匯率=" + money.NUMBER + CC
 SCENARIO_WORST = r"此假設最差表現連結標的為連結標的(\d+)"
 
 
+@dataclass(frozen=True)
+class Variant:
+    """同一骨架的商品家族（JPM DACN，workflow #643）在第 15 項情境的寫法差異；JPM FCN 用預設值 `FCN`，結果不變。
+
+    `scenario_coupon` 是情境配息算式（第 1 組 = 年利率）；`principal` 是情境裡重複寫出的本金句（鍵同 `PRINCIPAL_CASES`）；
+    `annualized` 是交出平均年化報酬率（= 年利率）的情境（1～3）。"""
+
+    scenario_coupon: str = SCENARIO_COUPON
+    principal: Mapping[str, tuple[str, str, str]] = field(default_factory=lambda: SCENARIO_PRINCIPAL)
+    annualized: tuple[int, ...] = (1, 2)
+
+
+FCN = Variant()
+
+
 class KoWording(NamedTuple):
     """第 8 項「自動提前出場評價日：」讀出的寫法（範本規格 §4.1）。"""
 
@@ -196,8 +212,31 @@ def cover_items(lines: Sequence[Line]) -> dict[str, list[Line]]:
 # ---------------------------------------------------------------- 辨識
 
 
-def detect(lines: Sequence[Line]) -> DetectionResult:
-    """範本辨識（範本規格 §8）：全部條件成立才是 JPM 說明書。"""
+def fcn_name_problems(zh: str, en: str) -> list[str]:
+    """JPM FCN 的名稱條件（範本規格 §8 條件 3；`zh`、`en` 已去空白）。"""
+    return name_problems(zh, en, NAME_EN_BODY)
+
+
+def name_problems(zh: str, en: str, body: str) -> list[str]:
+    """中文名稱 `摩根大通` 開頭；英文名稱 `JPMorgan` 開頭、含商品家族的英文名稱 `body`（去空白比對）。"""
+    out = []
+    if not zh.startswith(NAME_ZH_HEAD):
+        out.append(f"商品中文名稱不是 {NAME_ZH_HEAD} 開頭")
+    if not (en.startswith(NAME_EN_HEAD) and squash(body) in en):
+        out.append(f"商品英文名稱不是 {NAME_EN_HEAD} 開頭、含「{body}」")
+    return out
+
+
+def cover_names(lines: Sequence[Line]) -> tuple[str, str]:
+    """封面中英文名稱（去空白）。"""
+    items = cover_items(document(lines).before_chapter1())
+    zh, en = (squash(join_text(items.get(k) or [])) for k in ("商品中文名稱", "商品英文名稱"))
+    return zh, en
+
+
+def detect(lines: Sequence[Line], names: Callable[[str, str], list[str]] = fcn_name_problems) -> DetectionResult:
+    """範本辨識（範本規格 §8）：全部條件成立才是 JPM 說明書；名稱條件由 `names` 給（同骨架的商品家族各自的名稱，例：
+    JPM DACN `parsers/jpm_dacn.py`）。"""
     doc = document(lines)
     cover = doc.before_chapter1()
     items = cover_items(cover)
@@ -214,11 +253,7 @@ def detect(lines: Sequence[Line]) -> DetectionResult:
             "封面不是「中文產品說明書」接「商品代號：TDCC商品代號為…」",
         ),
         (seat.startswith("發行機構為" + squash(ISSUER)), f"封面發行機構註冊地不是「發行機構為{ISSUER}…」"),
-        (zh.startswith(NAME_ZH_HEAD), f"商品中文名稱不是 {NAME_ZH_HEAD} 開頭"),
-        (
-            en.startswith(NAME_EN_HEAD) and squash(NAME_EN_BODY) in en,
-            f"商品英文名稱不是 {NAME_EN_HEAD} 開頭、含「{NAME_EN_BODY}」",
-        ),
+        *((False, x) for x in names(zh, en)),
         (
             all(n in doc.chapters for n in range(1, 6)),
             "章名不是「I. 商品基本資料」…「V. 特別記載事項」寫法或五部分不完整",
@@ -278,8 +313,9 @@ def _labelled(name: str, lines: Sequence[Line], label: str, strip: re.Pattern[st
     return ParsedField.from_hits(name, hits, missing_note=f"找不到「{label}」")
 
 
-def read(lines: Sequence[Line]) -> JpmTermSheet:
-    """讀出標準欄位與 JPM 規則需要的專屬資料（範本辨識另由 `detect` 負責，不在這裡重做）。"""
+def read(lines: Sequence[Line], variant: Variant = FCN) -> JpmTermSheet:
+    """讀出標準欄位與 JPM 規則需要的專屬資料（範本辨識另由 `detect` 負責，不在這裡重做）；`variant` 是同骨架商品家族的
+    情境寫法差異（JPM FCN 用預設值）。"""
     doc = document(lines)
     arts = doc.articles(1)
     cover = doc.before_chapter1()
@@ -413,7 +449,7 @@ def read(lines: Sequence[Line]) -> JpmTermSheet:
     )
     fields["main_price_table"] = price_table.at("main_price_table", table, PRICE_TABLE)
     fields["scenario_reprint_table"] = price_table.at("scenario_reprint_table", scenario_table, SCENARIO_TABLE)
-    scenario_currencies = _scenarios(fields, art15)
+    scenario_currencies = _scenarios(fields, art15, variant)
 
     # 第 II 部分
     ch2 = doc.articles(2)
@@ -539,8 +575,9 @@ def ki_type(ti: TextIndex, lines: list[Line], where: str = "第 8 項") -> Parse
 
 
 def table_region(lines: list[Line], start: str, end: str) -> list[Line]:
-    """`start` 那一行之後到 `end` 開頭的那一行之前（去空白比對開頭）。"""
-    a = next((i for i, ln in enumerate(lines) if squash(ln.text).startswith(squash(start))), None)
+    """`start` 那一行之後到 `end` 開頭的那一行之前（去空白比對開頭；`start` 那一行前面可以有條號，例：第 9 項的條號和
+    標題同一行 `9. 連結標的資產…`，JPM DACN 樣本）。"""
+    a = next((i for i, ln in enumerate(lines) if ARTICLE_NO.sub("", squash(ln.text)).startswith(squash(start))), None)
     if a is None:
         return []
     b = next((i for i in range(a + 1, len(lines)) if squash(lines[i].text).startswith(squash(end))), len(lines))
@@ -565,11 +602,11 @@ def _scenario_spans(ti: TextIndex) -> list[tuple[str, int, int]]:
     return [(case, a, b) for (_, case), a, b in zip(SCENARIOS, starts, [*starts[1:], end], strict=True)]
 
 
-def _scenarios(fields: dict[str, ParsedField], art15: list[Line]) -> list[Occurrence]:
+def _scenarios(fields: dict[str, ParsedField], art15: list[Line], variant: Variant = FCN) -> list[Occurrence]:
     """第 15 項情境 (i)～(iii) 重複寫出的值交成共用情境規則的出處（Issue #294）：假設原計價幣別本金、各情境的本金與
     每次配息金額算式的年利率、情境 (i)、(ii) 的平均年化報酬率（`scenario_params`）、情境 (iii) 交割股數算式的執行價
     （`scenario_prices`）；回傳各情境金額旁的幣別出處（併入 `currency_others`）。情境 (iii) 的報酬率、配息金額、收盤價、
-    適用匯率與股數不重算。"""
+    適用匯率與股數不重算。情境配息算式、本金句與交出平均年化報酬率的情境依 `variant`。"""
     ti = TextIndex(art15)
     spans = _scenario_spans(ti)
     params = [ScenarioParam("scenario_principal", "第 15 項假設原計價幣別", fields["scenario_principal"])]
@@ -580,12 +617,15 @@ def _scenarios(fields: dict[str, ParsedField], art15: list[Line]) -> list[Occurr
                 "scenario_coupon_pa", "第 15 項情境每次配息金額的", ParsedField.missing("scenario_coupon_pa", note)
             ),
             ScenarioParam("scenario_principal", "第 15 項情境的", ParsedField.missing("scenario_principal", note)),
-            ScenarioParam(
-                "scenario_annualized_return",
-                "第 15 項情境 (i)、(ii) 平均",
-                ParsedField.missing("scenario_annualized_return", note),
-            ),
         ]
+        if variant.annualized:
+            params.append(
+                ScenarioParam(
+                    "scenario_annualized_return",
+                    "第 15 項情境 (i)、(ii) 平均",
+                    ParsedField.missing("scenario_annualized_return", note),
+                )
+            )
         fields["scenario_params"] = standard_fields.occurrences("scenario_params", params)
         fields["scenario_prices"] = ParsedField.missing("scenario_prices", note)
         return [
@@ -594,7 +634,7 @@ def _scenarios(fields: dict[str, ParsedField], art15: list[Line]) -> list[Occurr
             )
         ]
     for case, a, b in spans:
-        coupons = [m for m in ti.finditer(SCENARIO_COUPON) if a <= m.start() < b]
+        coupons = [m for m in ti.finditer(variant.scenario_coupon) if a <= m.start() < b]
         where = f"第 15 項{case}每次配息金額的"
         if not coupons:
             missing = ParsedField.missing("scenario_coupon_pa", f"第 15 項{case}找不到每次配息金額算式的年利率")
@@ -602,7 +642,7 @@ def _scenarios(fields: dict[str, ParsedField], art15: list[Line]) -> list[Occurr
         for m in coupons:
             pf = ParsedField.present("scenario_coupon_pa", Decimal(m[1]), ti.lines_for(m.start(), m.end()))
             params.append(ScenarioParam("scenario_coupon_pa", where, pf))
-    for case, a, b in spans[:2]:
+    for case, a, b in (spans[i - 1] for i in variant.annualized):
         code, where = "scenario_annualized_return", f"第 15 項{case}平均"
         annualized = [m for m in ti.finditer(SCENARIO_ANNUALIZED) if a <= m.start() < b]
         if not annualized:
@@ -614,17 +654,17 @@ def _scenarios(fields: dict[str, ParsedField], art15: list[Line]) -> list[Occurr
     for i, (case, a, b) in enumerate(spans, start=1):
         hits = sorted(
             (m.start(), label, m)
-            for label, (_, _, pattern) in SCENARIO_PRINCIPAL.items()
+            for label, (_, _, pattern) in variant.principal.items()
             for m in ti.finditer(pattern)
             if a <= m.start() < b
         )
         for _, label, m in hits:
-            code, where, _ = SCENARIO_PRINCIPAL[label]
+            code, where, _ = variant.principal[label]
             pf = ParsedField.present(code, number(m[1]), ti.lines_for(m.start(), m.end()))
             params.append(ScenarioParam(code, f"第 15 項{case}{where}", pf))
         found = {label for _, label, _ in hits}
         for label in (x for x, cases in PRINCIPAL_CASES.items() if i in cases and x not in found):
-            code, where, _ = SCENARIO_PRINCIPAL[label]
+            code, where, _ = variant.principal[label]
             pf = ParsedField.missing(code, f"第 15 項{case}找不到{label}")
             params.append(ScenarioParam(code, f"第 15 項{case}{where}", pf))
     fields["scenario_params"] = standard_fields.occurrences("scenario_params", params)

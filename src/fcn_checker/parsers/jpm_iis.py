@@ -92,7 +92,8 @@ def body(lines: Sequence[Line]) -> list[Line]:
     return [ln for ln in lines if not jpm.PAGE_MARK.match(ln.text.strip())]
 
 
-def detect(lines: Sequence[Line]) -> DetectionResult:
+def detect(lines: Sequence[Line], en_body: str = jpm.NAME_EN_BODY) -> DetectionResult:
+    """範本辨識（範本規格 §8）；`en_body` 是商品家族的英文名稱（同骨架的 JPM DACN 給自己的，`parsers/jpm_dacn_iis.py`）。"""
     lines = body(lines)
     text = TextIndex(lines).text
     first = squash(lines[0].text) if lines else ""
@@ -101,7 +102,7 @@ def detect(lines: Sequence[Line]) -> DetectionResult:
     for ok, message in (
         (first == TITLE, "第一列不是「中文投資人須知」"),
         (re.match(names, text) is not None, "封面名稱不是「摩根大通…(無擔保)(不保本)」接 JPMorgan 英文名稱"),
-        (squash(jpm.NAME_EN_BODY) in text, f"封面英文名稱沒有「{jpm.NAME_EN_BODY}」"),
+        (squash(en_body) in text, f"封面英文名稱沒有「{en_body}」"),
         (
             all(
                 x in text for x in ("商品種類：", "TDCC商品代號", "受託機構商品代號", "ISIN為", "投資人須知刊印日期：")
