@@ -3,7 +3,7 @@
 名稱、骨架和 BNP FCN（`parsers/bnp.py`）相同，差別在 KO：第一章第 14 項 P 型日期表多一欄「自動提前贖回價格(Automatic Early
 Redemption Price)」，每期一格「即期初價格之N.NN%」、每期固定往下降；第 11 項標的表與第 18 項重印表沒有自動提前贖回價格列。
 讀出沿用 `bnp.read`（標的表宣告拿掉 KO 列），再換掉 KO% 與各標的 KO 價（共用讀法 `parsers/stepdown.py`）。
-沒有樣本的型態（KO 每日觀察、非記憶式、Non-Call ≥ 2、KI 不是期末觀察、單一標的、南非幣以外）判範本不支援。
+沒有樣本的型態（KO 每日觀察、非記憶式、Non-Call ≥ 2、KI 不是期末觀察、單一標的）判範本不支援；計價幣別照 BNP FCN（workflow #659）。
 """
 
 from __future__ import annotations
@@ -20,7 +20,6 @@ from .common import derived
 TEMPLATE_ID = "bnp-zh-stepdown-pd"
 PARSER_VERSION = "1"
 UNSUPPORTED = "BNP FCN_Stepdown 的寫法和範本不同"
-SAMPLED_CURRENCY = "南非幣"  # 只有南非幣樣本（Issue #642：其他幣別轉人工）
 KO_LABEL = dict(bnp_tables.PRICE_LABELS)["ko"]
 
 
@@ -50,7 +49,8 @@ def _ko_terms(table: ParsedField, where: str) -> dict[str, ParsedField]:
 
 def version_problems(ts: bnp.BnpTermSheet) -> list[str]:
     """商品家族標記成立後，現行寫法（範本規格 §4）中不成立的項目，全部列出。讀得到、但不是樣本型態的值（KO 每日觀察、
-    非記憶式、Non-Call ≥ 2、KI 不是期末觀察、單一標的、南非幣以外）在這裡判範本不支援；讀不到的照 BNP FCN 由共用規則轉人工覆核。"""
+    非記憶式、Non-Call ≥ 2、KI 不是期末觀察、單一標的）在這裡判範本不支援；讀不到的照 BNP FCN 由共用規則轉人工覆核。計價幣別
+    不限，照 BNP FCN（workflow #659）。"""
     f, where = ts.fields, ko_where(ts)
     dates = ts.chapter1.label("dates")
     out = []
@@ -74,13 +74,11 @@ def version_problems(ts: bnp.BnpTermSheet) -> list[str]:
     wording = f["ko_wording"]
     if wording.ok and wording.value["type"] != "P":
         out.append(f"{dates}自動提前贖回評價日不是「如下表所列之日期」（KO 每日觀察沒有樣本）")
-    memory, ki, currency, uls = f["ko_memory"], f["ki_type"], f["currency_zh"], f["underlyings"]
+    memory, ki, uls = f["ko_memory"], f["ki_type"], f["underlyings"]
     if memory.ok and memory.value is False:
         out.append(f"{ts.chapter1.label('autocall')}自動提前贖回事件是非記憶式（非記憶式沒有樣本）")
     if ki.ok and ki.value != "AM":
         out.append("觸及生效事件觀察日不是期末評價日（KI 每日、每期觀察與無 KI 沒有樣本）")
-    if currency.ok and currency.value != SAMPLED_CURRENCY:
-        out.append(f"計價幣別是{currency.value}（{SAMPLED_CURRENCY}以外的幣別沒有樣本）")
     if uls.ok and len(uls.value) < 2:
         out.append("單一標的（單一標的沒有樣本）")
     art11 = ts.document.span_lines(ts.chapter1.spans.get("underlying"))
