@@ -9,6 +9,7 @@
 - 受託機構：玉山綜合證券（目前樣本皆同；新版封面標籤有 `受託機構名稱` 與 `受託機構/銷售機構名稱` 兩種）
 - 依據：2026-10-15 對 6 份真實樣本（UB1–UB6）的探勘與開發者凍結清單（Issue #279；作業人員決定不畫螢光、逐項決定）
 - 狀態：已實作（Issue #279：`parsers/ubs.py`、`rules/ubs.py`）
+- FCN_Stepdown：名稱、骨架和本範本相同，商品基本資料八多一張每期 KO 表、價格表沒有 KO 欄，另見 [UBS FCN_Stepdown 範本](ubs-zh-stepdown.md)（`ubs-zh-stepdown-pd`，workflow #641）；本範本的價格表 KO 欄是必要欄
 
 > 真實樣本、擷取文字與比對輸出只放在被 Git 忽略的 `data/`。本文件只記錄版面、錨點與規則；所有數值範例都是虛構的。UB1–UB6 與真實商品代號的對照只存在本機（`data/tmp/ubs/sample_map.txt`）。
 

@@ -137,6 +137,7 @@ SYNTH_SPECS = [
     ("sg_synth", "DacnSpec"),
     ("ubs_synth", "Spec"),
     ("ubs_synth", "DacnSpec"),
+    ("ubs_synth", "StepdownSpec"),
 ]
 
 
