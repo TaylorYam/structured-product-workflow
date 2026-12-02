@@ -7,6 +7,7 @@ import tkinter as tk
 from decimal import Decimal
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,15 +16,15 @@ from fcn_checker.ui import SURFACE
 from order_synth import CONFIG, VALUES, maintenance_draft, maintenance_trades
 from sp_workflow.app import PanelWindow
 from sp_workflow.check_terms import DONE, TO_CONFIRM, CalcLine
-from sp_workflow.manual_check import ManualCheck, ManualCheckReceipt
+from sp_workflow.manual_check import AutocallCorrection, AutocallReceipt, ManualCheck, ManualCheckReceipt
 from sp_workflow.product_export import ExportReceipt
 from sp_workflow.product_record import FIELDS, LISTED, REQUIRED
 from sp_workflow.product_terms import _MISSING_NOTE, Draft, MissingProduct, Receipt, TermsError, draft_from
 from sp_workflow.status import OrderReview
 from sp_workflow.tabs.editor import DIFFERENT_BG, PROBLEM_BG
-from sp_workflow.tabs.manual import ManualCheckForm, correction_text
+from sp_workflow.tabs.manual import AutocallForm, ManualCheckForm, autocall_text, correction_text
 from sp_workflow.trade_rows import CANCEL_NOTE, UNMATCHED_NOTE, TradeRowsDraft
-from sp_workflow.window_actions import Checked, ManualCheckResult, Opened
+from sp_workflow.window_actions import AutocallResult, Checked, ManualCheckResult, Observation, Opened
 from window_synth import HeldBackground, new_window, started, type_into
 
 A_TDCC, B_TDCC, NEW_TDCC = "029199990001", "029199990002", "029199990003"
@@ -583,7 +584,7 @@ def test_maintenance_buttons_left_after_the_removals(master, tmp_path: Path) -> 
         return [str(w.cget("text")) for w in frame.winfo_children() if isinstance(w, ttk.Button)]
 
     assert texts(tab.buttons) == ["檢查", "匯出商品總表…"]
-    assert texts(tab.save_button.master) == ["存檔", "人工核對完成…"]
+    assert texts(tab.save_button.master) == ["存檔", "人工核對完成…", "更正比價日…"]
 
 
 # ---------- 人工核對完成（#527） ----------
@@ -698,3 +699,118 @@ def test_the_manual_check_form_reads_dates_one_per_line_and_vwap_prices(master) 
     form.confirm()
     assert form.error_var.get() == "UL_2 進場價「abc」不是數字" and form.winfo_exists(), "看不懂時視窗不關"
     form.destroy()
+
+
+# ---------- 更正已鎖住商品的比價日（#650） ----------
+
+JAN, APR = dt.date(2027, 1, 15), dt.date(2027, 4, 15)
+
+
+def opened_locked(window: PanelWindow, autocall: dict[int, dt.date | None]):
+    """打開一檔已鎖住的商品，資料庫的比價日是 `autocall`（更正只用到 `Stored` 的 TDCC 與比價日）。"""
+    editor = opened(window, maintenance_draft(OrderReview.LOCKED))
+    window.manual.stored = SimpleNamespace(tdcc=A_TDCC, autocall=autocall)
+    return editor
+
+
+def test_correcting_autocall_dates_is_only_offered_for_locked_products(master, tmp_path: Path) -> None:
+    window = new_window(master, tmp_path)
+    button = window.manual.autocall_button
+    assert str(button.cget("state")) == "disabled", "還沒打開任何一檔"
+
+    opened(window, maintenance_draft())
+    assert str(button.cget("state")) == "disabled", "還沒鎖住的用人工核對完成"
+    opened(window, maintenance_draft(OrderReview.LOCKED))
+    assert str(button.cget("state")) == "normal"
+    assert "更正比價日…" in window.manual.intro_var.get()
+
+
+def test_correcting_autocall_dates_asks_to_save_unsaved_edits_first(master, tmp_path: Path, monkeypatch) -> None:
+    window = new_window(master, tmp_path)
+    errors, forms = [], []
+    monkeypatch.setattr(messagebox, "showerror", lambda title, message, **_: errors.append(message))
+    monkeypatch.setattr(sp_workflow.tabs.manual, "ask_form", forms.append)
+    editor = opened_locked(window, {1: JAN, 2: APR})
+    type_into(editor, "Coupon p.a. (%)", "11")
+
+    window.manual.correct_autocall()
+
+    assert errors == ["有改過、還沒存檔的內容，請先存檔再更正比價日。"] and forms == []
+
+
+def test_correcting_autocall_dates_lists_the_changed_slots_writes_and_reopens(
+    master, tmp_path: Path, monkeypatch, immediate
+) -> None:
+    window = new_window(master, tmp_path, background=immediate, logged_in=True)
+    tab = window.manual
+    entry = AutocallCorrection(A_TDCC, (JAN, None, None, APR), "放錯格")
+    shown, sent, questions, reopened = [], [], [], []
+
+    def ask(form):
+        shown.append((form.dates.get("1.0", "end-1c"), form.opened))
+        form.destroy()
+        return entry
+
+    def correct(settings, found, config):
+        sent.append(found)
+        changes = (("比價日_2", APR, None), ("比價日_4", None, APR))
+        return AutocallResult(AutocallReceipt(A_TDCC, changes, 7), Observation())
+
+    def reopen(settings, tdcc, paths):
+        reopened.append(tdcc)
+        return Opened(maintenance_draft(OrderReview.LOCKED), CONFIG)
+
+    monkeypatch.setattr(sp_workflow.tabs.manual, "ask_form", ask)
+    monkeypatch.setattr(messagebox, "askyesno", lambda title, message, **_: questions.append(message) or True)
+    monkeypatch.setattr(sp_workflow.tabs.manual, "correct_autocall_dates", correct)
+    monkeypatch.setattr(sp_workflow.tabs.manual, "open_product", reopen)
+    opened_locked(window, {1: JAN, 2: APR, 3: None})
+
+    tab.correct_autocall()
+
+    assert shown == [("2027-01-15\n2027-04-15", (JAN, APR))], "帶出資料庫目前的比價日"
+    assert sent == [entry]
+    assert "比價日_2 2027-04-15 → 空白\n比價日_4 空白 → 2027-04-15" in questions[0]
+    assert reopened == [A_TDCC], "重新打開，帶出更正後的比價日"
+    assert tab.status_var.get() == (
+        "已更正 029199990001 的比價日（第 7 次更正）：比價日_2 2027-04-15 → 空白、比價日_4 空白 → 2027-04-15。"
+        "商品維持鎖住，核對結果沒有變。\n比價：這次沒有跑。"
+    )
+
+
+def test_unchanged_autocall_dates_are_not_sent(master, tmp_path: Path, monkeypatch, immediate) -> None:
+    window = new_window(master, tmp_path, background=immediate, logged_in=True)
+    sent, questions = [], []
+    entry = AutocallCorrection(A_TDCC, (JAN, APR))
+    monkeypatch.setattr(sp_workflow.tabs.manual, "ask_form", lambda form: form.destroy() or entry)
+    monkeypatch.setattr(messagebox, "askyesno", lambda *args, **_: questions.append(args) or True)
+    monkeypatch.setattr(sp_workflow.tabs.manual, "correct_autocall_dates", lambda *args: sent.append(args))
+    opened_locked(window, {1: JAN, 2: APR, 3: None})
+
+    window.manual.correct_autocall()
+
+    assert sent == [] and questions == []
+    assert window.manual.status_var.get() == "029199990001 沒有改任何比價日，沒有寫入。"
+
+
+def test_the_autocall_form_shows_blank_periods_as_dashes_and_reads_them_back(master) -> None:
+    form = AutocallForm(master, A_TDCC, autocall=[JAN, None], final=APR, reason="放錯格", seen={"x": 1})
+    assert form.dates.get("1.0", "end-1c") == "2027-01-15\n-"
+    form.dates.insert("end-1c", "\n-\n2027-04-15")
+
+    assert form.read() == AutocallCorrection(A_TDCC, (JAN, None, None, APR), "放錯格", {"x": 1}, (JAN, None))
+    form.dates.insert("end-1c", "\n明天")
+    form.confirm()
+    assert "看不懂" in form.error_var.get() and form.winfo_exists(), "看不懂時視窗不關"
+    form.destroy()
+
+
+def test_the_autocall_result_points_out_an_exited_product_and_its_own_pricing() -> None:
+    receipt = AutocallReceipt(A_TDCC, (("比價日_6", None, APR),), 3, exited="KO 2026-11-18")
+
+    text = autocall_text(AutocallResult(receipt, Observation(error="讀不到交易所假日表，這次沒有比價")))
+
+    assert "比價：沒有跑，讀不到交易所假日表，這次沒有比價。更正已經完成" in text
+    assert text.endswith(
+        "注意：這檔已出場（KO 2026-11-18），不再比價，存續事件不會跟著改；結果和上手通知不同時，到「8 進度」提出異議。"
+    )

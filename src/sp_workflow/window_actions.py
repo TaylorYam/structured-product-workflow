@@ -94,7 +94,14 @@ from sp_workflow.mailbox import (
     save_alias,
     save_person,
 )
-from sp_workflow.manual_check import ManualCheck, ManualCheckReceipt, confirm
+from sp_workflow.manual_check import (
+    AutocallCorrection,
+    AutocallReceipt,
+    ManualCheck,
+    ManualCheckReceipt,
+    confirm,
+    correct_autocall,
+)
 from sp_workflow.market_brief import Brief, BriefReceipt, export_brief, load_brief
 from sp_workflow.observation import ObservationReceipt, observe_all
 from sp_workflow.order_terms import OrderRow, collect_orders
@@ -209,6 +216,14 @@ class ManualCheckResult:
 
     receipt: ManualCheckReceipt
     observation: Observation = Observation()
+
+
+@dataclass(frozen=True)
+class AutocallResult:
+    """已鎖住商品更正比價日（#650）：寫入的結果與之後的比價（沒有改任何格子時沒有比價）。"""
+
+    receipt: AutocallReceipt
+    observation: Observation | None = None
 
 
 @dataclass(frozen=True)
@@ -614,6 +629,19 @@ def manual_check(settings: ConnectionSettings, entry: ManualCheck, config: Impor
         with conn.transaction():
             receipt = confirm(conn, entry)
         return ManualCheckResult(receipt, _observe_after_write(conn, config.calendar))
+
+
+def correct_autocall_dates(
+    settings: ConnectionSettings, entry: AutocallCorrection, config: ImportConfig
+) -> AutocallResult:
+    """已鎖住商品更正比價日（#650）：檢查、寫入並留紀錄（一個 transaction；檢查不過丟 `ManualCheckError`），
+    有改格子時再比價全部。"""
+    with connect(settings) as conn:
+        with conn.transaction():
+            receipt = correct_autocall(conn, entry)
+        if not receipt.saved:
+            return AutocallResult(receipt)
+        return AutocallResult(receipt, _observe_after_write(conn, config.calendar))
 
 
 def export_product_summary(settings: ConnectionSettings, path: Path) -> ExportReceipt:
