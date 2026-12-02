@@ -38,6 +38,7 @@ from .parsers import (
     hsbc_ben_iis,
     hsbc_iis,
     hsbc_super_bull_iis,
+    jpm_dacn_iis,
     jpm_iis,
     ms_ben_iis,
     ms_dacn_iis,
@@ -72,6 +73,7 @@ from .parsers import hsbc as hsbc_parser
 from .parsers import hsbc_ben as hsbc_ben_parser
 from .parsers import hsbc_super_bull as hsbc_sb_parser
 from .parsers import jpm as jpm_parser
+from .parsers import jpm_dacn as jpm_dacn_parser
 from .parsers import ms as ms_parser
 from .parsers import ms_ben as ms_ben_parser
 from .parsers import ms_dacn as ms_dacn_parser
@@ -123,6 +125,8 @@ from .rules import hsbc_ben_iis as hsbc_ben_iis_rules
 from .rules import hsbc_super_bull as hsbc_sb_rules
 from .rules import hsbc_super_bull_iis as hsbc_sb_iis_rules
 from .rules import jpm as jpm_rules
+from .rules import jpm_dacn as jpm_dacn_rules
+from .rules import jpm_dacn_iis as jpm_dacn_iis_rules
 from .rules import jpm_iis as jpm_iis_rules
 from .rules import ms as ms_rules
 from .rules import ms_ben as ms_ben_rules
@@ -590,6 +594,28 @@ JPM = Template(
     ),
 )
 
+# JPM DACN（workflow #643）：JPM FCN 骨架，名稱與第 8 項 N1/N2 區間配息公式不同；排在 JPM FCN 前面（由專到泛，#436）
+JPM_DACN = Template(
+    code=jpm_dacn_rules.ISSUER,
+    template_id=jpm_dacn_parser.TEMPLATE_ID,
+    label="JPM DACN 中文產品說明書",
+    parser_version=jpm_dacn_parser.PARSER_VERSION,
+    not_covered=tuple(jpm_dacn_rules.NOT_COVERED),
+    detect=jpm_dacn_parser.detect,
+    read=jpm_dacn_parser.read,
+    rules=jpm_dacn_rules.run_all,
+    iis=IisTemplate(
+        template_id=jpm_dacn_iis.TEMPLATE_ID,
+        label="JPM DACN 中文投資人須知",
+        parser_version=jpm_dacn_iis.PARSER_VERSION,
+        detect=jpm_dacn_iis.detect,
+        read=jpm_dacn_iis.read,
+        not_covered=(_IIS_SAMPLES,),
+        rules=jpm_dacn_iis_rules.run_all,
+    ),
+    products=frozenset({DACN}),
+)
+
 NOMURA = Template(
     code=nomura_rules.ISSUER,
     template_id=nomura_parser.TEMPLATE_ID,
@@ -972,7 +998,7 @@ REGISTRY: tuple[Issuer, ...] = (
     Issuer(BNP.code, (BNP_DACN, BNP_SUPER_BULL, BNP), reference_fields=bnp_rules.REFERENCE_FIELDS, ratings=True),
     Issuer(SG.code, (SG_DACN, SG_BEN, SG), reference_fields=sg_rules.REFERENCE_FIELDS, ratings=True),
     Issuer(CITI.code, (CITI,), reference_fields=citi_rules.REFERENCE_FIELDS, ratings=True),
-    Issuer(JPM.code, (JPM,), reference_fields=jpm_rules.REFERENCE_FIELDS, ratings=True),
+    Issuer(JPM.code, (JPM_DACN, JPM), reference_fields=jpm_rules.REFERENCE_FIELDS, ratings=True),
     Issuer(NOMURA.code, (NOMURA_DACN, NOMURA), ratings=True),
     Issuer(GS.code, (GS_DACN, GS), reference_fields=gs_rules.REFERENCE_FIELDS, ratings=True),
     Issuer(

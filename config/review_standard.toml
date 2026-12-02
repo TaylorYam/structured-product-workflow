@@ -7,7 +7,7 @@
 # 本檔只放公開的條款文字與日期，不放客戶或交易資料。
 # 規則說明見 docs/checker/rules/review-standard.md。
 
-version = 52
+version = 53
 effective_date = 2026-12-02
 
 [distributor]
@@ -580,6 +580,17 @@ memory_zh = ""
 memory_en = ""
 normalize_zh = ["brackets"]
 # 英文名稱跨行處可能多空白（例：(Non- Principal Protected)），比對時忽略所有空白
+normalize_en = ["whitespace"]
+
+[issuer.jpm.product_names.DACN]
+# JPM DACN 商品名稱（現行版 5 份說明書與投資人須知，2026-12-02 規格，workflow #643）：和 [issuer.jpm.product_name] 只差產品字樣
+# （「固定配息」改「區間配息」、「Fixed Coupon」改「Range Accrual Coupon」）；只有天期與幣別，比對方式同 FCN。
+# 參考條件表 Product 是 DACN 時用這個樣板。
+zh = "摩根大通{tenor}個月{ccy_zh}計價連結股權區間配息可自動提前出場結構型商品(無擔保)(不保本)"
+en = "JPMorgan {tenor}Months {ccy} Link to Equity Securities Callable Range Accrual Coupon Note (Unsecured)(Non-Principal Protected)"
+memory_zh = ""
+memory_en = ""
+normalize_zh = ["brackets"]
 normalize_en = ["whitespace"]
 
 # JPM：封面、第 II 部分 2.(2) 全名；第 I 部分第 3 項簡稱（2026-10-15 確認，Issue #233）；地址不核對。
