@@ -12,7 +12,8 @@
 - KO 降幅（Stepdown、Snowball，#537、ADR 0033）：KO% 每期固定往下降，第 n 期 KO% = KO% − 降幅 ×（n − 1），第 n 期涵蓋
   比價日_{n-1} 之後到比價日_n（含）。P 型在比價日_n、D 型在第 n 期的每一天用第 n 期的 KO 價（進場價 × 當期 KO%，
   half-up 到小數第 4 位；第 1 期用資料庫的 KO 價）；記憶式照舊，標的收盤 ≥ 當天的 KO 價就記住。在庫的原因寫下一次觀察
-  是第幾期、KO 多少；最後一期的 KO% 不大於 0 時待確認。
+  是第幾期、KO 多少；最後一期的 KO% 不大於 0 時待確認。D 型少填期別或最後一個比價日不在天期那一格（比價日_天期）時
+  待確認，不照錯的期數算（#648）。
 - KI：EKI 只在最終比價日，收盤價 < 下限價；AKI 自 Strike date 之後、該標的市場的每個交易日；
   MKI（每期觀察）不比，KI 欄寫「MKI (manual)」，KO 照比、比價狀態照 KO 算；最終比價日沒有 KO 時待確認（#196）。
 - 比價狀態、已比到、原因只講 KO（#196、ADR 0022）：已比到第一個比價日之前、不觀察 KO 的都空白；KI 另寫一欄
@@ -152,6 +153,9 @@ class Terms:
     # 各比價日是第幾期（同 `autocall` 的順序，#537）：比價日欄位第幾格減第一格 + 1，中間空白的期別（例如 BNP 不適用的期別）
     # 照樣算一期；空的時候依順序 1、2、3…
     autocall_periods: tuple[int, ...] = ()
+    # 最後一個比價日在比價日欄位第幾格與天期（#648）：每日觀察＋KO 降幅的最後一格要是天期那一期，否則期數不對
+    last_slot: int | None = None
+    tenor_months: int | None = None
     manual_delivery: bool = False  # 到期跌破執行價時待確認、不自動接股：有上限價的商品（FCN_Star、FCN_OneStar，#538）
 
     @classmethod
@@ -192,6 +196,8 @@ class Terms:
             ko_pct=p["ko_pct"],
             ko_step=p["ko_step_pct"],
             autocall_periods=tuple(slot - first_slot + 1 for slot, _ in filled),
+            last_slot=filled[-1][0] if filled else None,
+            tenor_months=tenor,
             manual_delivery=rule.delivery_needs_review(),
         )
 
@@ -505,7 +511,8 @@ def _ko_price(terms: Terms, u: Underlying, period: int) -> Decimal | None:
 
 
 def _step_problem(terms: Terms) -> str:
-    """有 KO 降幅的商品比價前先確認：要有 KO%，最後一期的 KO% 要大於 0（#537）；沒有問題時空字串。"""
+    """有 KO 降幅的商品比價前先確認：要有 KO%，最後一期的 KO% 要大於 0（#537）；每日觀察要填每一期的結束日、最後一個
+    比價日在天期那一格（比價日_天期），不默默照錯的期數算（#648）。沒有問題時空字串。"""
     if not _stepping(terms) or terms.no_autocall:
         return ""
     if terms.ko_pct is None:
@@ -513,6 +520,12 @@ def _step_problem(terms: Terms) -> str:
     periods = _last_period(terms)
     if terms.ko_type in DAILY_KO_TYPES and len(terms.autocall) < periods:  # 每日觀察要知道每一期從哪天到哪天
         return f"每日觀察的 KO 每期往下降：比價日要填每一期的結束日（應有 {periods} 個，只有 {len(terms.autocall)} 個）"
+    slot, tenor = terms.last_slot, terms.tenor_months
+    if terms.ko_type in DAILY_KO_TYPES and slot is not None and tenor is not None and slot < tenor:  # #648
+        return (
+            f"每日觀察的 KO 每期往下降：最後一個比價日在比價日_{slot}，天期 {tenor} 個月，應在比價日_{tenor}；"
+            "比價日要照期別填每一期的結束日"
+        )
     last_pct = _period_pct(terms, periods)
     assert last_pct is not None
     if last_pct <= 0:

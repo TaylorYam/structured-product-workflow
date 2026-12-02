@@ -297,10 +297,24 @@ def test_on_book_reason_names_the_next_period_ko() -> None:
             {"autocall": (START, FINAL), "autocall_periods": (1, 3)},
             "每日觀察的 KO 每期往下降：比價日要填每一期的結束日（應有 3 個，只有 2 個）",
         ),
+        (  # 人工核對完成依序放在第 1～3 格、天期 6 個月（#648）：最後一期應在比價日_6，不照 3 期算
+            {"last_slot": 3, "tenor_months": 6},
+            "每日觀察的 KO 每期往下降：最後一個比價日在比價日_3，天期 6 個月，應在比價日_6；比價日要照期別填每一期的結束日",
+        ),
     ],
 )
 def test_a_step_that_cannot_work_goes_to_review(changes, reason) -> None:
     assert run(stepping("Daily", **changes), closes()) == Outcome(TO_CONFIRM, reason)
+
+
+def test_the_last_slot_check_only_applies_to_daily_steps() -> None:
+    """#648：最後一個比價日在天期那一格的每日觀察照常比；每期觀察、沒有降幅的不看格子。"""
+    tenor = {"last_slot": 6, "tenor_months": 6}  # 比價日_4～6：第 1～3 期
+    short = {"last_slot": 3, "tenor_months": 6}
+
+    assert run(stepping("Daily", **tenor), closes()).status != TO_CONFIRM
+    assert run(stepping("Period End", **short), closes()).status != TO_CONFIRM
+    assert run(stepping("Daily", step=None, **short), closes()).status != TO_CONFIRM
 
 
 # ---------------------------------------------------------------- KI 與到期
@@ -563,6 +577,8 @@ def test_from_stored_puts_every_column_in_its_place() -> None:
         ko_pct=D(105),
         ko_step=D(3),
         autocall_periods=(1, 3, 4),  # 比價日_2 空白：仍算一期
+        last_slot=4,
+        tenor_months=12,
     )
     later = replace(stored_product("FCN"), autocall={3: START, 4: None, 5: FINAL})  # Non-Call 3：從比價日_3 開始
     assert Terms.from_stored(later).autocall_periods == (1, 3)

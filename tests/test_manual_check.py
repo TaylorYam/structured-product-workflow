@@ -9,6 +9,9 @@ from pathlib import Path
 import pytest
 
 from db_synth import trade, write_daily
+from fcn_checker.backfill import expected_slots
+from fcn_checker.orders.reference import autocall_date_key
+from fcn_checker.standard_fields import AutocallSchedule
 from order_synth import CONFIG, A, order_row
 from sp_workflow.check_terms import DONE, recalculate
 from sp_workflow.daily_import import import_daily
@@ -18,6 +21,7 @@ from sp_workflow.manual_check import (
     RESULT_FILE,
     ManualCheck,
     ManualCheckError,
+    by_period,
     confirm,
     parse_entry,
 )
@@ -25,6 +29,7 @@ from sp_workflow.observation import observe_all
 from sp_workflow.product_store import read
 from sp_workflow.product_terms import drafts_from, write_batch
 from sp_workflow.progress import load_progress
+from sp_workflow.reference_values import sheet_values
 from sp_workflow.status import Pricing, Progress
 from sp_workflow.window_actions import manual_check
 
@@ -46,7 +51,22 @@ def test_unreadable_dates_and_prices_are_all_named() -> None:
     with pytest.raises(OperatorError) as raised:
         parse_entry(A, ISIN, "2027-01-15\n明年", {1: "1,234.5", 2: "abc", 3: " "})
 
-    assert str(raised.value) == "第 2 個比價日「明年」看不懂（寫成 2026-10-21）；UL_2 進場價「abc」不是數字"
+    assert str(raised.value) == (
+        "第 2 個比價日「明年」看不懂（寫成 2026-10-21，沒有比價日的期別寫 -）；UL_2 進場價「abc」不是數字"
+    )
+
+
+def test_a_dash_holds_a_period_without_a_date_and_trailing_dashes_are_dropped() -> None:
+    """#648：照期別輸入，第 n 個是比價日_n；「-」（全形也可）佔住沒有比價日的期別。"""
+    entry = parse_entry(A, ISIN, "2027-01-15\n-\n－\n-\n-\n2027-04-15\n-\n", {})
+
+    assert entry.autocall == (FIRST, None, None, None, None, FINAL)
+    assert parse_entry(A, ISIN, "-\n-", {}).autocall == ()
+
+
+def test_stored_dates_are_shown_by_period() -> None:
+    assert by_period({1: FIRST, 2: None, 6: FINAL, 7: None}) == [FIRST, None, None, None, None, FINAL]
+    assert by_period({1: None}) == [] and by_period({}) == []
 
 
 def test_prices_drop_thousands_separators_and_skip_blanks() -> None:
@@ -228,3 +248,77 @@ def test_a_manually_checked_product_waits_for_mail_on_the_progress_page(pg, tmp_
     (row,) = [r for r in load_progress(pg, CONFIG, dt.date(2026, 11, 9)) if r.tdcc == A]
 
     assert (row.progress, row.reason) == (Progress.TO_MAIL, "")
+
+
+# ---------- 照期別放（#648）：再用資料庫來源核對時比價日對得上 ----------
+
+EMPTY = "-"  # 參考條件表不需要填的比價日
+MONTHLY = (  # 天期 6 個月：每一期的結束日（虛構）
+    dt.date(2026, 11, 16),
+    dt.date(2026, 12, 15),
+    FIRST,
+    dt.date(2027, 2, 16),
+    dt.date(2027, 3, 15),
+    FINAL,
+)
+STEPDOWN = {"Product": "FCN_Stepdown", "KO Step Down (%)": Decimal(2)}
+
+
+@pytest.mark.parametrize(
+    ("changes", "schedule", "typed"),
+    [
+        pytest.param(  # 每日觀察：第一個可提前出場期與最後一期（天期那一期），中間寫 -
+            {},
+            AutocallSchedule("D", 1, 6, {1: MONTHLY[0], 6: FINAL}),
+            f"{MONTHLY[0]}\n-\n-\n-\n-\n{FINAL}",
+            id="daily",
+        ),
+        pytest.param(  # 每期觀察：Non-Call 3，第 3 期起每期都填，前面寫 -
+            {"KO Type": "Period End", "Guaranteed Periods (m)": 3},
+            AutocallSchedule("P", 3, 6, dict(enumerate(MONTHLY, 1))),
+            "-\n-\n" + "\n".join(str(day) for day in MONTHLY[2:]),
+            id="period",
+        ),
+        pytest.param(  # 每日觀察＋KO 每期往下降：每一期的結束日都填
+            STEPDOWN,
+            AutocallSchedule("D", 1, 6, dict(enumerate(MONTHLY, 1)), listed=True),
+            "\n".join(str(day) for day in MONTHLY),
+            id="daily-stepdown",
+        ),
+    ],
+)
+@pytest.mark.db
+def test_dates_entered_by_period_match_the_check_from_the_database(pg, tmp_path, changes, schedule, typed) -> None:
+    """人工核對完成寫進去的比價日，和說明書核對回填的格子（`expected_slots`）一樣：之後用資料庫來源核對不會判不一致。"""
+    ready(pg, tmp_path, **changes)
+
+    confirmed(pg, entry(autocall=parse_entry(A, ISIN, typed, {}).autocall))
+
+    stored = read(pg, A)
+    assert stored is not None and stored.locked_at is not None
+    expected = expected_slots(schedule, 6, EMPTY)
+    assert isinstance(expected, list), expected
+    values = sheet_values(stored, EMPTY)
+    assert [values[autocall_date_key(n)] for n in range(1, 13)] == expected
+    (result,) = [r for r in observe_all(pg, CONFIG.calendar).results if r.tdcc == A]
+    assert result.status != Pricing.TO_CONFIRM, result.reason
+
+
+@pytest.mark.db
+def test_daily_stepdown_without_every_period_end_is_rejected(pg, tmp_path) -> None:
+    """#648：每日觀察＋KO 降幅只填兩個日期（依序在第 1、2 格，或中間用 - 留空）時擋下，什麼都不寫。"""
+    ready(pg, tmp_path, **STEPDOWN)
+    what = "每日觀察的 KO 每期往下降：比價日要填每一期的結束日"
+
+    with pytest.raises(ManualCheckError) as in_order:
+        confirmed(pg, entry(autocall=(MONTHLY[0], FINAL)))
+    with pytest.raises(ManualCheckError) as with_dashes:
+        confirmed(pg, entry(autocall=(MONTHLY[0], None, None, None, None, FINAL)))
+
+    assert in_order.value.problems == (
+        f"{what}，最後一個要放在第 6 期（天期 6 個月），現在在第 2 期；前面沒有比價日的期別寫 -",
+    )
+    assert with_dashes.value.problems == (f"{what}，中間不能用「-」留空（第 2、3、4、5 期空白）",)
+    stored = read(pg, A)
+    assert stored is not None and stored.locked_at is None
+    assert autocall_rows(pg) == []
