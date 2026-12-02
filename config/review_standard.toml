@@ -7,7 +7,7 @@
 # 本檔只放公開的條款文字與日期，不放客戶或交易資料。
 # 規則說明見 docs/checker/rules/review-standard.md。
 
-version = 56
+version = 57
 effective_date = 2026-12-03
 
 [distributor]
@@ -856,6 +856,26 @@ normalize_en = ["whitespace"]
 # Note」，只依天期、幣別；參考條件表 Product 是 Super Bull 時用這個樣板，其他照 [issuer.ca.product_name]。
 zh = "Crédit Agricole CIB Financial Solutions {tenor} 個月{ccy_zh}計價連結表現自動提前出場結構型商品(無擔保) (不保本)"
 en = "Crédit Agricole CIB Financial Solutions {ccy} {tenor}-Month Performance Autocall Note (Unsecured)(Non-principal protected)"
+memory_zh = ""
+memory_en = ""
+normalize_zh = ["brackets"]
+normalize_en = ["whitespace"]
+
+[issuer.ca.product_names.Snowball]
+# CA Snowball 商品名稱（現行版 2 份說明書推得，2026-12-03 規格，workflow #666）：「自動提前出場」（沒有「固定配息」等產品字樣）／
+# 「Classic Autocall Note」，只依天期、幣別；參考條件表 Product 是 Snowball 或 Snowball_Stepdown 時用這個樣板（兩種商品的
+# 名稱相同），佔位符與比對方式同 [issuer.ca.product_name]。
+zh = "Crédit Agricole CIB Financial Solutions {tenor} 個月{ccy_zh}計價自動提前出場結構型商品(無擔保) (不保本)"
+en = "Crédit Agricole CIB Financial Solutions {ccy} {tenor}-Month Classic Autocall Note (Unsecured)(Non-principal protected)"
+memory_zh = ""
+memory_en = ""
+normalize_zh = ["brackets"]
+normalize_en = ["whitespace"]
+
+[issuer.ca.product_names.Snowball_Stepdown]
+# 同 [issuer.ca.product_names.Snowball]（workflow #666）
+zh = "Crédit Agricole CIB Financial Solutions {tenor} 個月{ccy_zh}計價自動提前出場結構型商品(無擔保) (不保本)"
+en = "Crédit Agricole CIB Financial Solutions {ccy} {tenor}-Month Classic Autocall Note (Unsecured)(Non-principal protected)"
 memory_zh = ""
 memory_en = ""
 normalize_zh = ["brackets"]

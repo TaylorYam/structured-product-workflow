@@ -32,6 +32,7 @@ from .parsers import (
     ca_ben_iis,
     ca_dacn_iis,
     ca_iis,
+    ca_snowball_iis,
     ca_super_bull_iis,
     citi_iis,
     dbs_dacn_iis,
@@ -69,6 +70,7 @@ from .parsers import bnp_super_bull as bnp_sb_parser
 from .parsers import ca as ca_parser
 from .parsers import ca_ben as ca_ben_parser
 from .parsers import ca_dacn as ca_dacn_parser
+from .parsers import ca_snowball as ca_snowball_parser
 from .parsers import ca_stepdown as ca_stepdown_parser
 from .parsers import ca_super_bull as ca_sb_parser
 from .parsers import citi as citi_parser
@@ -97,7 +99,7 @@ from .parsers import sg_snowball as sg_snowball_parser
 from .parsers import ubs as ubs_parser
 from .parsers import ubs_dacn as ubs_dacn_parser
 from .parsers import ubs_stepdown as ubs_stepdown_parser
-from .products import BEN, DACN, FCN, FCN_EXPRESS, FCN_STEPDOWN, SNOWBALL, SUPER_BULL
+from .products import BEN, DACN, FCN, FCN_EXPRESS, FCN_STEPDOWN, SNOWBALL, SNOWBALL_STEPDOWN, SUPER_BULL
 from .rules import barc as barc_rules
 from .rules import barc_dacn as barc_dacn_rules
 from .rules import barc_dacn_iis as barc_dacn_iis_rules
@@ -116,6 +118,8 @@ from .rules import ca_ben_iis as ca_ben_iis_rules
 from .rules import ca_dacn as ca_dacn_rules
 from .rules import ca_dacn_iis as ca_dacn_iis_rules
 from .rules import ca_iis as ca_iis_rules
+from .rules import ca_snowball as ca_snowball_rules
+from .rules import ca_snowball_iis as ca_snowball_iis_rules
 from .rules import ca_stepdown as ca_stepdown_rules
 from .rules import ca_super_bull as ca_sb_rules
 from .rules import ca_super_bull_iis as ca_sb_iis_rules
@@ -904,6 +908,29 @@ CA = Template(
     ),
 )
 
+# CA Snowball／Snowball_Stepdown（workflow #666）：名稱「N 個月X計價自動提前出場」／Classic Autocall Note，第 9 項 (a) 五欄
+# KO 表（每期 KO% 往下降、每列一個累積紅利）。兩種商品的文件分不出來，同一個範本（商品種類以參考條件表 Product 為準）
+CA_SNOWBALL = Template(
+    code=ca_snowball_rules.ISSUER,
+    template_id=ca_snowball_parser.TEMPLATE_ID,
+    label="CA Snowball 中文產品說明書",
+    parser_version=ca_snowball_parser.PARSER_VERSION,
+    not_covered=tuple(ca_snowball_rules.NOT_COVERED),
+    detect=ca_snowball_parser.detect,
+    read=ca_snowball_parser.read,
+    rules=ca_snowball_rules.run_all,
+    iis=IisTemplate(
+        template_id=ca_snowball_iis.TEMPLATE_ID,
+        label="CA Snowball 中文投資人須知",
+        parser_version=ca_snowball_iis.PARSER_VERSION,
+        detect=ca_snowball_iis.detect,
+        read=ca_snowball_iis.read,
+        not_covered=(_IIS_SAMPLES,),
+        rules=ca_snowball_iis_rules.run_all,
+    ),
+    products=frozenset({SNOWBALL, SNOWBALL_STEPDOWN}),
+)
+
 # CA DACN（workflow #600）：名稱「區間計息」，依第 9 項 (a) 區間累積配息 x(n/N) 與比配息觸發價的 n 定義辨識，排在
 # Stepdown、BEN、Super Bull、FCN 前面
 CA_DACN = Template(
@@ -1135,11 +1162,11 @@ REGISTRY: tuple[Issuer, ...] = (
     ),
     Issuer(
         CA.code,
-        (CA_DACN, CA_STEPDOWN, CA_BEN, CA_SUPER_BULL, CA),
+        (CA_SNOWBALL, CA_DACN, CA_STEPDOWN, CA_BEN, CA_SUPER_BULL, CA),
         # 只有 DACN 規則讀表上年利率（說明書沒有年利率，workflow #600）；CA FCN 規則不讀
         reference_fields=ca_dacn_rules.REFERENCE_FIELDS,
         ratings=True,
-        # 只對沒有 Non-Call 的 FCN 有作用；DACN、Stepdown、Super Bull、BEN 的 Non-Call ≥ 1，原樣交回
+        # 只對沒有 Non-Call 的 FCN 有作用；Snowball、DACN、Stepdown、Super Bull、BEN 的 Non-Call ≥ 1，原樣交回
         with_calendar=ca_parser.with_calendar,
     ),
     Issuer(BBVA.code, (BBVA,), reference_fields=bbva_rules.REFERENCE_FIELDS, ratings=True),
