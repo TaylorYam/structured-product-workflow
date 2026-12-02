@@ -67,7 +67,7 @@
 | 南非幣以外的幣別 | 照 BNP FCN（Yam 確認寫法相同，workflow #659；`bnp-zh-pd` 的幣別寫法，含境外人民幣版第 10 項後多一項） |
 | 第 11 項標的表仍有 `自動提前贖回價格` 列 | 範本不支援（兩處 KO% 不知道以哪個為準；§4） |
 
-沒有樣本的型態一律判範本不支援（workflow #642「沒有樣本的型態一律轉人工」，同 UBS FCN_Stepdown；待 Yam 確認是否放寬 KI、標的數）。幣別已確認照 BNP FCN（workflow #659）。
+除計價幣別外（照 BNP FCN，workflow #659），沒有樣本的型態一律判範本不支援（workflow #642「沒有樣本的型態一律轉人工」，同 UBS FCN_Stepdown；待 Yam 確認是否放寬 KI、標的數）。
 
 ## 4. 範本辨識
 

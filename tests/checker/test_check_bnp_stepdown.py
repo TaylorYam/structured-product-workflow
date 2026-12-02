@@ -105,6 +105,26 @@ def test_currencies_other_than_zar_pass_like_bnp_fcn(tmp_path, spec, iso):
     assert f"共 {spec.tenor} 期" in rule(ts.report, "field.ko_levels")[0].message
 
 
+USD = StepdownSpec(product_code="082199990041", currency_zh="美元", fx=None)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "edit", "rule_id"),
+    [
+        ({"承作幣別": "JPY"}, None, "field.currency"),
+        ({}, Edit("計價幣別：美元", "計價幣別：日圓", "ts.art5"), "doc.currency_consistency"),
+    ],
+    ids=["sheet-currency", "art5-currency"],
+)
+def test_currency_differences_are_reported_for_non_zar_stepdown(tmp_path, overrides, edit, rule_id):
+    """非南非幣的 Stepdown 也照 BNP FCN 核對幣別（workflow #659）：表上承作幣別和說明書不同、說明書第 5 項計價幣別和其他
+    出處不同 → 不一致，仍由 Stepdown 範本認（不判範本不支援）。"""
+    report = check(tmp_path, USD, edits=[edit] if edit else [], **overrides)
+    assert rule(report, "template.detect")[0].status == S.PASS, problems(report)
+    assert report.template == BNP_STEPDOWN.template_id
+    assert flagged(report, rule_id, S.MISMATCH), problems(report)
+
+
 def test_ko_step_differs_from_sheet(tmp_path):
     report = check(tmp_path, **{"KO降幅(%)": 2.0})
     only(report, STEP_RULES)
