@@ -9,14 +9,14 @@ from decimal import Decimal
 
 import pytest
 
-from fcn_checker.issuers import SG, SG_BEN, SG_SNOWBALL
+from fcn_checker.issuers import SG, SG_BEN, SG_DACN, SG_SNOWBALL
 from fcn_checker.schema import CheckStatus as S
 from harness import field_problems as problems
 from harness import flagged
 from harness import results as rule
 from pdf_writer import Edit
 from reference_synth import REFERENCE_HEADERS, STEPDOWN_HEADERS
-from sg_synth import CHECKS, SNOWBALL_PRODUCT, BenSpec, SnowballSpec, Spec
+from sg_synth import CHECKS, SNOWBALL_PRODUCT, BenSpec, DacnSpec, SnowballSpec, Spec
 
 S0 = SnowballSpec()  # 美元、12 個月、3 檔、Non-Call 1、KO 100% 每期降 2.5、紅利 9.60%、下限價 65%、執行價 72.5%（虛構）
 S1 = SnowballSpec(annual=Decimal("13.80"), step=Decimal("1.5"), ki_pct=Decimal("58.00"), strike=Decimal("66.25"))
@@ -156,10 +156,11 @@ def test_bonus_denominator_other_than_12_goes_to_manual_review(tmp_path):
 
 
 def test_maturity_redemption_must_be_100_plus_bonus(tmp_path):
-    """到期贖回 % = 100% + 紅利 × 期數 ÷ 12；說明書寫錯判不一致（情境二照說明書寫的比例算，金額也跟著不對）；投資人須知
-    的到期贖回 % 和說明書比。"""
+    """到期贖回 % = 100% + 紅利 × 期數 ÷ 12（由樣本推得，SNOW-667-13）：說明書對不上時轉人工覆核、不判不一致（情境二照
+    說明書寫的比例算，情境寫的金額和第 8 項不同 → 不一致）；投資人須知的到期贖回 % 和說明書比。"""
     ts, iis = check_pair(tmp_path, edits=[Edit("每單位面額×109.6000%", "每單位面額×109.5000%", "ts.art8")])
-    only(ts.report, "doc.redemption_pct", "doc.scenario_calculations")
+    only(ts.report, "doc.redemption_pct", "doc.scenario_calculations", status=S.REVIEW_REQUIRED)
+    assert "待 Yam 確認" in rule(ts.report, "doc.redemption_pct")[0].message
     only(iis.report, "doc.redemption_pct")
 
 
@@ -296,8 +297,21 @@ def test_unsampled_variants_go_to_manual_review(tmp_path, spec, word):
         Edit("（記憶式自動提前出場）", "可自動提前出場", "ts.cover"),
         Edit("Basket of Equity Linked Notes", "Fixed Coupon Equity Linked Notes", "ts.cover"),
         Edit("目前預定的評價日與自動提前出場日如下", "目前預定之日期如下", "ts.art12"),
+        Edit("主要給付項目為自動提前出場贖回金額", "主要給付項目為固定配息金額、自動提前出場贖回金額", "ts.art8"),
+        Edit("個月（記憶式自動提前出場）", "個月固定配息（記憶式自動提前出場）", "ts.cover"),
     ],
-    ids=["event", "memory", "maturity", "delivery", "participation", "zh-name", "en-name", "dates"],
+    ids=[
+        "event",
+        "memory",
+        "maturity",
+        "delivery",
+        "participation",
+        "zh-name",
+        "en-name",
+        "dates",
+        "fixed-coupon",
+        "fixed-coupon-name",
+    ],
 )
 def test_other_term_sheet_wording_is_not_supported(tmp_path, edit):
     ts, _ = check_pair(tmp_path, edits=[edit])
@@ -339,9 +353,11 @@ def test_investor_sheet_unknown_currency_word_goes_to_manual_review(tmp_path):
     only(iis.report, "field.currency", status=S.REVIEW_REQUIRED)
 
 
-@pytest.mark.parametrize(("spec", "template"), [(Spec(), SG), (BenSpec(), SG_BEN)], ids=["fcn", "ben"])
+@pytest.mark.parametrize(
+    ("spec", "template"), [(Spec(), SG), (BenSpec(), SG_BEN), (DacnSpec(), SG_DACN)], ids=["fcn", "ben", "dacn"]
+)
 def test_other_sg_families_are_not_claimed(tmp_path, spec, template):
-    """SG FCN、BEN 的說明書與投資人須知不會被認成 Snowball（第 8 項沒有自動提前出場配息率）。"""
+    """SG FCN、BEN、DACN 的說明書與投資人須知不會被認成 Snowball（第 8 項沒有自動提前出場配息率）。"""
     ts, iis = CHECKS.check_pair(tmp_path, spec)
     assert ts.report.template == template.template_id
     assert iis.report.template == template.iis.template_id

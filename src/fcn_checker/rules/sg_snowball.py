@@ -162,7 +162,7 @@ def bonus_formula(ctx: IssuerContext) -> CheckResult:
 
 def maturity(ctx: IssuerContext) -> CheckResult:
     """第 8 項 (1) 到期贖回金額 = 每單位面額 ×(100% + 紅利 × 期數 ÷ 12)，依說明書顯示位數四捨五入（= 最後一期自動提前出場的
-    比例；樣本：12 個月、12 期）。"""
+    比例；樣本：12 個月、12 期）。說明書沒寫這條等式（由 2 份樣本推得，SNOW-667-13）：對不上時轉人工覆核，不判不一致。"""
     f = ctx.ts.f
     pf, bonus, sched = f("maturity_redemption_pct"), f("coupon_pa_pct"), f("autocall_schedule")
     check = kit.doc_check(ctx, "doc.redemption_pct", "maturity_redemption_pct", "第 8 項到期贖回金額", pf, bonus, sched)
@@ -173,8 +173,10 @@ def maturity(ctx: IssuerContext) -> CheckResult:
     return check.compare(
         expected,
         pf.value,
+        fail=S.REVIEW_REQUIRED,
+        reason="document_inconsistent",
         message=f"100% + 紅利 {bonus.value}% × {periods} ÷ {MONTHS_PER_YEAR}",
-        fail_message="（到期贖回比例須等於最後一期自動提前出場的比例）",
+        fail_message="：到期贖回比例和最後一期自動提前出場的比例不同（這條等式由樣本推得，待 Yam 確認），請人工核對",
     )
 
 
