@@ -106,7 +106,7 @@ def test_new_version_swapped_ko_and_strike_header_pcts_are_reported(tmp_path):
 def _unsupported(item) -> None:
     detect = rule(item.report, "template.detect")[0]
     assert (detect.status, detect.reason_code) == (S.REVIEW_REQUIRED, "template_unsupported"), problems(item.report)
-    assert "寫法和舊版、新版都不同" in detect.message and "不能人工放行" in detect.message
+    assert "寫法和舊版、新版" in detect.message and "都不同" in detect.message and "不能人工放行" in detect.message
     assert item.status_label == "不支援的範本版本" and item.release_problem
 
 

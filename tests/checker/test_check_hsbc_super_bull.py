@@ -53,8 +53,19 @@ def swapped(r: dict, a: int, b: int) -> dict:
         ),
         SbSpec(count=2, maxi=True),
         SbSpec(months=(3,), tenor=12, shift=-4),
+        # #640：4 檔樣本的 §18「配息率為」；單一標的樣本的寫法（表內中文日期、表頭另一種拆字、情境不寫「最差表現」）
+        SbSpec(bonus_rate=True, annual=Decimal("11.5000"), ko=Decimal("78.0000"), strike=Decimal("78.0000")),
+        SbSpec(
+            count=1,
+            zh_dates=True,
+            head_split=True,
+            bonus_rate=True,
+            annual=Decimal("9.3000"),
+            ko=Decimal("88.0000"),
+            strike=Decimal("88.0000"),
+        ),
     ],
-    ids=["4UL", "4m-2UL", "2UL-maxi", "12m-early"],
+    ids=["4UL", "4m-2UL", "2UL-maxi", "12m-early", "4UL-bonus-rate", "single"],
 )
 def test_supported_super_bull_pairs_pass_and_fill_compare_dates(tmp_path, spec):
     ts, iis = check_pair(tmp_path, spec)
@@ -147,7 +158,7 @@ def test_other_term_sheet_wording_is_not_supported(tmp_path, edits):
     ts, _ = check_pair(tmp_path, S0, edits=edits)
     detect = rule(ts.report, "template.detect")[0]
     assert (detect.status, detect.reason_code) == (S.REVIEW_REQUIRED, "template_unsupported")
-    assert "寫法和舊版、新版都不同" in detect.message and "不能人工放行" in detect.message
+    assert "寫法和舊版、新版、過渡版都不同" in detect.message and "不能人工放行" in detect.message
     assert ts.status_label == "不支援的範本版本" and ts.release_problem
 
 
@@ -163,14 +174,16 @@ def test_other_investor_sheet_wording_is_not_supported(tmp_path):
 @pytest.mark.parametrize(
     "spec",
     [
-        SbSpec(count=1),
+        SbSpec(version="new", count=1),
+        SbSpec(version="transition", count=1),
         SbSpec(currency_zh="日圓"),
         SbSpec(ko=Decimal("90.0000")),
         SbSpec(months=(2, 4)),
     ],
-    ids=["single", "jpy", "ko-not-strike", "two-decisions"],
+    ids=["single-new", "single-transition", "jpy", "ko-not-strike", "two-decisions"],
 )
 def test_variants_without_samples_need_review(tmp_path, spec):
+    """沒有樣本的型態（核對規則 §3.1）；單一標的只有舊版有樣本（#640），新版、過渡版仍轉人工覆核。"""
     r = check(tmp_path, spec)
     result = rule(r, "doc.template_variant")[0]
     assert (result.status, result.reason_code) == (S.REVIEW_REQUIRED, "template_variant_unverified")
@@ -210,7 +223,7 @@ def test_swapped_ko_and_strike_header_pcts_are_reported(tmp_path):
 
 @pytest.mark.parametrize("pricing", ["開盤價", "收盤價", "VWAP"])
 def test_any_initial_pricing_on_the_sheet_passes(tmp_path, pricing):
-    """期初定價說明書沒寫（範本規格 §4）：開盤、收盤（樣本）與 VWAP（開放、待樣本驗證）都照 HSBC FCN 核對。"""
+    """期初定價說明書沒寫（範本規格 §4）：開盤、收盤、VWAP（樣本，#640）都照 HSBC FCN 核對。"""
     r = check(tmp_path, S0, 期初定價=pricing)
     assert r.status == S.PASS, problems(r)
 
@@ -276,3 +289,44 @@ def test_english_name_prefix_is_not_checked_but_the_rest_is(tmp_path):
 def test_scenario_strike_must_be_the_worst_underlying_strike(tmp_path):
     r = check(tmp_path, S0, edits=[Edit("(130.0000/85.0000)", "(130.0000/86.0000)", "ts.art18")])
     assert flagged(r, "scenario.strike", S.MISMATCH), problems(r)
+
+
+# #640：單一標的與 4 檔樣本的寫法（範本規格 §4.1、§5、§10）。數值虛構，不等於真實樣本
+SINGLE = SbSpec(
+    count=1,
+    zh_dates=True,
+    head_split=True,
+    bonus_rate=True,
+    annual=Decimal("9.3000"),
+    ko=Decimal("88.0000"),
+    strike=Decimal("88.0000"),
+)
+
+
+def test_single_underlying_wording_is_only_for_one_underlying(tmp_path):
+    """情境三股數算式不寫「最差表現」只在 1 檔標的時接受；多檔寫成這樣 → 情境三讀不到，轉人工覆核。"""
+    edit = Edit("每單位面額 × 期末匯率 / 最差表現連結標的執行價", "每單位面額 × 期末匯率 / 連結標的執行價", "ts.art18")
+    r = check(tmp_path, S0, edits=[edit])
+    assert flagged(r, "doc.scenario_calculations", S.REVIEW_REQUIRED), problems(r)
+
+
+@pytest.mark.parametrize(
+    ("where", "old", "new", "rule_id"),
+    [
+        ("ts.art18", "自動提前贖回配息率為9.3000%", "自動提前贖回配息率為9.8000%", "doc.exit_bonus"),
+        ("ts.art18", "在此例中為113 股", "在此例中為114 股", "doc.scenario_calculations"),
+        ("ts.art18", "每單位面額為美元 10,000.00 元", "每單位面額為美元 1,000.00 元", "scenario.params"),
+    ],
+    ids=["bonus-rate", "shares-rounded", "scenario-denomination"],
+)
+def test_single_underlying_difference_is_reported(tmp_path, where, old, new, rule_id):
+    r = check(tmp_path, SINGLE, edits=[Edit(old, new, where)])
+    assert flagged(r, rule_id, S.MISMATCH), problems(r)
+
+
+def test_chinese_table_dates_keep_the_order_check(tmp_path):
+    """提前贖回表日期寫 `YYYY 年M 月D 日`（#640）時，付款日早於決定日照樣報出。"""
+    d, p = SINGLE.ends[0], SINGLE.payments[0]
+    edits = [Edit(f"{p.year} 年{p.month} 月{p.day}", f"{d.year} 年{d.month} 月{d.day}", "ts.art11.ko")]
+    r = check(tmp_path, SINGLE, edits=edits)
+    assert flagged(r, "schedule.observation_order"), problems(r)

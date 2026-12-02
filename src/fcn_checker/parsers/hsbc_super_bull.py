@@ -2,9 +2,10 @@
 （parsers/hsbc.py），先照 FCN 讀出，再改讀 Super Bull 不同的條目（第 11 條沒有配息、四欄提前贖回表、無 KI 與到期公式；
 第 12 條 (1) 價格表欄序；第 16、17 條沒有配息；第 18 條假設與情境一～三）。
 
-支援舊版（自動提前贖回）與新版（自動提前到期，workflow #606）兩版範本，兩版的字樣與表格寫法集中在 `Version`（`OLD`、`NEW`）；
-版本由中文名稱決定，條文特徵要和名稱同一版。認得出是 HSBC Super Bull、但那一版的特徵不齊時辨識交出「不支援的範本版本」
-（範本規格 §1、§8、§11）。
+支援舊版（自動提前贖回）、新版（自動提前到期，workflow #606）與過渡版（名稱與用字是自動提前到期、條文結構同舊版，#640）
+三種寫法，字樣與表格寫法集中在 `Version`（`OLD`、`NEW`、`TRANSITION`）；中文名稱決定是哪一族（自動提前贖回：舊版；自動提前
+到期：新版或過渡版），同一族裡條文特徵全部成立的那一版才支援。認得出是 HSBC Super Bull、但特徵不齊或混用時辨識交出「不支援的
+範本版本」（範本規格 §1、§8、§11、§12）。
 """
 
 from __future__ import annotations
@@ -26,8 +27,8 @@ from .layout import Document, TextIndex
 from .super_bull import Wording, fill_schedule
 
 TEMPLATE_ID = "hsbc-zh-sb-pd"
-PARSER_VERSION = "2"  # 2：支援新版（自動提前到期，workflow #606）
-OLD_VERSION = "HSBC Super Bull 說明書的寫法和舊版、新版都不同"
+PARSER_VERSION = "3"  # 2：新版（自動提前到期，workflow #606）；3：過渡版、舊版寫法差異與單一標的（#640）
+OLD_VERSION = "HSBC Super Bull 說明書的寫法和舊版、新版、過渡版都不同"
 ISSUER_ZH = "香港上海滙豐銀行"
 NAME_EN_MARK = "SuperBullNotes"  # 去空白
 MUL = "[×xX]"
@@ -35,8 +36,8 @@ PCT = r"(\d+(?:\.\d+)?)%"
 CCY = money.CURRENCY
 N = r"([\d,]+(?:\.\d+)?)"
 SN = r"(-?[\d,]+(?:\.\d+)?)"
-SLASH_DATE = r"(\d{4}/\d{1,2}/\d{1,2})"
 ZH_DATE = r"(\d{4}年\d{1,2}月\d{1,2}日)"
+OLD_DATE = r"(\d{4}/\d{1,2}/\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日)"
 STRIKE = rf"執行價為期初股價{MUL}" + PCT
 NO_COUPON_ART16 = "配息資料及其計算公式[:：]本商品不適用"
 MIN_RATE = r"\(1\)最低保證配息率[:：]本商品不適用"
@@ -63,14 +64,20 @@ def _zh_date(s: str) -> dt.date | None:
         return None
 
 
+def _old_date(s: str) -> dt.date | None:
+    """舊版提前贖回表的日期：`YYYY/M/D`，或 `YYYY年M月D日`（單一標的樣本，#640）。"""
+    return _slash_date(s) if "/" in s else _zh_date(s)
+
+
 @dataclass(frozen=True)
 class Version:
     """一版範本的字樣與表格寫法（範本規格 §1；新版 §11）。regex 都是對去空白後的文字。"""
 
-    label: str  # 舊版／新版
+    label: str  # 舊版／新版／過渡版
     term: str  # 自動提前贖回／自動提前到期（錯訊與項目名稱用字）
-    name_mark: str  # 中文名稱的辨識字
+    name_mark: str  # 中文名稱的辨識字（新版、過渡版相同）
     opening: str | None  # 第 11 條開頭句（舊版不檢查）
+    opening_shown: str | None  # 開頭句原文（錯訊用）
     ko_redemption: str  # 第 11 條(1) 給付金額句
     payout: str  # 給付金額的名稱
     table_name: str
@@ -103,15 +110,21 @@ OLD = Version(
     term="自動提前贖回",
     name_mark="自動提前贖回股權連結",
     opening=None,
+    opening_shown=None,
     ko_redemption=rf"支付贖回金額=每單位面額{MUL}\(100%\+自動提前贖回配息\)",
     payout="自動提前贖回金額",
     table_name="第 11 條(1) 提前贖回表",
-    # 擷取文字會把表頭拆開（`自動提前贖回價`／`自動提前贖回`／`自動提前贖`／`贖回價`／`決定日`／`回付款日`）
-    table_head=r"自動提前贖回價自動提前贖回(?:自動提前贖贖回價決定日回付款日|決定日自動提前贖回付款日贖回價)",
-    # 一格一行：自動提前贖回價 %、決定日、付款日、贖回價 %（相鄰數字行之間有 `|`，見 hsbc.ScenarioIndex）
-    table_row=rf"{PCT}\|?{SLASH_DATE}\|{SLASH_DATE}\|?{PCT}",
+    # 擷取文字會把表頭拆開（`自動提前贖回價`／`自動提前贖回`／`自動提前贖`／`贖回價`／`決定日`／`回付款日`；單一標的樣本
+    # `自動提前贖回價`／`自動提前贖回決`／`自動提前贖回`／`贖回價`／`定日`／`付款日`，#640）
+    table_head=(
+        r"自動提前贖回價自動提前贖回"
+        r"(?:自動提前贖贖回價決定日回付款日|決定日自動提前贖回付款日贖回價|決自動提前贖回贖回價定日付款日)"
+    ),
+    # 一格一行：自動提前贖回價 %、決定日、付款日、贖回價 %（相鄰數字行之間有 `|`，見 hsbc.ScenarioIndex）；日期寫
+    # `YYYY/M/D` 或 `YYYY年M月D日`（#640）
+    table_row=rf"{PCT}\|?{OLD_DATE}\|?{OLD_DATE}\|?{PCT}",
     row_order=("ko", "decision", "payment", "redemption"),
-    date=_slash_date,
+    date=_old_date,
     after_table="自動提前贖回事件：",
     redemption_label="贖回價",
     event=(
@@ -140,13 +153,14 @@ OLD = Version(
     ),
     worst=r"最差表現連結標的[（(](.+?)[）)]期末股價為",
     s1_amount=rf"每單位面額{MUL}\(100%\+自動提前贖回配息\)={CCY}{N}{MUL}\(100%\+{PCT}\)={CCY}{N}",
-    bonus_assumed="自動提前贖回配息[為:：]",
+    bonus_assumed="自動提前贖回配息率?[為:：]",  # 「配息率為」：4 檔與單一標的樣本（#640）
 )
 NEW = Version(
     label="新版",
     term="自動提前到期",
     name_mark="自動提前到期股權連結",
     opening=r"本商品主要給付項目為商品到期贖回金額\(或自動提前到期給付金額\)",
+    opening_shown="本商品主要給付項目為商品到期贖回金額(或自動提前到期給付金額)",
     ko_redemption=rf"支付自動提前到期給付金額=每單位面額{MUL}\(100%\+自動提前到期配息\)",
     payout="自動提前到期給付金額",
     table_name="第 11 條(1) 提前到期表",
@@ -186,7 +200,36 @@ NEW = Version(
     s1_amount=rf"每單位面額{MUL}\(100%\+自動提前到期配息\)={CCY}{N}{MUL}\(100%\+{PCT}\)={CCY}{N}",
     bonus_assumed="自動提前到期配息[為:：]",
 )
-VERSIONS = (OLD, NEW)
+# 過渡版（#640；範本規格 §12）：名稱、給付金額句、紅利句、§18 用字同新版（自動提前到期），條文結構同舊版（表的欄序與表頭拆字、
+# 日期 `YYYY/M/D`、事件句在表後、到期公式順序、§12(1) KO 欄在前、沒有 KO% 定義句）
+TRANSITION = replace(
+    OLD,
+    label="過渡版",
+    term="自動提前到期",
+    name_mark=NEW.name_mark,
+    opening=r"本商品主要給付項目為「自動提前到期金額」或「到期贖回金額」",
+    opening_shown="本商品主要給付項目為「自動提前到期金額」或「到期贖回金額」",
+    ko_redemption=NEW.ko_redemption,
+    payout=NEW.payout,
+    table_name="第 11 條(1) 提前到期表",
+    # 表頭拆字：`自動提前到期價`／`自動提前`×3／`到期決定`／`日`／`到期付款`／`日`／`到期給付`／`金額`
+    table_head=r"自動提前到期價自動提前自動提前自動提前到期決定日到期付款日到期給付金額",
+    after_table="自動提前到期事件：",
+    redemption_label="自動提前到期給付金額",
+    event=OLD.event.replace("贖回", "到期"),
+    bonus=NEW.bonus,
+    price_table=replace(
+        OLD.price_table,
+        columns=(price_table.Column("ko", "自動提前到期價"), price_table.Column("strike", "執行價")),
+    ),
+    titles=NEW.titles,
+    # 「最差表現連結標的（假設為甲公司）期末股價為」（情境三「…）的期末股價為」）
+    worst=r"最差表現連結標的[（(](?:假設為)?([^（()）]+)[）)]的?期末股價為",
+    s1_amount=NEW.s1_amount,
+    bonus_assumed="自動提前到期配息率?[為:：]",
+)
+VERSIONS = (OLD, NEW, TRANSITION)
+NAME_VERSIONS = (OLD, NEW)  # 名稱決定的族（過渡版的名稱同新版）
 # HSBC FCN 才有的欄位（配息表、配息期數、每日觀察起日、第 1 期整期配息句）：Super Bull 讀不到，也不交給規則
 FCN_ONLY = ("coupon_table", "coupon_periods", "ko_start", "first_period_full_coupon")
 
@@ -195,9 +238,15 @@ FCN_ONLY = ("coupon_table", "coupon_periods", "ko_start", "first_period_full_cou
 
 
 def version_of(zh: str | None) -> Version | None:
-    """中文名稱（去空白）有哪一版的辨識字；兩版都有或都沒有為 None。"""
-    found = [v for v in VERSIONS if zh and v.name_mark in zh]
+    """中文名稱（去空白）是哪一族：舊版（自動提前贖回）或新版（自動提前到期；過渡版名稱相同）；兩種都有或都沒有為 None。
+    投資人須知只看這一族（過渡版的投資人須知同新版）。"""
+    found = [v for v in NAME_VERSIONS if zh and v.name_mark in zh]
     return found[0] if len(found) == 1 else None
+
+
+def _same_name(v: Version) -> list[Version]:
+    """和 `v` 名稱同一族的各版（新版族：新版、過渡版）。"""
+    return [x for x in VERSIONS if x.name_mark == v.name_mark]
 
 
 def name_problems(zh: str | None, en: str | None) -> list[str]:
@@ -205,7 +254,7 @@ def name_problems(zh: str | None, en: str | None) -> list[str]:
     沒有「固定配息」，英文有 `SuperBull Notes`。"""
     out = []
     if not (zh and zh.startswith(ISSUER_ZH) and version_of(zh) is not None and "固定配息" not in zh):
-        marks = "」或「".join(v.name_mark for v in VERSIONS)
+        marks = "」或「".join(v.name_mark for v in NAME_VERSIONS)
         out.append(f"商品中文名稱不是以「{ISSUER_ZH}」開頭、沒有「{marks}」或有「固定配息」")
     if not (en and NAME_EN_MARK in en):
         out.append("商品英文名稱沒有「SuperBull Notes」")
@@ -221,8 +270,8 @@ def _cover_names(doc: Document) -> tuple[str | None, str | None]:
 
 
 def detect(lines: Sequence[Line]) -> DetectionResult:
-    """範本辨識（範本規格 §8）：HSBC 版面與 Super Bull 名稱（條件 1～3）都成立後，名稱那一版的特徵（條件 4）全部成立才
-    支援；缺任一項 → 不支援的範本版本（錯訊列出那一版缺的特徵）。"""
+    """範本辨識（範本規格 §8）：HSBC 版面與 Super Bull 名稱（條件 1～3）都成立後，名稱那一族裡有一版的特徵（條件 4）全部
+    成立、且第 11 條沒有其他版獨有的寫法才支援；否則 → 不支援的範本版本（錯訊列出最接近那一版缺的特徵）。"""
     doc = hsbc.document(lines)
     cover = TextIndex(doc.before_chapter1()).text
     arts = doc.articles(1)
@@ -239,49 +288,82 @@ def detect(lines: Sequence[Line]) -> DetectionResult:
     failed += name_problems(zh, en)
     if failed:
         return DetectionResult(False, failed, evidence)
-    v = version_of(zh)
-    assert v is not None  # name_problems 已確認名稱是某一版
+    named = version_of(zh)
+    assert named is not None  # name_problems 已確認名稱是某一族
+    articles = _Articles.of(doc)
+    if _article_version(articles, named) is not None:
+        return DetectionResult(True, [], evidence)
+    family = _same_name(named)
+    others = [x for x in VERSIONS if x not in family]
+    if fit := [x for x in others if not articles.missing(x)]:
+        problems = [f"名稱是{named.label}（{named.term}），條文卻是{fit[0].label}（{fit[0].term}）寫法"]
+    else:
+        v = min(family, key=lambda x: len(articles.missing(x)))  # 最接近的那一版（同數取前面的）
+        problems = [f"名稱是{named.label}（{named.term}），但{message}" for message in articles.missing(v)]
+        if mixed := articles.foreign(v):
+            problems.append(f"名稱是{named.label}（{named.term}），第 11 條卻有{mixed[0].label}（{mixed[0].term}）寫法")
+    return DetectionResult(False, problems, evidence, unsupported=OLD_VERSION)
 
-    def text(lns: list[Line]) -> str:
-        return TextIndex(lns).text
 
-    subs11 = doc.subitems(arts.get(11))
-    art11 = text(doc.span_lines(arts.get(11)))
-    s1, s2 = (text(doc.span_lines(subs11.get(k))) for k in (1, 2))
-    art16, art17 = (text(doc.span_lines(arts.get(k))) for k in (16, 17))
+@dataclass(frozen=True)
+class _Articles:
+    """辨識版本用的條文（去空白）：第 11 條全文與 (1)(2)、第 16、17 條。"""
 
-    def missing(x: Version) -> list[str]:
+    art11: str
+    s1: str
+    s2: str
+    art16: str
+    art17: str
+
+    @classmethod
+    def of(cls, doc: Document) -> _Articles:
+        arts = doc.articles(1)
+        subs11 = doc.subitems(arts.get(11))
+
+        def text(lns: list[Line]) -> str:
+            return TextIndex(lns).text
+
+        return cls(
+            text(doc.span_lines(arts.get(11))),
+            *(text(doc.span_lines(subs11.get(k))) for k in (1, 2)),
+            *(text(doc.span_lines(arts.get(k))) for k in (16, 17)),
+        )
+
+    def missing(self, x: Version) -> list[str]:
         """`x` 版的條文特徵缺哪些（範本規格 §8 條件 4）。"""
         features = (
             (
-                x.opening is None or re.search(x.opening, art11) is not None,
-                "第 11 條開頭不是「本商品主要給付項目為商品到期贖回金額(或自動提前到期給付金額)」",
+                x.opening is None or re.search(x.opening, self.art11) is not None,
+                f"第 11 條開頭不是「{x.opening_shown}」",
             ),
             (
-                re.search(x.ko_redemption, s1) is not None,
+                re.search(x.ko_redemption, self.s1) is not None,
                 f"第 11 條(1) {x.payout}不是「每單位面額 × (100% + {x.term}配息)」",
             ),
-            (re.search(x.table_head, s1) is not None, f"{x.table_name}不是{x.label}的四欄表頭"),
-            (re.search(x.maturity_formula, s2) is not None, f"第 11 條(2) 到期公式不是{x.label}寫法"),
-            (re.search(NO_COUPON_ART16, art16) is not None, "第 16 條不是「本商品不適用」"),
-            (all(re.search(p, art17) for p in (MIN_RATE, PARTICIPATION)), "第 17 條 (1)(2) 不是「本商品不適用」"),
+            (re.search(x.table_head, self.s1) is not None, f"{x.table_name}不是{x.label}的四欄表頭"),
+            (re.search(x.maturity_formula, self.s2) is not None, f"第 11 條(2) 到期公式不是{x.label}寫法"),
+            (re.search(NO_COUPON_ART16, self.art16) is not None, "第 16 條不是「本商品不適用」"),
+            (
+                all(re.search(p, self.art17) for p in (MIN_RATE, PARTICIPATION)),
+                "第 17 條 (1)(2) 不是「本商品不適用」",
+            ),
         )
         return [message for ok, message in features if not ok]
 
-    other = NEW if v is OLD else OLD
-    # 另一版獨有的寫法出現在第 11 條 → 兩版混用（範本規格 §8）
-    foreign = [p for p in (other.opening, other.ko_redemption, other.table_head, other.ko_definition) if p]
-    mixed = any(re.search(p, art11) for p in foreign)
-    gaps = missing(v)
-    if not gaps and not mixed:
-        return DetectionResult(True, [], evidence)
-    if not missing(other):
-        problems = [f"名稱是{v.label}（{v.term}），條文卻是{other.label}（{other.term}）寫法"]
-    else:
-        problems = [f"名稱是{v.label}（{v.term}），但{message}" for message in gaps]
-        if mixed:
-            problems.append(f"名稱是{v.label}（{v.term}），第 11 條卻有{other.label}（{other.term}）寫法")
-    return DetectionResult(False, problems, evidence, unsupported=OLD_VERSION)
+    def foreign(self, x: Version) -> list[Version]:
+        """第 11 條出現其他版獨有的寫法（開頭句、給付金額句、表頭、KO% 定義句）→ 混用（範本規格 §8）；回傳是哪幾版。"""
+
+        def marks(y: Version) -> set[str]:
+            return {p for p in (y.opening, y.ko_redemption, y.table_head, y.ko_definition) if p}
+
+        own = marks(x)
+        return [y for y in VERSIONS if y is not x and any(re.search(p, self.art11) for p in marks(y) - own)]
+
+
+def _article_version(articles: _Articles, named: Version) -> Version | None:
+    """名稱那一族裡條文特徵全部成立、且沒有混用其他版寫法的那一版；沒有為 None。"""
+    fit = [x for x in _same_name(named) if not articles.missing(x) and not articles.foreign(x)]
+    return fit[0] if len(fit) == 1 else None
 
 
 # ---------------------------------------------------------------- 第 11 條
@@ -420,6 +502,8 @@ FX_CURRENCY = rf"期末匯率為1({CCY})=({CCY})[\d.]+"
 HEADING = r"情境分析([一二三四五六七八九十]+)\)"
 S2_AMOUNT = rf"每單位面額{MUL}\(最差表現連結標的期末股價/最差表現連結標的執行價\)={CCY}{N}{MUL}\({N}/{N}\)={CCY}{N}"
 S3_SHARES = rf"每單位面額{MUL}期末匯率/最差表現連結標的執行價={CCY}{N}{MUL}{N}/{CCY}{N}={N}股"
+# 單一標的：情境三算式寫「連結標的執行價」，沒有「最差表現」（#640 單一標的樣本）
+S3_SHARES_SINGLE = rf"每單位面額{MUL}期末匯率/(?:最差表現)?連結標的執行價={CCY}{N}{MUL}{N}/{CCY}{N}={N}股"
 S3_WHOLE = r"在此例中為(\d+)股"
 S3_FRACTION = rf"零股數\(即{N}股\)"
 S3_REMAINDER = rf"期末股價{MUL}零股數/期末匯率={CCY}{N}{MUL}{N}/{N}={CCY}{N}"
@@ -473,9 +557,9 @@ class SbScenarios:
         return all(self.titles)
 
 
-def _scenarios(ti: hsbc.ScenarioIndex, v: Version) -> SbScenarios:
+def _scenarios(ti: hsbc.ScenarioIndex, v: Version, single: bool) -> SbScenarios:
     """以標題切出情境一～三（到下一個標題或第 18 條結束）；情境要剛好這三個、依序，標題有各自的辨識字（核對規則 §3.7、
-    §11.2）。"""
+    §11.2）。`single`（價格表只有 1 檔）時情境三股數算式可不寫「最差表現」（#640）。"""
     headings = list(ti.finditer(HEADING))
     if [m[0] for m in headings] != [t for t, _ in v.titles]:
         return SbScenarios(([], [], []))
@@ -506,7 +590,9 @@ def _scenarios(ti: hsbc.ScenarioIndex, v: Version) -> SbScenarios:
     out.best_pnl = find(2, PNL, pnl)
     out.best_annualized = find(2, ANNUALIZED, annualized)
     out.worse_name = find(3, v.worst, lambda m: m[1])
-    out.shares = find(3, S3_SHARES, lambda m: SharesCalc(dec(m[1]), dec(m[2]), dec(m[3]), dec(m[4])))
+    out.shares = find(
+        3, S3_SHARES_SINGLE if single else S3_SHARES, lambda m: SharesCalc(dec(m[1]), dec(m[2]), dec(m[3]), dec(m[4]))
+    )
     out.whole = find(3, S3_WHOLE, lambda m: Decimal(m[1]))
     out.fraction = find(3, S3_FRACTION, lambda m: dec(m[1]))
     out.remainder = find(3, S3_REMAINDER, lambda m: RemainderCalc(dec(m[1]), dec(m[2]), dec(m[3]), dec(m[4])))
@@ -588,7 +674,8 @@ def _article18(fields: dict[str, ParsedField], art18: list[Line], v: Version) ->
     fields["scenario_reprint_table"] = price_table.at(
         "scenario_reprint_table", fields["scenario_table"], v.scenario_table
     )
-    sc = _scenarios(ti, v)
+    prices_ = fields["underlying_prices"]
+    sc = _scenarios(ti, v, single=prices_.ok and len(prices_.value) == 1)
     prices = []
     for n, name, calc in ((2, sc.best_name, sc.best), (3, sc.worse_name, sc.shares)):
         place = f"第 18 條情境分析{'二三'[n - 2]})" + ("到期贖回金額算式的" if n == 2 else "股數算式的")
@@ -630,7 +717,9 @@ def read(lines: Sequence[Line]) -> HsbcSuperBullTermSheet:
     base = hsbc.read(lines)
     doc, fields = base.document, dict(base.fields)
     arts = doc.articles(1)
-    v = version_of(_cover_names(doc)[0]) or OLD  # 辨識已確認是某一版；讀不到名稱時照舊版讀（欄位自然讀不到）
+    named = version_of(_cover_names(doc)[0])
+    # 辨識已確認是某一版；讀不到名稱或條文對不上時照名稱那一族的第一版（再不行照舊版）讀，欄位自然讀不到
+    v = (_article_version(_Articles.of(doc), named) if named else None) or named or OLD
 
     def article(n: int) -> list[Line]:
         return doc.span_lines(arts.get(n))
