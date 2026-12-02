@@ -162,8 +162,11 @@ class SbSpec(Spec):
     是自動提前贖回配息 x%（不年化，同參考條件表 `Coupon p.a. (%)`）；`months` 是提前贖回表各決定日距發行日的月數，
     決定日 = 發行日 + m 個月再加 `shift` 個日曆天，付款日 = 決定日後 5 天，最後評價日 = 發行日 + 天期，到期日 = 其後 5 天；
     Non-Call = 第一個 m。預設照舊版樣本：非記憶式、無 KI、KO% = K% = 85、美元、4 檔、6 個月、第 3 個月決定一次（組合不等於任何真實樣本）。
-    情境以第 1 檔為最差標的：情境二期末股價 = 期初 × `best`%、情境三 = 期初 × `worse`%。`version` 是 `old`（自動提前贖回）
-    或 `new`（自動提前到期，workflow #606；範本規格 §11）。"""
+    情境以第 1 檔為最差標的：情境二期末股價 = 期初 × `best`%、情境三 = 期初 × `worse`%。`version` 是 `old`（自動提前贖回）、
+    `new`（自動提前到期，workflow #606；範本規格 §11）或 `transition`（過渡版：名稱與用字自動提前到期、條文結構同舊版，#640；
+    範本規格 §12）。舊版的寫法差異（#640，範本規格 §4.1、§5）：`zh_dates` 提前贖回表日期寫 `YYYY 年M 月D 日`（付款日的「日」
+    另起一行）、`head_split` 表頭換另一種拆字、`bonus_rate` §18 假設寫 `自動提前贖回配息率為`；1 檔標的時情境句與情境三股數算式
+    不寫「最差表現」（單一標的樣本的寫法）。"""
 
     months: tuple[int, ...] = (3,)
     annual: Decimal = Decimal("6.0000")
@@ -179,6 +182,9 @@ class SbSpec(Spec):
     best: Decimal = Decimal("130")
     worse: Decimal = Decimal("60")
     version: str = "old"
+    zh_dates: bool = False
+    head_split: bool = False
+    bonus_rate: bool = False
 
     def __post_init__(self) -> None:
         self.first_callable = self.months[0]
@@ -189,8 +195,17 @@ class SbSpec(Spec):
         return self.version == "new"
 
     @property
+    def transition(self) -> bool:
+        return self.version == "transition"
+
+    @property
     def term(self) -> str:
-        return "自動提前到期" if self.new else "自動提前贖回"
+        return "自動提前贖回" if self.version == "old" else "自動提前到期"
+
+    @property
+    def single(self) -> bool:
+        """1 檔標的（舊版單一標的樣本的情境寫法，#640）。"""
+        return len(self.underlyings) == 1
 
     @property
     def ends(self) -> list[dt.date]:
@@ -204,7 +219,7 @@ class SbSpec(Spec):
 
     @property
     def name(self):
-        return SB_NAME["zh"][1 if self.new else 0].format(tenor=self.tenor, ccy_zh=self.currency_zh)
+        return SB_NAME["zh"][0 if self.version == "old" else 1].format(tenor=self.tenor, ccy_zh=self.currency_zh)
 
     @property
     def en(self):
@@ -348,7 +363,7 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
         if ben:
             cols = [("執行價", s.strike, x["strike"])]
         elif sb and not s.new:
-            cols = [("自動提前贖回價", s.ko, x["strike"]), ("執行價", s.strike, x["ko"])]
+            cols = [(f"{s.term}價", s.ko, x["strike"]), ("執行價", s.strike, x["ko"])]
         else:
             cols = [("執行價", s.strike, x["strike"]), ("自動提前到期價格", s.ko, x["ko"])]
         if s.ki != "none":
@@ -409,25 +424,40 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
         if s.new:
             sb_new_article11()
             return
-        line("本商品主要給付項目為「自動提前贖回金額」或「到期贖回金額」")
+        t = s.term
+        line(f"本商品主要給付項目為「{t}金額」或「到期贖回金額」")
         sub(1)
-        line("若本商品於任一自動提前贖回決定日發生自動提前贖回事件，發行機構將在該自動提前贖回付款日")
-        line("支付贖回金額 = 每單位面額 × (100% + 自動提前贖回配息)")
+        line(f"若本商品於任一{t}決定日發生{t}事件，發行機構將在該{t}付款日")
+        if s.transition:
+            line("支付自動提前到期給付金額= 每單位面額 × (100% + 自動提前到期配息)")
+            heads = ["自動提前到期價", "自動提前", "自動提前", "自動提前", "到期決定", "日", "到期付款", "日"]
+            heads += ["到期給付", "金額"]
+        else:
+            line("支付贖回金額 = 每單位面額 × (100% + 自動提前贖回配息)")
+            heads = ["自動提前贖回價", "自動提前贖回", "自動提前贖", "贖回價", "決定日", "回付款日"]
+            if s.head_split:  # 單一標的樣本的拆法（#640）
+                heads = ["自動提前贖回價", "自動提前贖回決", "自動提前贖回", "贖回價", "定日", "付款日"]
         w.section = "art11.ko"
-        for t in ["自動提前贖回價", "自動提前贖回", "自動提前贖", "贖回價", "決定日", "回付款日"]:
-            line(t)
+        for h in heads:
+            line(h)
         for end, pay in zip(s.ends[:-1], s.payments[:-1], strict=True):
-            for t in [f"{s.ko:.4f}%", slash(end), slash(pay), f"{100 + s.annual:.4f}%"]:
-                line(t)
+            if s.zh_dates:  # 付款日的「日」另起一行（單一標的樣本，#640）
+                dates = [f"{end.year} 年{end.month} 月{end.day} 日", f"{pay.year} 年{pay.month} 月{pay.day}", "日"]
+            else:
+                dates = [slash(end), slash(pay)]
+            for c in [f"{s.ko:.4f}%", *dates, f"{100 + s.annual:.4f}%"]:
+                line(c)
         w.section = "art11"
-        line(
-            "自動提前贖回事件：若於任一自動提前贖回決定日，所有連結標的之收盤價皆大於或等於其自動提前贖回價，"
-            "則自動提前贖回事件視同發生。"
-        )
-        line("自動提前贖回事件頻率: 每半年一次，自最初評價日開始(含)")
-        line(f"自動提前贖回配息為{s.annual:.4f}%")
+        line(f"{t}事件：若於任一{t}決定日，所有連結標的之收盤價皆大於或等於其{t}價，則{t}事件視同發生。")
+        if s.transition:
+            line("自動提前到期決定頻率:自最初評價日開始(含當日)，每3 個月評價一次。")
+        else:
+            line("自動提前贖回事件頻率: 每半年一次，自最初評價日開始(含)")
+        line(f"{t}配息為{s.annual:.4f}%")
+        if s.transition:
+            line("自動提前到期付款日:為自動提前到期決定日後第3 個貨幣營業日， (參本第一章第15(11)項之定義)。")
         sub(2)
-        line("若本商品於所有自動提前贖回決定日均未發生自動提前贖回事件，則於到期日依下列計算公式給付：")
+        line(f"若本商品於所有{t}決定日均未發生{t}事件，則於到期日依下列計算公式給付：")
         line("(1) 若最差表現之連結標的期末股價小於執行價，以實物給付最差表現連結標的之股份數(簡稱為「連結標的股數」)")
         line("及以現金支付零股部分。")
         line("(2) 若最差表現之連結標的期末股價大於或等於執行價：以現金給付")
@@ -449,7 +479,10 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
             line(f"每單位面額為{ccy} {cash} 元,發行價格為 100.0000%")
             line(f"每單位期初投資金額 = {ccy} {cash} (={denom} × 100.0000%)")
         line(f"期末匯率為1 {ccy} = {ccy} {fx}")
-        line(f"自動提前到期配息：{s.annual:.4f}%" if s.new else f"自動提前贖回配息為{s.annual:.4f}%")
+        if s.new:
+            line(f"自動提前到期配息：{s.annual:.4f}%")
+        else:  # 過渡版與 4 檔、單一標的樣本寫「配息率為」（#640）
+            line(f"{t}配息{'率' if s.transition or s.bonus_rate else ''}為{s.annual:.4f}%")
         table("art18.table", names=False)
         w.section = "art18"
         if s.new:
@@ -470,25 +503,39 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
             )
 
         a1 = (d * (100 + s.annual) / 100).quantize(CENT, ROUND_HALF_UP)
+        # 最差標的的稱呼：單一標的「連結標的」；過渡版名稱前多「假設為」（#640）
+        worst = "連結標的" if s.single else "最差表現連結標的"
+        named = f"{worst}（{'假設為' if s.transition else ''}{ul.name}）"
         if s.new:
             line("情境分析一) 若本商品於第一個自動提前到期決定日，最差表現連結標的之評價等於或大於其自動提前到期價格")
             line(f"1) 最差表現連結標的（{ul.name}）於第一個自動提前到期決定日之評價為{ccy} {s.close(s.best)}")
+        elif s.transition:
+            line(
+                "情境分析一) 若本商品於第一個自動提前到期決定日，籃子中表現最差連結標的之期末股價大於或等於其"
+                "自動提前到期價格，發生自動提前到期事件"
+            )
+            line(
+                f"1) {named}於第一個自動提前到期決定日之期末股價為{ccy} {s.close(s.best)}，高於自動提前到期價{ccy}{k_}"
+            )
         else:
             line(
                 "情境分析一) 於第 1 個自動提前贖回決定日，籃子中表現最差連結標的之期末股價大於或等於其自動提前贖回價格"
             )
-            line(f"1) 最差表現連結標的（{ul.name}）期末股價為{ccy} {s.close(s.best)}，高於自動提前贖回價{ccy}{k_}")
+            line(f"1) {named}期末股價為{ccy} {s.close(s.best)}，高於自動提前贖回價{ccy}{k_}")
         line(f"每單位面額 × (100% + {t}配息)")
         line(f"= {ccy}{cash} × (100% + {s.annual:.4f}%)")
         line(f"= {ccy}{amount(a1)}")
-        pnl(a1, f"2) 每單位投資損益: 每單位面額{'自動提前到期給付金額' if s.new else '自動提前贖回金額'} - ")
+        pnl(a1, f"2) 每單位投資損益: 每單位面額{'自動提前到期給付金額' if s.new else t + '金額'} - ")
         annualized("3)", s.annual * 12 / s.months[0])
 
         p2 = s.close(s.best)
         a2 = (d * p2 / k_).quantize(CENT, ROUND_HALF_UP)
-        lead = "若本商品" if s.new else ""
+        lead = "" if s.version == "old" else "若本商品"
         line(f"情境分析二) {lead}不曾發生任何{t}事件，且於期末評價日籃子中表現最差連結標的之期末股價大於或等於其執行價")
-        line(f"1) 最差表現連結標的（{ul.name}）{of}期末股價為{ccy} {p2}，高於執行價{ccy}{k_}")
+        if s.new:
+            line(f"1) 最差表現連結標的（{ul.name}）{of}期末股價為{ccy} {p2}，高於執行價{ccy}{k_}")
+        else:
+            line(f"1) {'假設籃子中' if s.transition else ''}{named}期末股價為{ccy} {p2}，高於執行價{ccy}{k_}")
         line("每單位面額 × (最差表現連結標的期末股價/最差表現連結標的執行價)")
         line(f"={ccy}{cash} × ({p2}/{k_})")
         line(f"={ccy}{amount(a2)}")
@@ -501,9 +548,13 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
         rest = (p3 * fraction).quantize(CENT, ROUND_HALF_UP)
         value = (p3 * whole + rest).quantize(CENT, ROUND_HALF_UP)
         line(f"情境分析三) {lead}不曾發生任何{t}事件，且於期末評價日籃子中最差表現連結標的期末股價低於執行價")
-        line(f"1) 最差表現連結標的（{ul.name}）{of}期末股價為{ccy} {p3}，低於執行價{ccy} {k_}")
-        line("2) 每單位面額最差表現連結標的實物給付計算方式為：")
-        line("每單位面額 × 期末匯率 / 最差表現連結標的執行價")
+        if s.new:
+            line(f"1) 最差表現連結標的（{ul.name}）{of}期末股價為{ccy} {p3}，低於執行價{ccy} {k_}")
+        else:
+            of3 = "的" if s.transition else ""
+            line(f"1) {'假設籃子中' if s.transition else ''}{named}{of3}期末股價為{ccy} {p3}，低於執行價{ccy} {k_}")
+        line(f"2) 每單位面額{worst}實物給付計算方式為：")
+        line(f"每單位面額 × 期末匯率 / {worst}執行價")
         line(f"= {ccy} {cash} × {fx} / {ccy} {k_}")
         line(f"= {s.shares} 股")
         line(f"將上述數字由小數點後無條件捨去即為交割股數，在此例中為{whole} 股")
@@ -927,13 +978,13 @@ def build_iis_pdf(
         line("9. 投資本金達成保本率之各項條件：不適用，因本商品不保證保本")
         line(f"10. 連結標的資產: {', '.join(names)}")
         line(f"(彭博代碼: {', '.join(tickers)})。")
-        new_sb = isinstance(s, SbSpec) and s.new
+        new_sb = isinstance(s, SbSpec) and s.version != "old"  # 過渡版的投資人須知同新版（#640）
         event = "發行機構得提前贖回之條件" if isinstance(s, SbSpec | BenSpec) and not new_sb else "自動提前到期事件"
         line(f"11. 本商品年期: 如未發生{event}，且投資人持有本商品至到期日，為{s.tenor} 個月")
         line(f"12. 發行日：預定為{zh_date(s.issue_date)}")
         line(f"13. 到期日：如未發生提前贖回之條件，目前表定為{zh_date(s.payments[-1])}。")
         line("14. 開始受理贖回日期：發行日後的次一個預定交易日(並須為台北營業日)")
-        if new_sb:  # 新版沿用 FCN 的句子（投資人須知範本規格 §2、§3）
+        if new_sb:  # 新版、過渡版沿用 FCN 的句子（投資人須知範本規格 §2、§3）
             line("第二 收益分配事項：本商品支付固定配息，有關配息及提前出場計算，請見產品說明書第一章第11 項之說明。")
         elif isinstance(s, SbSpec | BenSpec):  # 沒有配息（投資人須知範本規格 §2）
             line("第二 收益分配事項：請見產品說明書第一章第11 項之說明。")

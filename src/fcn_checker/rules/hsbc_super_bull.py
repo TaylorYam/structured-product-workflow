@@ -2,8 +2,8 @@
 沒有配息、到期公式、價格表表頭 %、情境分析重算。
 
 名稱與幣別沿用 HSBC FCN（rules/hsbc.py）；參考條件表欄位、價格推算、情境價格表與基本假設、審查標準與回填是各上手共用的
-規則。說明書內部規則不讀參考條件表。抓不到或寫法不在範本規格內一律轉人工覆核。舊版、新版（workflow #606）規則相同，錯訊與
-項目名稱用該版的字樣（`HsbcSuperBullTermSheet.version`）；新版另核對 KO% 定義句（`ko_definition`）。
+規則。說明書內部規則不讀參考條件表。抓不到或寫法不在範本規格內一律轉人工覆核。舊版、新版（workflow #606）、過渡版（#640）
+規則相同，錯訊與項目名稱用該版的字樣（`HsbcSuperBullTermSheet.version`）；新版另核對 KO% 定義句（`ko_definition`）。
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import replace
 from decimal import Decimal
 
-from ..parsers.hsbc_super_bull import WORDS, HsbcSuperBullTermSheet, Version
+from ..parsers.hsbc_super_bull import OLD, WORDS, HsbcSuperBullTermSheet, Version
 from ..schema import CheckResult, FieldStatus, Item
 from ..schema import CheckStatus as S
 from . import delivery, hsbc, kit, super_bull
@@ -22,8 +22,8 @@ NOT_COVERED = [
     *(x for x in hsbc.NOT_COVERED if x["rule_id"] not in ("doc.scenario_complex", "doc.scenario_other_annualized")),
     {
         "rule_id": "doc.template_variants",
-        "description": "只支援舊版與新版範本（寫法不同或兩版混用轉人工覆核、不能放行）；單一標的、非美元、KO% ≠ K%、"
-        "多個決定日轉人工覆核（待樣本驗證）",
+        "description": "只支援舊版、新版與過渡版範本（寫法不同或混用轉人工覆核、不能放行）；新版與過渡版單一標的、非美元、"
+        "KO% ≠ K%、多個決定日轉人工覆核（待樣本驗證）",
     },
     {
         "rule_id": "doc.super_bull_skipped",
@@ -49,7 +49,8 @@ def _fixed(ctx: IssuerContext, rid: str, field: str, name: str) -> CheckResult:
 
 
 def scope(ctx: IssuerContext) -> CheckResult:
-    """沒有樣本的型態轉人工覆核（待樣本驗證）：單一標的、承作幣別不是美元、KO% ≠ K%、提前贖回表 2 列以上。"""
+    """沒有樣本的型態轉人工覆核（待樣本驗證）：新版、過渡版單一標的（舊版有樣本，#640）、承作幣別不是美元、KO% ≠ K%、
+    提前贖回表 2 列以上。"""
     f = ctx.ts.f
     uls, cz, ko, strike, table = (f(x) for x in ("underlyings", "currency_zh", "ko_pct", "strike_pct", "ko_table"))
     check = kit.doc_check(
@@ -58,11 +59,11 @@ def scope(ctx: IssuerContext) -> CheckResult:
     if (problem := check.blocked) is not None:
         return problem
     issues = []
-    if len(uls.value) == 1:
-        issues.append("只有 1 檔標的")
+    v = _ts(ctx).version
+    if len(uls.value) == 1 and v is not OLD:
+        issues.append(f"{v.label}只有 1 檔標的")
     if ctx.std.currency_zh_to_iso.get(cz.value) != "USD":
         issues.append(f"計價幣別是{cz.value}")
-    v = _ts(ctx).version
     if ko.value != strike.value:
         issues.append(f"{v.term}價 {ko.value}% 不等於執行價 {strike.value}%")
     if len(table.value) > 1:
