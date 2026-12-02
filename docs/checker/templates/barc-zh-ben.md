@@ -4,7 +4,7 @@
 
 - 範本代號：`barc-zh-ben-pd`
 - 對應投資人須知範本：[`barc-zh-ben-iis`](barc-zh-ben-iis.md)；一檔商品一份說明書＋一份投資人須知（[ADR 0007](../adr/0007-iis-paired-with-term-sheet.md)）
-- 依據：2026-12-02 對 1 對真實樣本（BB01，說明書與投資人須知成對）的探勘與 AGENT 螢光標記（workflow #645）。**開發者與作業人員的螢光標記都先略過（待 Yam 確認）**
+- 依據：2026-12-02 對 1 對真實樣本（BB01，說明書與投資人須知成對）的探勘與 AGENT 螢光標記（workflow #645）。**開發者本人（Yam）與作業人員的螢光標記都先略過（待 Yam 確認）**
 - 狀態：已實作範本辨識（workflow #645）。**只做辨識**（Yam 2026-12-02 決定）：認得出是 Barclays BEN 時一律交「不支援的範本版本」，轉人工、不能人工放行；不讀欄位、沒有核對規則（[核對規則](../rules/barc-ben-check-rules.md)）
 
 > 真實樣本與擷取文字只放在被 Git 忽略的 `data/`。本文件不寫真實數值；樣本代號與真實商品代號的對照只存在本機（`data/tmp/barc_ben_645/sample_map.txt`）。

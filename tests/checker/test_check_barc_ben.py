@@ -39,6 +39,9 @@ def ben_pdf(tmp_path_factory) -> Path:
 
 @pytest.mark.parametrize(("kind", "find"), [("ts", detect), ("iis", detect_iis)])
 def test_ben_documents_are_recognised_and_go_to_manual_review(ben_pdf, kind, find):
+    # 前提：`issuers._detect` 只有「剛好一個」範本交 unsupported 時才報不支援的範本版本。現在 BARC 其他範本對 BEN 文件
+    # 都不交 unsupported；將來 BARC FCN／Stepdown 加了版本辨識而也交 unsupported 時，這裡會變成 template_unknown（一樣轉人工，
+    # 只是錯訊不同），這個測試會先失敗提醒。
     lines = _lines(ben_pdf if kind == "ts" else iis_path(ben_pdf))
     got, result = find(lines)
     assert got is None
