@@ -12,6 +12,10 @@
   （執行價、KI、KO 由進場價乘比例算，比例空白時空白，同更正 VWAP 的算法）都走 `product_terms.backfill`，
   值有改變時 `workflow.backfill_log` 留原值；另記一筆「人工核對」（原因），結果檔欄寫 `RESULT_FILE`。最後鎖住。
 比價由呼叫端接著做（`window_actions.manual_check`）。
+
+已鎖住商品更正比價日（#650，`AutocallCorrection`、`correct_autocall`）：輸入與檢查同上（照期別、期數、順序、
+最終比價日、每日觀察＋KO 降幅期數完整），改了的格子照核對寫回的方式寫入（`backfill`，回填紀錄結果檔欄寫
+`CORRECTION_FILE`），另在 `workflow.term_correction` 留一筆已鎖住的更正（ADR 0014 的紀錄）；商品維持鎖住、核對結果不動。
 傳入的 `conn` 由 `database.connect` 建立，資料表版本已確認（#200），這裡不再檢查。
 """
 
@@ -34,7 +38,7 @@ from sp_workflow.observation import autocall_problem
 from sp_workflow.order_terms import parse_date
 from sp_workflow.product_record import DAILY_KO_TYPES, derived_prices, round_price, same_value
 from sp_workflow.product_store import Stored, locked, read
-from sp_workflow.product_terms import REOPEN, backfill, lock_checked, log_backfill
+from sp_workflow.product_terms import REOPEN, backfill, exited_event, lock_checked, log_backfill, record_terms
 from sp_workflow.status import CheckTerms
 
 if TYPE_CHECKING:
@@ -42,17 +46,18 @@ if TYPE_CHECKING:
 
 RESULT_FILE = "人工核對（人工維護）"  # 回填紀錄的結果檔欄：不是核對結果檔
 LOG_ITEM = "人工核對"  # 回填紀錄的項目：這一筆記原因（新值）
+CORRECTION_FILE = "更正比價日（人工維護）"  # 已鎖住商品更正比價日（#650）的回填紀錄結果檔欄
 BLANK_SLOT = "-"  # 比價日輸入裡佔住空期別的寫法（#648）
 BLANK_SLOTS = frozenset((BLANK_SLOT, "－", "–", "—"))  # 全形與從 Word、Excel 貼來的長破折號也認得
 _ISIN = re.compile(r"[A-Z]{2}[A-Z0-9]{9}[0-9]")
 
 
 class ManualCheckError(OperatorError):
-    """人工核對檢查不過；`problems` 是每一項原因。"""
+    """人工核對（或更正比價日）檢查不過；`problems` 是每一項原因，`outcome` 是開頭說沒做什麼。"""
 
-    def __init__(self, tdcc: str, problems: Sequence[str]) -> None:
+    def __init__(self, tdcc: str, problems: Sequence[str], outcome: str = "沒有鎖住") -> None:
         self.problems = tuple(problems)
-        super().__init__(f"{tdcc} 沒有鎖住：" + "；".join(self.problems))
+        super().__init__(f"{tdcc} {outcome}：" + "；".join(self.problems))
 
 
 @dataclass(frozen=True)
@@ -97,6 +102,23 @@ def parse_entry(
     """視窗打的字 → `ManualCheck`。比價日以換行、逗號、頓號或空白分開，照期別：第 n 個是比價日_n，「-」佔住沒有
     比價日的期別（#648）、最後面的「-」不算；看不懂的丟 `OperatorError`（全部列出）。
     格式以外的檢查（期數、順序、最終比價日、ISIN）在 `problems`。"""
+    days, found = _parse_dates(dates)
+    initial: dict[int, Decimal] = {}
+    for seq, text in prices.items():
+        cleaned = text.replace(",", "").strip()
+        if not cleaned:
+            continue
+        try:
+            initial[seq] = round_price(Decimal(cleaned))  # 同核對條件算的進場價，取到小數第 4 位
+        except ArithmeticError:
+            found.append(f"UL_{seq} 進場價「{text.strip()}」不是數字")
+    if found:
+        raise OperatorError("；".join(found))
+    return ManualCheck(tdcc, isin.strip().upper(), days, initial, reason.strip(), seen)
+
+
+def _parse_dates(dates: str) -> tuple[tuple[dt.date | None, ...], list[str]]:
+    """比價日的輸入 → (照期別的日期, 看不懂的說明)；「-」是 None，最後面的「-」不算。"""
     found: list[str] = []
     days: list[dt.date | None] = []
     for n, text in enumerate((t for t in re.split(r"[\s,，、;；]+", dates) if t), 1):
@@ -109,18 +131,7 @@ def parse_entry(
             found.append(f"第 {n} 個比價日「{text}」看不懂（寫成 2026-10-21，沒有比價日的期別寫 -）")
     while days and days[-1] is None:
         days.pop()
-    initial: dict[int, Decimal] = {}
-    for seq, text in prices.items():
-        cleaned = text.replace(",", "").strip()
-        if not cleaned:
-            continue
-        try:
-            initial[seq] = round_price(Decimal(cleaned))  # 同核對條件算的進場價，取到小數第 4 位
-        except ArithmeticError:
-            found.append(f"UL_{seq} 進場價「{text.strip()}」不是數字")
-    if found:
-        raise OperatorError("；".join(found))
-    return ManualCheck(tdcc, isin.strip().upper(), tuple(days), initial, reason.strip(), seen)
+    return tuple(days), found
 
 
 def needs_initial(stored: Stored) -> tuple[tuple[int, str], ...]:
@@ -225,3 +236,99 @@ def _vwap_prices(stored: Stored, seq: int, initial: Decimal) -> list[tuple[Targe
     strike, ki, ko = derived_prices(initial, p["strike_pct"], p["ki_pct"], p["ko_pct"], p["barrier_type"])
     derived = {"initial": initial, "strike": strike, "ki": ki, "ko": ko}
     return [(UnderlyingPrice(seq, f.key), derived[f.key], f"UL_{seq}_{f.header}") for f in PRICE_FIELDS]
+
+
+# ---------- 已鎖住商品更正比價日（#650） ----------
+
+
+@dataclass(frozen=True)
+class AutocallCorrection:
+    """已鎖住商品的比價日更正。`autocall` 同 `ManualCheck.autocall`（照期別，None 是空白的期別）；
+    `seen` 是畫面打開時資料庫的條件（`Draft.stored`），`seen_autocall` 是打開時的比價日（`by_period`）：
+    和現在不同時不寫（同人工維護存檔）。"""
+
+    tdcc: str
+    autocall: tuple[dt.date | None, ...]
+    reason: str = ""
+    seen: Mapping[str, object] | None = None
+    seen_autocall: tuple[dt.date | None, ...] | None = None
+
+
+@dataclass(frozen=True)
+class AutocallReceipt:
+    """更正比價日的結果：改了的格子（項目, 更正前, 更正後）與紀錄編號；沒有改任何格子時兩個都空（沒有寫入）。
+    `exited` 是已出場商品最新的存續事件（同 `Receipt.exited`，#169），還沒出場時空字串。"""
+
+    tdcc: str
+    changes: tuple[tuple[str, dt.date | None, dt.date | None], ...] = ()
+    correction_id: int | None = None
+    exited: str = ""
+
+    @property
+    def saved(self) -> bool:
+        return self.correction_id is not None
+
+
+def parse_correction(
+    tdcc: str,
+    dates: str,
+    reason: str = "",
+    seen: Mapping[str, object] | None = None,
+    seen_autocall: Sequence[dt.date | None] | None = None,
+) -> AutocallCorrection:
+    """視窗打的字 → `AutocallCorrection`；比價日的寫法同 `parse_entry`，看不懂的丟 `OperatorError`。"""
+    days, found = _parse_dates(dates)
+    if found:
+        raise OperatorError("；".join(found))
+    opened = None if seen_autocall is None else tuple(seen_autocall)
+    return AutocallCorrection(tdcc, days, reason.strip(), seen, opened)
+
+
+def slot_changes(
+    before: Mapping[int, dt.date | None], autocall: Sequence[dt.date | None]
+) -> list[tuple[str, dt.date | None, dt.date | None]]:
+    """比價日_1～12 哪幾格改了：[(比價日_n, 更正前, 更正後)]；`before` 是資料庫的比價日（格 → 日期）。"""
+    after = (*autocall, *([None] * (SLOTS - len(autocall))))
+    return [
+        (f"比價日_{slot}", before.get(slot), day)
+        for slot, day in enumerate(after, 1)
+        if not same_value(before.get(slot), day)
+    ]
+
+
+def correction_problems(stored: Stored | None, entry: AutocallCorrection) -> list[str]:
+    """更正比價日前的檢查；沒有問題時空的。"""
+    if stored is None:
+        return ["資料庫沒有這檔的商品條件"]
+    if not locked(stored):
+        return [f"還沒鎖住（還沒核對通過），比價日由核對或「人工核對完成…」寫入；{REOPEN}"]
+    seen = entry.seen
+    if seen is not None and any(not same_value(stored.fields[name], seen.get(name)) for name in stored.fields):
+        return [f"資料庫裡這檔的條件在打開之後改過了，{REOPEN}"]
+    if entry.seen_autocall is not None and tuple(by_period(stored.autocall or {})) != entry.seen_autocall:
+        return [f"資料庫裡這檔的比價日在打開之後改過了，{REOPEN}"]
+    found = _autocall_problems(entry.autocall, stored.columns["final_valuation_date"])
+    return found + _step_problems(entry.autocall, stored.columns)
+
+
+def correct_autocall(
+    conn: psycopg.Connection, entry: AutocallCorrection, *, user: str | None = None
+) -> AutocallReceipt:
+    """已鎖住商品更正比價日（#650）：檢查後寫入改了的格子，回填紀錄留原值，`workflow.term_correction` 留一筆；
+    檢查不過丟 `ManualCheckError`（什麼都不寫）。沒有改任何格子時不寫入。商品維持鎖住、核對結果不動。
+    在呼叫端的 transaction 裡執行。"""
+    require_in_transaction(conn)
+    stored = read(conn, entry.tdcc, lock=True)  # 和商品條件寫入、核對寫回共用同一把鎖
+    found = correction_problems(stored, entry)
+    if found:
+        raise ManualCheckError(entry.tdcc, found, "沒有更正比價日")
+    assert stored is not None
+    changes = slot_changes(stored.autocall or {}, entry.autocall)
+    if not changes:
+        return AutocallReceipt(entry.tdcc)
+    user = user or getpass.getuser()
+    slots = {f"比價日_{slot.slot}": slot for slot in AUTOCALL_SLOTS}
+    for item, _before, after in changes:
+        backfill(conn, entry.tdcc, slots[item], after, item=item, result_file=CORRECTION_FILE, user=user)
+    correction_id = record_terms(conn, entry.tdcc, changes, stored.columns, locked=True, reason=entry.reason, user=user)
+    return AutocallReceipt(entry.tdcc, tuple(changes), correction_id, exited_event(conn, entry.tdcc))

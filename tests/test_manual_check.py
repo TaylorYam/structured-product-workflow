@@ -17,13 +17,18 @@ from sp_workflow.check_terms import DONE, recalculate
 from sp_workflow.daily_import import import_daily
 from sp_workflow.database import OperatorError
 from sp_workflow.manual_check import (
+    CORRECTION_FILE,
     LOG_ITEM,
     RESULT_FILE,
+    AutocallCorrection,
     ManualCheck,
     ManualCheckError,
     by_period,
     confirm,
+    correct_autocall,
+    parse_correction,
     parse_entry,
+    slot_changes,
 )
 from sp_workflow.observation import observe_all
 from sp_workflow.product_store import read
@@ -31,7 +36,7 @@ from sp_workflow.product_terms import drafts_from, write_batch
 from sp_workflow.progress import load_progress
 from sp_workflow.reference_values import sheet_values
 from sp_workflow.status import Pricing, Progress
-from sp_workflow.window_actions import manual_check
+from sp_workflow.window_actions import correct_autocall_dates, manual_check
 
 ISIN = "XS1234567890"
 FINAL = dt.date(2027, 4, 15)  # order_synth 的 Final valuation date
@@ -322,3 +327,166 @@ def test_daily_stepdown_without_every_period_end_is_rejected(pg, tmp_path) -> No
     stored = read(pg, A)
     assert stored is not None and stored.locked_at is None
     assert autocall_rows(pg) == []
+
+
+# ---------- 已鎖住商品更正比價日（#650） ----------
+
+
+def test_corrections_read_dates_by_period_like_the_manual_check() -> None:
+    entry = parse_correction(A, "-\n2027-01-15\n-\n2027-04-15\n-", " 放錯格 ", {"x": 1}, [FIRST, FINAL])
+
+    assert entry == AutocallCorrection(A, (None, FIRST, None, FINAL), "放錯格", {"x": 1}, (FIRST, FINAL))
+    with pytest.raises(OperatorError, match="第 2 個比價日「下個月」看不懂"):
+        parse_correction(A, "2027-01-15\n下個月")
+
+
+def test_slot_changes_list_every_slot_that_differs() -> None:
+    before = {1: FIRST, 2: FINAL, 3: None}
+
+    assert slot_changes(before, (FIRST, None, None, None, None, FINAL)) == [
+        ("比價日_2", FINAL, None),
+        ("比價日_6", None, FINAL),
+    ]
+    assert slot_changes(before, (FIRST, FINAL)) == [], "沒寫的期別和空白的格子一樣"
+
+
+def old_layout(pg, tmp_path: Path) -> None:
+    """#648 以前的放法寫進去、已鎖住：每日觀察＋KO 降幅只有第 1、2 格（第一個可提前出場日、最終比價日）。"""
+    ready(pg, tmp_path, **STEPDOWN)
+    confirmed(pg, entry(autocall=MONTHLY))
+    pg.execute("UPDATE workflow.autocall_date SET value = NULL WHERE tdcc = %s AND slot > 1", (A,))
+    pg.execute("UPDATE workflow.autocall_date SET value = %s WHERE tdcc = %s AND slot = 2", (FINAL, A))
+
+
+def correction(pg, **changes) -> AutocallCorrection:
+    """打開時的條件與比價日（同人工維護打開），`changes` 改輸入。"""
+    stored = read(pg, A)
+    assert stored is not None
+    values = {
+        "tdcc": A,
+        "autocall": MONTHLY,
+        "reason": "舊放法放錯格",
+        "seen": dict(stored.fields),
+        "seen_autocall": tuple(by_period(stored.autocall or {})),
+    }
+    return AutocallCorrection(**{**values, **changes})
+
+
+def corrected(pg, found: AutocallCorrection):
+    with pg.transaction():
+        return correct_autocall(pg, found, user="operator1")
+
+
+@pytest.mark.db
+def test_correcting_a_locked_products_dates_lets_observation_run_again(pg, pg_settings, tmp_path, monkeypatch) -> None:
+    """已鎖住、比價日放錯格的每日觀察＋KO 降幅：比價待確認；照期別更正後比價正常，紀錄留更正前後。"""
+    monkeypatch.setattr("getpass.getuser", lambda: "operator1")
+    old_layout(pg, tmp_path)
+    (before,) = [r for r in observe_all(pg, CONFIG.calendar).results if r.tdcc == A]
+    assert before.status == Pricing.TO_CONFIRM and "應在比價日_6" in before.reason
+    locked_at = read(pg, A).locked_at
+
+    result = correct_autocall_dates(pg_settings, correction(pg), CONFIG)
+
+    receipt = result.receipt
+    assert receipt.saved and receipt.exited == ""
+    assert receipt.changes == (
+        ("比價日_2", FINAL, MONTHLY[1]),
+        *((f"比價日_{n}", None, MONTHLY[n - 1]) for n in (3, 4, 5, 6)),
+    )
+    stored = read(pg, A)
+    assert stored is not None and stored.locked_at == locked_at, "商品維持鎖住"
+    assert autocall_rows(pg) == [*enumerate(MONTHLY, 1), *((n, None) for n in range(7, 13))]
+    assert result.observation is not None and result.observation.receipt is not None
+    (after,) = [r for r in result.observation.receipt.results if r.tdcc == A]
+    assert after.status != Pricing.TO_CONFIRM, after.reason
+    logs = pg.execute(
+        "SELECT item, old_value, new_value, result_file, written_by FROM workflow.backfill_log"
+        " WHERE tdcc = %s AND result_file = %s ORDER BY log_id",
+        (A, CORRECTION_FILE),
+    ).fetchall()
+    assert logs[0] == ("比價日_2", str(FINAL), str(MONTHLY[1]), CORRECTION_FILE, "operator1")
+    assert [row[0] for row in logs] == [f"比價日_{n}" for n in (2, 3, 4, 5, 6)]
+    ((reason, changes, previous, locked),) = pg.execute(
+        "SELECT reason, changes, previous, locked FROM workflow.term_correction WHERE tdcc = %s", (A,)
+    ).fetchall()
+    assert (reason, locked) == ("舊放法放錯格", True)
+    assert changes[0] == ["比價日_2", str(FINAL), str(MONTHLY[1])] and len(changes) == 5
+    assert previous["final_valuation_date"] == str(FINAL), "更正前的商品欄位"
+    expected = expected_slots(AutocallSchedule("D", 1, 6, dict(enumerate(MONTHLY, 1)), listed=True), 6, EMPTY)
+    values = sheet_values(stored, EMPTY)
+    assert [values[autocall_date_key(n)] for n in range(1, 13)] == expected, "和說明書核對回填的格子一樣"
+
+
+@pytest.mark.db
+def test_a_correction_is_checked_like_the_manual_check_and_writes_nothing_when_it_fails(pg, tmp_path) -> None:
+    old_layout(pg, tmp_path)
+    what = "每日觀察的 KO 每期往下降：比價日要從第一個可提前出場期起填每一期的結束日"
+
+    with pytest.raises(ManualCheckError) as gaps:
+        corrected(pg, correction(pg, autocall=(MONTHLY[0], None, None, None, None, FINAL)))
+    with pytest.raises(ManualCheckError) as wrong_final:
+        corrected(pg, correction(pg, autocall=MONTHLY[:5]))
+
+    assert gaps.value.problems == (f"{what}，中間不能用「-」留空（第 2、3、4、5 期空白）",)
+    assert str(gaps.value).startswith(f"{A} 沒有更正比價日：")
+    assert wrong_final.value.problems[0] == f"最後一個比價日 {MONTHLY[4]} 和最終比價日 {FINAL} 不同"
+    assert autocall_rows(pg)[:2] == [(1, MONTHLY[0]), (2, FINAL)]
+    assert pg.execute("SELECT count(*) FROM workflow.term_correction").fetchone() == (0,)
+
+
+@pytest.mark.db
+def test_unlocked_products_use_the_manual_check_instead(pg, tmp_path) -> None:
+    ready(pg, tmp_path)
+
+    with pytest.raises(ManualCheckError) as raised:
+        corrected(pg, correction(pg, autocall=(FIRST, FINAL)))
+
+    assert raised.value.problems == (
+        "還沒鎖住（還沒核對通過），比價日由核對或「人工核對完成…」寫入；請再按一次「打開」重讀這一檔",
+    )
+    assert autocall_rows(pg) == []
+
+
+@pytest.mark.db
+def test_unchanged_dates_write_nothing_and_skip_observation(pg, pg_settings, tmp_path) -> None:
+    old_layout(pg, tmp_path)
+    corrected(pg, correction(pg))
+
+    result = correct_autocall_dates(pg_settings, correction(pg), CONFIG)
+
+    assert not result.receipt.saved and result.receipt.changes == () and result.observation is None
+    assert pg.execute("SELECT count(*) FROM workflow.term_correction").fetchone() == (1,), "只有第一次的更正"
+
+
+@pytest.mark.db
+def test_dates_or_terms_changed_after_opening_are_not_written(pg, tmp_path) -> None:
+    old_layout(pg, tmp_path)
+    opened = correction(pg)
+    pg.execute("UPDATE workflow.autocall_date SET value = %s WHERE tdcc = %s AND slot = 3", (MONTHLY[2], A))
+
+    with pytest.raises(ManualCheckError) as dates:
+        corrected(pg, opened)
+    opened = correction(pg)
+    pg.execute("UPDATE workflow.product SET coupon_pct = 11 WHERE tdcc = %s", (A,))
+    with pytest.raises(ManualCheckError) as terms:
+        corrected(pg, opened)
+
+    assert dates.value.problems == ("資料庫裡這檔的比價日在打開之後改過了，請再按一次「打開」重讀這一檔",)
+    assert terms.value.problems == ("資料庫裡這檔的條件在打開之後改過了，請再按一次「打開」重讀這一檔",)
+    assert pg.execute("SELECT count(*) FROM workflow.term_correction").fetchone() == (0,)
+
+
+@pytest.mark.db
+def test_correcting_an_exited_products_dates_points_out_the_event_stays(pg, tmp_path) -> None:
+    """已出場的商品（#169）：照樣更正，結果寫出存續事件不會跟著改（不重新比這檔）。"""
+    old_layout(pg, tmp_path)
+    pg.execute(
+        "INSERT INTO workflow.product_event (tdcc, event, event_date, source, recorded_by)"
+        " VALUES (%s, 'KO', '2026-11-18', '比價', 'tester')",
+        (A,),
+    )
+
+    receipt = corrected(pg, correction(pg))
+
+    assert receipt.saved and receipt.exited == "KO 2026-11-18"
