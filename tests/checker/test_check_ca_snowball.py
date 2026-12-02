@@ -22,13 +22,16 @@ from ca_synth import (
     build_pdf,
     row,
 )
+from fcn_checker import standard_fields
 from fcn_checker.issuers import CA, CA_BEN, CA_DACN, CA_SNOWBALL, CA_STEPDOWN, CA_SUPER_BULL
+from fcn_checker.rules import reference
 from fcn_checker.schema import CheckStatus as S
 from harness import check_all, flagged, iis_path
 from harness import field_problems as problems
 from harness import results as rule
 from pdf_writer import Edit
 from reference_synth import STEPDOWN_HEADERS, build_reference_sheet, price
+from rule_fixtures import context, term_sheet
 
 S0 = SnowSpec()  # Snowball_Stepdown：3 檔美元、12 個月、K 70%、KI 期末 60%、KO 100% 每期降 2、年化紅利 9.60%
 SNOWBALL = SnowSpec(product=SNOWBALL_PRODUCT, step_cell=2.0)  # Snowball 表上有降幅
@@ -102,10 +105,36 @@ def test_blank_snowball_stepdown_step_needs_review(tmp_path):
     assert statuses(r, "field.ko_levels") == {S.REVIEW_REQUIRED}
 
 
-def test_negative_snowball_step_needs_review(tmp_path):
-    r = check(tmp_path, SnowSpec(product=SNOWBALL_PRODUCT), **{"KO降幅(%)": -1.0})
+def test_zero_snowball_step_is_no_step_down(tmp_path):
+    """Snowball 表上降幅 0 和空白一樣是不降：說明書每期降 → 降幅與每期 KO% 都不一致（期望值 0）。"""
+    r = check(tmp_path, SnowSpec(product=SNOWBALL_PRODUCT), **{"KO降幅(%)": 0.0})
+    step = rule(r, "field.ko_step_pct")[0]
+    assert (step.status, step.expected) == (S.MISMATCH, Decimal("0.0000"))
+    assert statuses(r, "field.ko_levels") == {S.MISMATCH}
+
+
+@pytest.mark.parametrize("cell", [-1.0, "abc"], ids=["negative", "text"])
+def test_invalid_snowball_step_needs_review(tmp_path, cell):
+    r = check(tmp_path, SnowSpec(product=SNOWBALL_PRODUCT), **{"KO降幅(%)": cell})
     assert rule(r, "field.ko_step_pct")[0].reason_code == "order_invalid"
-    assert statuses(r, "field.ko_levels") == {S.REVIEW_REQUIRED}
+    assert statuses(r, "field.ko_step_pct") == statuses(r, "field.ko_levels") == {S.REVIEW_REQUIRED}
+
+
+@pytest.mark.parametrize("spec", [S0, SNOWBALL], ids=["stepdown", "snowball"])
+def test_sheet_without_ko_step_column_needs_review(tmp_path, spec):
+    r = check(tmp_path, spec, headers=[h for h in STEPDOWN_HEADERS if h != "KO降幅(%)"])
+    assert rule(r, "field.ko_step_pct")[0].reason_code == "order_missing"
+    assert statuses(r, "field.ko_step_pct") == statuses(r, "field.ko_levels") == {S.REVIEW_REQUIRED}
+
+
+@pytest.mark.parametrize("product", [SNOWBALL_PRODUCT, "FCN"])
+def test_ko_step_is_silent_when_the_template_has_no_step(product):
+    """共用 `reference.ko_step`：說明書範本本身沒有降幅（`ko_step_pct` 不適用）的 Snowball 不產生結果；FCN 也不產生結果。
+    Snowball_Stepdown 一定要有降幅，同樣讀出時仍要核對（轉人工）。"""
+    ts = term_sheet(ko_step_pct=standard_fields.absent("ko_step_pct", "KO 降幅"), ko_levels=())
+    assert reference.ko_step(context(ts, "CA", product=product, ko_step_pct="-")) == []
+    results = reference.ko_step(context(ts, "CA", product="Snowball_Stepdown", ko_step_pct="-"))
+    assert {r.status for r in results} == {S.REVIEW_REQUIRED}
 
 
 @pytest.mark.parametrize("product", ["FCN", "FCN_Stepdown", "Super Bull"])
@@ -181,6 +210,16 @@ def test_observation_day_far_from_the_month_needs_review(tmp_path):
     edit = Edit(S0.date(day), S0.date(day + dt.timedelta(days=20)), "ts.art9.ko")
     r = check(tmp_path, S0, edits=[edit])
     assert flagged(r, "schedule.observation_months", S.REVIEW_REQUIRED), problems(r)
+
+
+def test_non_call_other_than_one_needs_review(tmp_path):
+    """觀察月從第 2 個月起（Non-Call 2，沒有樣本）：三個 KO 欄位不合法 → 轉人工覆核，不會整份通過。"""
+    spec = SnowSpec(first_callable=2)
+    ts, iis = check_pair(tmp_path, spec)
+    assert ts.report.status != S.PASS
+    for rid in ("field.ko_step_pct", "field.ko_levels", "field.ko_pct"):
+        assert statuses(ts.report, rid) == {S.REVIEW_REQUIRED}, rid
+    assert any("Non-Call 不是 1" in x.message for x in rule(ts.report, "field.ko_levels"))
 
 
 def test_exit_day_before_its_observation_day_is_a_mismatch(tmp_path):

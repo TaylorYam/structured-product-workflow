@@ -459,17 +459,19 @@ class SnowSpec(Spec):
 
     @property
     def months(self) -> range:
-        return range(1, self.tenor)
+        """KO 表各列的觀察月：Non-Call（`first_callable`）到天期前一個月。"""
+        return range(self.first_callable, self.tenor)
 
     @property
     def ends(self) -> list[dt.date]:
         """各觀察日，最後是期末訂價日（發行日 + 天期）。"""
         return [weekday_on_or_after(add_months(self.issue_date, m)) for m in (*self.months, self.tenor)]
 
-    def ko_at(self, m: int) -> Decimal:
+    def ko_at(self, n: int) -> Decimal:
+        """KO 表第 n 列（KO 第 n 期）的 KO%。"""
         if self.ko_pcts is not None:
-            return self.ko_pcts[m - 1]
-        return self.ko - (self.step or 0) * (m - 1)
+            return self.ko_pcts[n - 1]
+        return self.ko - (self.step or 0) * (n - 1)
 
     def bonus_at(self, m: int) -> Decimal:
         """KO 表第 m 列的紅利欄（含 100%）。"""
@@ -760,12 +762,12 @@ def _article9_snow(d: FlowDoc, s: SnowSpec) -> None:
         ],
         gap=14,
     )
-    for m, obs, exit_ in zip(s.months, s.ends, s.payments, strict=False):
+    for n, (m, obs, exit_) in enumerate(zip(s.months, s.ends, s.payments, strict=False), 1):
         d.w.row(
             [
-                (55, str(m)),
+                (55, str(n)),
                 (75, s.date(obs)),
-                (210, f"{s.ko_at(m):.4f}%"),
+                (210, f"{s.ko_at(n):.4f}%"),
                 (305, s.date(exit_)),
                 (440, f"{s.bonus_at(m)}%"),
             ],

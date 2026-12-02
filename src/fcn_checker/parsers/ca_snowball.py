@@ -268,8 +268,8 @@ def _article9(fields: dict[str, ParsedField], art9: list[Line]) -> None:
 
 def _schedule(fields: dict[str, ParsedField]) -> None:
     """KO 表只列觀察日（範本規格 §2.2）：觀察日和「發行日 + m 個月」前後差 7 個日曆天內，比價日_m = 觀察日、比價日_{天期} =
-    期末訂價日。每期 KO% 的第 n 期 = KO 表第 n 列（ADR 0033）：觀察月要從 Non-Call 起每個月連續到天期前一個月，否則每期
-    KO% 對不到比價日（三個 KO 欄位都不合法，轉人工覆核）。"""
+    期末訂價日。每期 KO% 的第 n 期 = KO 表第 n 列（ADR 0033）：觀察月要從第 1 個月（Non-Call = 1）起每個月連續到天期前一個
+    月，否則每期 KO% 對不到比價日、或是沒有樣本的 Non-Call（三個 KO 欄位都不合法，轉人工覆核）。"""
     table = fields["ko_table"]
     fill_schedule(
         fields,
@@ -285,15 +285,14 @@ def _schedule(fields: dict[str, ParsedField]) -> None:
     )
     terms = _ko_terms(table)
     months, tenor = fields["observation_months"], fields["tenor_months"]
-    if (
-        terms["ko_levels"].ok
-        and months.ok
-        and tenor.ok
-        and list(months.value) != list(range(months.value[0], tenor.value))
-    ):
+    if terms["ko_levels"].ok and months.ok and tenor.ok and list(months.value) != list(range(1, tenor.value)):
         shown = "、".join(map(str, months.value))
-        note = f"{KO_WHERE}的觀察月（{shown}）不是每個月連續到天期前一個月，第 n 期 KO% 對不到比價日"
-        terms = {key: ParsedField.invalid(key, list(table.evidence), note) for key in stepdown.KEYS}
+        note = (
+            f"{KO_WHERE}的觀察月（{shown}）不是從第 1 個月起每個月連續到天期前一個月（Non-Call 不是 1 沒有樣本），"
+            "第 n 期 KO% 對不到比價日"
+        )
+        lines = [ln for row in table.value for ln in row.lines]
+        terms = {key: ParsedField.invalid(key, lines, note) for key in stepdown.KEYS}
     fields.update(terms)
     fields["underlying_prices"] = stepdown.with_ko_prices(fields["underlying_prices"], fields["ko_pct"])
 
