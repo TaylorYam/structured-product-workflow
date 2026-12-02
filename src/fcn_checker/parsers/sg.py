@@ -693,6 +693,10 @@ def _currency_occurrences(fields: dict[str, ParsedField], scenarios: sg_scenario
     return out
 
 
+# 價格表各欄的百分比取哪個讀出欄位（`barrier` 是 SG BEN 的門檻價欄 = 紅利門檻，workflow #637）
+PCT_FIELDS = {"ko": "ko_pct", "ki": "ki_pct", "strike": "strike_pct", "barrier": "coupon_barrier_pct"}
+
+
 def _main_table(fields: dict[str, ParsedField]) -> ParsedField:
     """第 8 項價格表 → 共用情境規則的 `main_price_table`：表頭沒寫百分比，每欄的百分比取第 8 項定義（KO／KI／執行價 %），
     重印價格表表頭的百分比和它比；定義讀不到時沿用該欄位的狀態。"""
@@ -701,7 +705,7 @@ def _main_table(fields: dict[str, ParsedField]) -> ParsedField:
         return derived("main_price_table", table)
     pcts = {}
     for col in (c for c in table.value.columns if c != "initial"):
-        pf = fields[f"{col}_pct"]
+        pf = fields[PCT_FIELDS[col]]
         if not pf.ok:
             return derived("main_price_table", pf)
         pcts[col] = pf.value
