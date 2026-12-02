@@ -559,7 +559,7 @@ class SbScenarios:
 
 def _scenarios(ti: hsbc.ScenarioIndex, v: Version, single: bool) -> SbScenarios:
     """以標題切出情境一～三（到下一個標題或第 18 條結束）；情境要剛好這三個、依序，標題有各自的辨識字（核對規則 §3.7、
-    §11.2）。`single`（價格表只有 1 檔）時情境三股數算式可不寫「最差表現」（#640）。"""
+    §11.2）。`single`（價格表只有 1 檔）時情境句的標的名稱與情境三股數算式可不寫「最差表現」（#640）。"""
     headings = list(ti.finditer(HEADING))
     if [m[0] for m in headings] != [t for t, _ in v.titles]:
         return SbScenarios(([], [], []))
@@ -585,11 +585,12 @@ def _scenarios(ti: hsbc.ScenarioIndex, v: Version, single: bool) -> SbScenarios:
     out.autocall = find(1, v.s1_amount, lambda m: AutocallCalc(dec(m[1]), Decimal(m[2]), dec(m[3])))
     out.autocall_pnl = find(1, PNL, pnl)
     out.autocall_annualized = find(1, ANNUALIZED, annualized)
-    out.best_name = find(2, v.worst, lambda m: m[1])
+    worst = v.worst.replace("最差表現連結標的", "(?:最差表現)?連結標的", 1) if single else v.worst
+    out.best_name = find(2, worst, lambda m: m[1])
     out.best = find(2, S2_AMOUNT, lambda m: BestCalc(dec(m[1]), dec(m[2]), dec(m[3]), dec(m[4])))
     out.best_pnl = find(2, PNL, pnl)
     out.best_annualized = find(2, ANNUALIZED, annualized)
-    out.worse_name = find(3, v.worst, lambda m: m[1])
+    out.worse_name = find(3, worst, lambda m: m[1])
     out.shares = find(
         3, S3_SHARES_SINGLE if single else S3_SHARES, lambda m: SharesCalc(dec(m[1]), dec(m[2]), dec(m[3]), dec(m[4]))
     )
@@ -613,6 +614,15 @@ def worst_row(name: str | None, prices: ParsedField) -> int | None:
         return None
     rows = [n for n, r in enumerate(prices.value, start=1) if r.name and r.name.replace(" ", "") == name]
     return rows[0] if len(rows) == 1 else None
+
+
+def _scenario_row(name: str | None, prices: ParsedField) -> int | None:
+    """情境二、三寫的標的 → 價格表第幾檔。1 檔標的時情境名稱也要讀得到、且和價格表那一列相同（#640；共用的 `worst_row`
+    1 檔時不看名稱，HSBC BEN 照舊）；多檔照 `worst_row`。"""
+    if prices.ok and len(prices.value) == 1:
+        row = prices.value[0]
+        return 1 if name is not None and row.name and row.name.replace(" ", "") == name else None
+    return worst_row(name, prices)
 
 
 def _assumed_bonus(ti: hsbc.ScenarioIndex, end: int, v: Version) -> ParsedField:
@@ -682,9 +692,7 @@ def _article18(fields: dict[str, ParsedField], art18: list[Line], v: Version) ->
         strike = Mention.of_optional_hit(place, calc, lambda v: v.strike, sc.titles[n - 1]).parsed(
             f"scenario{n}_strike"
         )
-        prices.append(
-            ScenarioPrice(place, worst_row(name.value if name else None, fields["underlying_prices"]), "strike", strike)
-        )
+        prices.append(ScenarioPrice(place, _scenario_row(name.value if name else None, prices_), "strike", strike))
     fields["scenario_prices"] = standard_fields.occurrences("scenario_prices", prices)
     return sc
 

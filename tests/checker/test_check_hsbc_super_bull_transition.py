@@ -115,7 +115,7 @@ def test_transition_memory_event_wording_needs_review(tmp_path):
 def _unsupported(item) -> None:
     detect = rule(item.report, "template.detect")[0]
     assert (detect.status, detect.reason_code) == (S.REVIEW_REQUIRED, "template_unsupported"), problems(item.report)
-    assert "寫法和舊版、新版、過渡版都不同" in detect.message and "不能人工放行" in detect.message
+    assert hsbc_super_bull.OLD_VERSION in detect.message and "不能人工放行" in detect.message
     assert item.status_label == "不支援的範本版本" and item.release_problem
 
 

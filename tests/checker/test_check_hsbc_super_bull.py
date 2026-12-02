@@ -310,6 +310,18 @@ def test_single_underlying_wording_is_only_for_one_underlying(tmp_path):
     assert flagged(r, "doc.scenario_calculations", S.REVIEW_REQUIRED), problems(r)
 
 
+def test_single_underlying_scenario_name_is_only_for_one_underlying(tmp_path):
+    """情境句寫「連結標的（…）」（不寫「最差表現」）只在 1 檔標的時接受；多檔寫成這樣 → 認不出情境二、三是哪一檔，轉人工覆核。"""
+    r = check(tmp_path, S0, edits=[Edit("最差表現連結標的（", "連結標的（", "ts.art18")])
+    assert flagged(r, "scenario.strike", S.REVIEW_REQUIRED), problems(r)
+
+
+def test_single_underlying_scenario_name_must_match_the_price_table(tmp_path):
+    """1 檔標的時情境二、三寫的標的名稱也要和價格表那一列相同；寫錯 → 轉人工覆核（#640 審查建議）。"""
+    r = check(tmp_path, SINGLE, edits=[Edit("連結標的（", "連結標的（乙", "ts.art18")])
+    assert flagged(r, "scenario.strike", S.REVIEW_REQUIRED), problems(r)
+
+
 @pytest.mark.parametrize(
     ("where", "old", "new", "rule_id"),
     [
