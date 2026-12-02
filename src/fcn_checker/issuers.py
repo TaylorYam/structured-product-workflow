@@ -55,6 +55,7 @@ from .parsers import (
     sg_ben_iis,
     sg_dacn_iis,
     sg_iis,
+    sg_snowball_iis,
     ubs_dacn_iis,
     ubs_iis,
 )
@@ -92,10 +93,11 @@ from .parsers import nomura_dacn as nomura_dacn_parser
 from .parsers import sg as sg_parser
 from .parsers import sg_ben as sg_ben_parser
 from .parsers import sg_dacn as sg_dacn_parser
+from .parsers import sg_snowball as sg_snowball_parser
 from .parsers import ubs as ubs_parser
 from .parsers import ubs_dacn as ubs_dacn_parser
 from .parsers import ubs_stepdown as ubs_stepdown_parser
-from .products import BEN, DACN, FCN, FCN_EXPRESS, FCN_STEPDOWN, SUPER_BULL
+from .products import BEN, DACN, FCN, FCN_EXPRESS, FCN_STEPDOWN, SNOWBALL, SUPER_BULL
 from .rules import barc as barc_rules
 from .rules import barc_dacn as barc_dacn_rules
 from .rules import barc_dacn_iis as barc_dacn_iis_rules
@@ -160,6 +162,8 @@ from .rules import sg_ben_iis as sg_ben_iis_rules
 from .rules import sg_dacn as sg_dacn_rules
 from .rules import sg_dacn_iis as sg_dacn_iis_rules
 from .rules import sg_iis as sg_iis_rules
+from .rules import sg_snowball as sg_snowball_rules
+from .rules import sg_snowball_iis as sg_snowball_iis_rules
 from .rules import ubs as ubs_rules
 from .rules import ubs_dacn as ubs_dacn_rules
 from .rules import ubs_dacn_iis as ubs_dacn_iis_rules
@@ -643,6 +647,29 @@ SG_BEN = Template(
     products=frozenset({BEN}),
 )
 
+# SG Snowball（workflow #667）：依第 8 項「自動提前出場贖回金額＝每單位面額×(100%+自動提前出場配息率)」辨識，排在 SG FCN 前面
+# （樣本都是記憶式、每期觀察、KO% 每期固定往下降）
+SG_SNOWBALL = Template(
+    code=sg_rules.ISSUER,
+    template_id=sg_snowball_parser.TEMPLATE_ID,
+    label="SG Snowball 中文產品說明書",
+    parser_version=sg_snowball_parser.PARSER_VERSION,
+    not_covered=tuple(sg_snowball_rules.NOT_COVERED),
+    detect=sg_snowball_parser.detect,
+    read=sg_snowball_parser.read,
+    rules=sg_snowball_rules.run_all,
+    iis=IisTemplate(
+        template_id=sg_snowball_iis.TEMPLATE_ID,
+        label="SG Snowball 中文投資人須知",
+        parser_version=sg_snowball_iis.PARSER_VERSION,
+        detect=sg_snowball_iis.detect,
+        read=sg_snowball_iis.read,
+        not_covered=(_IIS_SAMPLES,),
+        rules=sg_snowball_iis_rules.run_all,
+    ),
+    products=frozenset({SNOWBALL}),
+)
+
 CITI = Template(
     code=citi_rules.ISSUER,
     template_id=citi_parser.TEMPLATE_ID,
@@ -1095,7 +1122,7 @@ REGISTRY: tuple[Issuer, ...] = (
         reference_fields=bnp_rules.REFERENCE_FIELDS,
         ratings=True,
     ),
-    Issuer(SG.code, (SG_DACN, SG_BEN, SG), reference_fields=sg_rules.REFERENCE_FIELDS, ratings=True),
+    Issuer(SG.code, (SG_DACN, SG_BEN, SG_SNOWBALL, SG), reference_fields=sg_rules.REFERENCE_FIELDS, ratings=True),
     Issuer(CITI.code, (CITI,), reference_fields=citi_rules.REFERENCE_FIELDS, ratings=True),
     Issuer(JPM.code, (JPM_DACN, JPM), reference_fields=jpm_rules.REFERENCE_FIELDS, ratings=True),
     Issuer(NOMURA.code, (NOMURA_DACN, NOMURA), ratings=True),

@@ -7,8 +7,8 @@
 # 本檔只放公開的條款文字與日期，不放客戶或交易資料。
 # 規則說明見 docs/checker/rules/review-standard.md。
 
-version = 55
-effective_date = 2026-12-02
+version = 56
+effective_date = 2026-12-03
 
 [distributor]
 # 受託或銷售機構審查通過之日期（說明書封面 p1）：歷次日期都保留，由舊到新。
@@ -519,6 +519,20 @@ zh = "SG ISSUER {ccy_zh}計價{tenor}個月股權連結結構型商品（不保�
 en = "SG ISSUER {ccy} {tenor}-month Equity Linked Notes (Non Principal Guaranteed and Unsecured)"
 memory_zh = ""
 memory_en = ""
+normalize_zh = ["brackets"]
+normalize_en = ["whitespace"]
+
+[issuer.sg.product_names.Snowball]
+# SG Snowball 商品名稱（現行版 2 份說明書與投資人須知推得，workflow #667；待 Yam 確認）：沒有 FCN 的「固定配息」，中文只有
+# 「（記憶式自動提前出場）」；英文「Basket of Equity Linked Notes」（樣本都是 3 檔標的，單一標的沒有樣本）。
+# 參考條件表 Product 是 Snowball 時用這個樣板；佔位符、括號與空白的比對方式同 SG FCN。
+zh = "SG ISSUER {ccy_zh}計價{tenor}個月{autocall_zh}股權連結結構型商品（不保本及無擔保）"
+en = "SG ISSUER {ccy} {tenor}-month {memory_en}{autocall_en}Basket of Equity Linked Notes (Non Principal Guaranteed and Unsecured)"
+memory_zh = ""
+memory_en = "Memory "
+autocall_zh = "可自動提前出場"
+autocall_memory_zh = "（記憶式自動提前出場）"
+autocall_en = "Autocallable "
 normalize_zh = ["brackets"]
 normalize_en = ["whitespace"]
 

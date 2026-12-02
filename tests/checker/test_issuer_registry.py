@@ -31,7 +31,7 @@ FAMILY_SPECS = {
     "HSBC": [("hsbc_synth", "Spec"), ("hsbc_synth", "SbSpec"), ("hsbc_synth", "BenSpec"), ("hsbc_synth", "DacnSpec")],
     "MS": [("ms_synth", "Spec"), ("ms_ben_synth", "BenSpec"), ("ms_synth", "DacnSpec")],
     "BNP": [("bnp_synth", "Spec"), ("bnp_synth", "StepdownSpec"), ("bnp_synth", "SbSpec"), ("bnp_synth", "DacnSpec")],
-    "SG": [("sg_synth", "Spec"), ("sg_synth", "BenSpec"), ("sg_synth", "DacnSpec")],
+    "SG": [("sg_synth", "Spec"), ("sg_synth", "SnowballSpec"), ("sg_synth", "BenSpec"), ("sg_synth", "DacnSpec")],
     "NOMURA": [("nomura_synth", "Spec"), ("nomura_synth", "DacnSpec")],
     "NATIXIS": [("natixis_synth", "Spec"), ("natixis_synth", "DacnSpec"), ("natixis_synth", "StepdownSpec")],
     "BARC": [
@@ -172,6 +172,8 @@ CLAIM_MARKS = [
     ("SG", "sg_synth", "iis", "[n(i)/N(i)]"),
     ("SG", "sg_synth", "pd", "門檻價："),
     ("SG", "sg_synth", "iis", "紅利="),
+    ("SG", "sg_synth", "pd", "自動提前出場配息率"),
+    ("SG", "sg_synth", "iis", "自動提前出場配息率"),
     ("NATIXIS", "natixis_synth", "pd", "配息界限價格"),
     ("NATIXIS", "natixis_synth", "iis", "「變動配息金額」"),
     ("DBS", "dbs_synth", "pd", "其區間下限價格"),
