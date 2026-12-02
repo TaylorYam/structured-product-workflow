@@ -58,9 +58,9 @@ def test_unreadable_dates_and_prices_are_all_named() -> None:
 
 def test_a_dash_holds_a_period_without_a_date_and_trailing_dashes_are_dropped() -> None:
     """#648：照期別輸入，第 n 個是比價日_n；「-」（全形也可）佔住沒有比價日的期別。"""
-    entry = parse_entry(A, ISIN, "2027-01-15\n-\n－\n-\n-\n2027-04-15\n-\n", {})
+    entry = parse_entry(A, ISIN, "2027-01-15\n-\n－\n–\n—\n2027-04-15\n-\n", {})
 
-    assert entry.autocall == (FIRST, None, None, None, None, FINAL)
+    assert entry.autocall == (FIRST, None, None, None, None, FINAL), "長破折號（Word、Excel 貼來的）也算留空"
     assert parse_entry(A, ISIN, "-\n-", {}).autocall == ()
 
 
@@ -256,7 +256,7 @@ EMPTY = "-"  # 參考條件表不需要填的比價日
 MONTHLY = (  # 天期 6 個月：每一期的結束日（虛構）
     dt.date(2026, 11, 16),
     dt.date(2026, 12, 15),
-    FIRST,
+    dt.date(2027, 1, 15),  # 第 3 期（同 FIRST 的日期，這組測試裡不是第 1 期）
     dt.date(2027, 2, 16),
     dt.date(2027, 3, 15),
     FINAL,
@@ -308,7 +308,7 @@ def test_dates_entered_by_period_match_the_check_from_the_database(pg, tmp_path,
 def test_daily_stepdown_without_every_period_end_is_rejected(pg, tmp_path) -> None:
     """#648：每日觀察＋KO 降幅只填兩個日期（依序在第 1、2 格，或中間用 - 留空）時擋下，什麼都不寫。"""
     ready(pg, tmp_path, **STEPDOWN)
-    what = "每日觀察的 KO 每期往下降：比價日要填每一期的結束日"
+    what = "每日觀察的 KO 每期往下降：比價日要從第一個可提前出場期起填每一期的結束日"
 
     with pytest.raises(ManualCheckError) as in_order:
         confirmed(pg, entry(autocall=(MONTHLY[0], FINAL)))
@@ -316,7 +316,7 @@ def test_daily_stepdown_without_every_period_end_is_rejected(pg, tmp_path) -> No
         confirmed(pg, entry(autocall=(MONTHLY[0], None, None, None, None, FINAL)))
 
     assert in_order.value.problems == (
-        f"{what}，最後一個要放在第 6 期（天期 6 個月），現在在第 2 期；前面沒有比價日的期別寫 -",
+        f"{what}，最後一個要放在第 6 期（天期 6 個月），現在在第 2 期；第一個可提前出場期之前的期別寫 -",
     )
     assert with_dashes.value.problems == (f"{what}，中間不能用「-」留空（第 2、3、4、5 期空白）",)
     stored = read(pg, A)

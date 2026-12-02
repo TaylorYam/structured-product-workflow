@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 RESULT_FILE = "人工核對（人工維護）"  # 回填紀錄的結果檔欄：不是核對結果檔
 LOG_ITEM = "人工核對"  # 回填紀錄的項目：這一筆記原因（新值）
 BLANK_SLOT = "-"  # 比價日輸入裡佔住空期別的寫法（#648）
-BLANK_SLOTS = frozenset((BLANK_SLOT, "－"))  # 全形的也認得
+BLANK_SLOTS = frozenset((BLANK_SLOT, "－", "–", "—"))  # 全形與從 Word、Excel 貼來的長破折號也認得
 _ISIN = re.compile(r"[A-Z]{2}[A-Z0-9]{9}[0-9]")
 
 
@@ -170,7 +170,7 @@ def _autocall_problems(autocall: Sequence[dt.date | None], final: dt.date | None
 
 
 def _step_problems(autocall: Sequence[dt.date | None], p: Mapping[str, object]) -> list[str]:
-    """每日觀察＋KO 每期往下降（#537）要知道每一期從哪天到哪天：第一個比價日起每一期的結束日都要填（中間不能用「-」），
+    """每日觀察＋KO 每期往下降（#537）要知道每一期從哪天到哪天：第一個可提前出場期起每一期的結束日都要填（中間不能用「-」），
     最後一個在天期那一期（比價日_天期，同說明書核對的回填）；期數不夠時比價會用錯期別的 KO%（#648）。
     不會提前出場的（Non-Call 等於天期）不比 KO，不檢查。"""
     tenor = p["tenor_months"]
@@ -181,7 +181,7 @@ def _step_problems(autocall: Sequence[dt.date | None], p: Mapping[str, object]) 
     slots = [slot for slot, _ in filled(autocall)]
     if not slots:
         return []  # 「沒有比價日」由 `_autocall_problems` 說
-    what = "每日觀察的 KO 每期往下降：比價日要填每一期的結束日"
+    what = "每日觀察的 KO 每期往下降：比價日要從第一個可提前出場期起填每一期的結束日"
     found = []
     blank = [n for n in range(slots[0], slots[-1] + 1) if n not in slots]
     if blank:
@@ -191,7 +191,7 @@ def _step_problems(autocall: Sequence[dt.date | None], p: Mapping[str, object]) 
     elif slots[-1] != tenor:
         found.append(
             f"{what}，最後一個要放在第 {tenor} 期（天期 {tenor} 個月），現在在第 {slots[-1]} 期；"
-            "前面沒有比價日的期別寫 -"
+            "第一個可提前出場期之前的期別寫 -"
         )
     return found
 
