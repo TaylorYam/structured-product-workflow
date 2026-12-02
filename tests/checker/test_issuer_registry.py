@@ -20,7 +20,7 @@ import fitz
 import pytest
 
 from fcn_checker.extraction import extract_lines
-from fcn_checker.issuers import CA_BEN, CA_STEPDOWN, CA_SUPER_BULL, REGISTRY, by_code, detect, detect_iis
+from fcn_checker.issuers import CA_BEN, CA_SNOWBALL, CA_STEPDOWN, CA_SUPER_BULL, REGISTRY, by_code, detect, detect_iis
 from fcn_checker.products import FCN, FCN_EXPRESS
 from harness import CONFIG, iis_path
 
@@ -46,6 +46,7 @@ FAMILY_SPECS = {
         ("ca_synth", "BenSpec"),
         ("ca_synth", "StepdownSpec"),
         ("ca_synth", "DacnSpec"),
+        ("ca_synth", "SnowSpec"),
     ],
     "DBS": [("dbs_synth", "Spec"), ("dbs_synth", "DacnSpec")],
     "UBS": [("ubs_synth", "Spec"), ("ubs_synth", "StepdownSpec"), ("ubs_synth", "DacnSpec")],
@@ -131,10 +132,11 @@ def test_family_templates_are_registered_in_both_tomls():
 
 
 @pytest.mark.parametrize(
-    ("spec_name", "template"), [("SbSpec", CA_SUPER_BULL), ("BenSpec", CA_BEN), ("StepdownSpec", CA_STEPDOWN)]
+    ("spec_name", "template"),
+    [("SbSpec", CA_SUPER_BULL), ("BenSpec", CA_BEN), ("StepdownSpec", CA_STEPDOWN), ("SnowSpec", CA_SNOWBALL)],
 )
 def test_ca_calendar_step_leaves_super_bull_and_ben_unchanged(tmp_path, spec_name, template):
-    """CA 的 `with_calendar` 掛在上手、套在每個範本的讀出結果上：Super Bull、BEN、Stepdown 的 Non-Call ≥ 1，原樣交回。"""
+    """CA 的 `with_calendar` 掛在上手、套在每個範本的讀出結果上：Super Bull、BEN、Stepdown、Snowball 的 Non-Call ≥ 1，原樣交回。"""
     ca_synth = importlib.import_module("ca_synth")
     spec = getattr(ca_synth, spec_name)()
     pdf = ca_synth.build_pdf(tmp_path / f"{spec.product_code}_TS.pdf", spec)

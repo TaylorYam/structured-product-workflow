@@ -117,6 +117,7 @@ SYNTH_SPECS = [
     ("ca_synth", "BenSpec"),
     ("ca_synth", "StepdownSpec"),
     ("ca_synth", "DacnSpec"),
+    ("ca_synth", "SnowSpec"),
     ("citi_synth", "Spec"),
     ("dbs_synth", "Spec"),
     ("dbs_synth", "DacnSpec"),

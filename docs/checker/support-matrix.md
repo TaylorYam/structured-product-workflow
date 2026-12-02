@@ -41,6 +41,8 @@
 | BEN | CA（#377）、HSBC（#375）、MS（#376）、SG（workflow #637） |
 | DACN | BARC（#547）、BNP（#548）、CA（#600）、DBS（#370）、GS（#601）、HSBC（#644）、JPM（#643）、MS（#550）、NATIXIS（#371）、NOMURA（#368）、SG（#369）、UBS（#549） |
 | FCN_Stepdown | BARC（#544）、NATIXIS（#545）、CA（#546）、UBS（#641）、BNP（#642） |
+| Snowball | CA（workflow #666） |
+| Snowball_Stepdown | CA（workflow #666） |
 
 Super Bull 只支援 KO 每期觀察＋非記憶式＋無 KI（`Period End`＋`NONE`），其他樣態照不支援樣態轉人工，所有上手共用。BNP Super Bull 的文件：[說明書範本](templates/bnp-zh-super-bull.md)、[投資人須知範本](templates/bnp-zh-super-bull-iis.md)、[參考條件表對照](order-formats/bnp-super-bull-reference.md)、[核對規則](rules/bnp-super-bull-check-rules.md)（只支援 2026-06 以後的範本版本）。CA Super Bull 的文件：[說明書範本](templates/ca-zh-super-bull.md)、[投資人須知範本](templates/ca-zh-super-bull-iis.md)、[參考條件表對照](order-formats/ca-super-bull-reference.md)、[核對規則](rules/ca-super-bull-check-rules.md)（只支援現行版範本；境外人民幣轉人工）。HSBC Super Bull 的文件：[說明書範本](templates/hsbc-zh-super-bull.md)、[投資人須知範本](templates/hsbc-zh-super-bull-iis.md)、[參考條件表對照](order-formats/hsbc-super-bull-reference.md)、[核對規則](rules/hsbc-super-bull-check-rules.md)（支援舊版（自動提前贖回）、新版（自動提前到期，workflow #606）與過渡版（名稱自動提前到期、條文結構同舊版，#640）範本；1～4 檔標的、期初定價開盤／收盤／VWAP 都有樣本；新版與過渡版的單一標的、非美元、KO% ≠ K%、多個決定日轉人工）。
 
@@ -75,6 +77,8 @@ UBS DACN 的文件（workflow #549 已實作）：[說明書範本](templates/ub
 MS DACN 的文件（workflow #550 已實作）：[說明書範本](templates/ms-zh-dacn.md)、[投資人須知範本](templates/ms-zh-dacn-iis.md)、[參考條件表對照](order-formats/ms-dacn-reference.md)、[核對規則](rules/ms-dacn-check-rules.md)（只支援現行版範本；名稱 `區間累積配息`／`Range Accrual`，靠第 15 項 n(j) 比執行價辨識，配息門檻 = 執行價；KO 每日＋記憶式、2～4 檔標的、KI 到期、美元、保證 1 期；KI 每期觀察（MKI）在 MS 的不支援樣態清單，停止條件核對、不能人工放行；其他沒有樣本的型態轉人工；情境二～四用文件寫的 n/M 驗算區間計息每期配息與損益加總（workflow #578；n/M 本身不核，最後一步讀不出、M 是 0 或損益裡的區間計息項對不上轉人工）；依假設算出的年化報酬率不核）。
 
 CA DACN 的文件（workflow #600 已實作）：[說明書範本](templates/ca-zh-dacn.md)、[投資人須知範本](templates/ca-zh-dacn-iis.md)、[參考條件表對照](order-formats/ca-dacn-reference.md)、[核對規則](rules/ca-dacn-check-rules.md)（只支援現行版範本；名稱 `區間計息`／`Range Accrual Autocall Note`，靠第 9 項 (a) 區間累積配息公式與 n 比「配息觸發價」辨識，配息門檻 = 執行價；說明書沒有年利率，月配息率與情境一年化報酬率比參考條件表；KO 每日＋記憶式、多標的、KI 無／到期、美元、保證 1 期；KI 每期觀察（MKI）在 CA 的不支援樣態清單；其他沒有樣本的型態轉人工；情境二、三用文件寫的 n/M 驗算固定配息、區間累積配息與累積配息；依假設算出的年化報酬率不核）。
+
+CA Snowball／Snowball_Stepdown 的文件（workflow #666 已實作）：[說明書範本](templates/ca-zh-snowball.md)、[投資人須知範本](templates/ca-zh-snowball-iis.md)、[參考條件表對照](order-formats/ca-snowball-reference.md)、[核對規則](rules/ca-snowball-check-rules.md)（兩種商品同一組範本，KO 降幅依 Product 核：Snowball 空白是不降；只支援現行版、記憶式、KI 期末觀察、KO% 每期固定往下降；年化紅利和 `Coupon p.a. (%)` 比；3 檔以外、非美元、12 個月以外轉人工，待樣本驗證；比價日第 1～天期−1 期 = KO 表觀察日）。
 
 GS DACN 的文件（workflow #601，已實作、已開放自動核對）：[說明書範本](templates/gs-zh-dacn.md)、[投資人須知範本](templates/gs-zh-dacn-iis.md)、[參考條件表對照](order-formats/gs-dacn-reference.md)、[核對規則](rules/gs-dacn-check-rules.md)（只支援現行版範本；名稱 `區間累計配息`／`Range Accrual`，靠第 14 項 n 比「應計執行價格」辨識，配息門檻 = 應計執行價格 %；KO 每日＋記憶式、多標的、KI 無／到期、美元；保證期數 = Non-Call（樣本 1、2 期）；KI 每期觀察（MKI）在 GS 的不支援樣態清單；其他沒有樣本的型態轉人工；情境配息表用文件寫的 n/N 驗算固定列、區間累計列與配息總額；情境 3 的平均年化報酬率不核）。
 
