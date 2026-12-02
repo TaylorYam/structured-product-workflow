@@ -14,7 +14,7 @@ from .iis import NO_TERM_SHEET, IisIssuerContext, ts_unavailable
 from .kit import Check
 
 
-def _vs_term_sheet(ctx: IisIssuerContext, rid: str, field: str, name: str, show=lambda v: v) -> CheckResult:
+def vs_term_sheet(ctx: IisIssuerContext, rid: str, field: str, name: str, show=lambda v: v) -> CheckResult:
     """投資人須知欄位 `field` = 同商品說明書同名欄位（`show` 轉成顯示值）；說明書讀不到時轉人工覆核。"""
     pf = read_iis(ctx.sheet, field)
     check = Check(rid, field, Item.term_sheet(name), ctx.document).needs(pf)
@@ -36,8 +36,8 @@ def _ranges(value: Any) -> str:
 
 def run_all(ctx: IisIssuerContext) -> list[CheckResult]:
     return [
-        _vs_term_sheet(ctx, "iis.coupon_pa_term_sheet", "coupon_pa_pct", "年配息率 %"),
-        _vs_term_sheet(ctx, "iis.guaranteed_periods", "guaranteed_periods", "配息公式保證期數"),
-        _vs_term_sheet(ctx, "iis.guaranteed_periods", "accrual_ranges", "區間累積配息期別範圍", _ranges),
+        vs_term_sheet(ctx, "iis.coupon_pa_term_sheet", "coupon_pa_pct", "年配息率 %"),
+        vs_term_sheet(ctx, "iis.guaranteed_periods", "guaranteed_periods", "配息公式保證期數"),
+        vs_term_sheet(ctx, "iis.guaranteed_periods", "accrual_ranges", "區間累積配息期別範圍", _ranges),
         *sg_iis.run_all(ctx),
     ]
