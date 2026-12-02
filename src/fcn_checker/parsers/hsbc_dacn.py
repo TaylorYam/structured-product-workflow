@@ -367,7 +367,7 @@ def _row(ti: ScenarioIndex, m: re.Match[str]) -> Row:
 
 
 def residue(lines: list[Line]) -> ParsedField:
-    """第 12 條(1) 表後的方括號殘留註記（核對規則 §3.7）：`hsbc_ben.DIGITAL_NOTE`（2 份樣本都有，同 HSBC BEN Digital 當範本
+    """第 12 條(1) 表後的方括號殘留註記（核對規則 §3.4）：`hsbc_ben.DIGITAL_NOTE`（2 份樣本都有，同 HSBC BEN Digital 當範本
     固定寫法）讀到；其他方括號 → 不合法（規則判不一致）。"""
     ti = TextIndex(lines)
     note = squash(hsbc_ben.DIGITAL_NOTE)

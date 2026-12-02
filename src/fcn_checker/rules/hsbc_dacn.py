@@ -119,12 +119,12 @@ def coupon_barrier(ctx: IssuerContext) -> list[CheckResult]:
 
 
 def template_residue(ctx: IssuerContext) -> CheckResult:
-    """第 12 條(1) 表後的註記：範本固定的 `註3：[…]` 通過；其他方括號殘留判不一致（核對規則 §3.7）。"""
+    """第 12 條(1) 表後的註記：範本固定的 `註3：[…]` 通過；其他方括號殘留判不一致（核對規則 §3.4）。"""
     check = Check("doc.template_residue", "template_residue", Item.expected("第 12 條(1) 標的表後的註記"), ctx.document)
     return flagged_result(check, ctx.ts.f("template_residue"), RESIDUE_STATUS)
 
 
-# ---------------------------------------------------------------- 第 18 條情境（核對規則 §3.6）
+# ---------------------------------------------------------------- 第 18 條情境（核對規則 §3.5、§3.6）
 
 
 def _scenarios(ctx: IssuerContext) -> ParsedField:
@@ -148,7 +148,7 @@ def _unreadable(ctx: IssuerContext, rid: str, field: str, name: str, sc: Scenari
 
 
 def scenario_periods(ctx: IssuerContext) -> list[CheckResult]:
-    """情境的期別（核對規則 §3.6）：每個情境的「本商品於第1個至第g個計息期間發放固定配息」與固定配息列 `第1個至第g個` 的 g =
+    """情境的期別（核對規則 §3.5）：每個情境的「本商品於第1個至第g個計息期間發放固定配息」與固定配息列 `第1個至第g個` 的 g =
     保證期數（`doc.scenario_guaranteed_periods`）；區間配息列（`doc.coupon_periods`）情境一只有第 g + 1 期（在下一期提前到期）、
     情境二是第 g + 1 至 T 期（T = 天期）、情境三沒有區間配息列且寫「第g+1個至第T個計息期間皆無累積配息」；`× c` 的 c = 列的期數。"""
     f = ctx.ts.f

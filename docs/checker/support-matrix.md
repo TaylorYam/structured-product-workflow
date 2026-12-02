@@ -80,7 +80,7 @@ GS DACN 的文件（workflow #601，已實作、已開放自動核對）：[說�
 
 JPM DACN 的文件（workflow #643，已實作、已開放自動核對）：[說明書範本](templates/jpm-zh-dacn.md)、[投資人須知範本](templates/jpm-zh-dacn-iis.md)、[參考條件表對照](order-formats/jpm-dacn-reference.md)、[核對規則](rules/jpm-dacn-check-rules.md)（只支援現行版範本；名稱 `連結股權區間配息`／`Callable Range Accrual Coupon Note`，靠第 8 項 N1 比「執行價」與 `x N1/N2` 辨識，配息門檻 = 執行價 %；美元、日圓計價（標的報價幣別同計價幣別）、KO 每日觀察、多標的記憶式或單一標的、1～4 檔、KI 無／到期、保證期數 = Non-Call = 1、日期表 D-4 排法；KI 每期觀察（MKI）在 JPM 的不支援樣態清單；其他沒有樣本的型態轉人工；情境配息算式用文件寫的 n/N 驗算，平均年化報酬率不核；JPM 連結利率的 Range Accrual 不是 ELN，名稱沒有 `Link to Equity Securities`，不會辨識成本範本）。
 
-HSBC DACN 的文件（workflow #644，已實作、已開放自動核對）：[說明書範本](templates/hsbc-zh-dacn.md)、[投資人須知範本](templates/hsbc-zh-dacn-iis.md)、[參考條件表對照](order-formats/hsbc-dacn-reference.md)、[核對規則](rules/hsbc-dacn-check-rules.md)（只支援現行版範本；名稱 `自動提前到期區間累計配息股權連結`／`Autocallable Floored Accrual Notes`，靠第 11 條(1) nt 比「區間下限價」辨識，配息門檻 = 第 12 條(1) 區間下限價欄頭 %；美元計價、KO 每日觀察（記憶式與非記憶式）、4 檔、無 KI、保證期數 = Non-Call = 1；KI 每期觀察（MKI）在 HSBC 的不支援樣態清單；其他沒有樣本的型態轉人工；情境配息算式用文件寫的 n/Nt 驗算，平均年化報酬率不核；2 份樣本的投資人須知都是 5 頁，照共用規則判頁數不一致）。
+HSBC DACN 的文件（workflow #644，已實作、已開放自動核對）：[說明書範本](templates/hsbc-zh-dacn.md)、[投資人須知範本](templates/hsbc-zh-dacn-iis.md)、[參考條件表對照](order-formats/hsbc-dacn-reference.md)、[核對規則](rules/hsbc-dacn-check-rules.md)（只支援現行版範本；名稱 `自動提前到期區間累計配息股權連結`／`Autocallable Floored Accrual Notes`，靠第 11 條(1) nt 比「區間下限價」辨識，配息門檻 = 第 12 條(1) 區間下限價欄頭 %；美元計價、KO 每日觀察（記憶式與非記憶式）、4 檔、無 KI、保證期數 = Non-Call = 1；KI 每期觀察（MKI）在 HSBC 的不支援樣態清單；其他沒有樣本的型態轉人工；情境配息算式用文件寫的 n/Nt 驗算，平均年化報酬率不核；2 份樣本的投資人須知都是 5 頁，照共用規則（剛好 4 頁）判 `iis.pages`、`iis.page_totals` 不一致，所以 HSBC DACN 投資人須知目前不會自動通過、要人工核對；是否改審查標準或加上手例外待 Yam 決定，追蹤在 workflow #663）。
 
 ## 目前設定明確不支援的樣態
 

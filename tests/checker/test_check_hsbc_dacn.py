@@ -1,6 +1,6 @@
 """HSBC DACN 黑箱回歸（workflow #644）：合成說明書與投資人須知（hsbc_synth.DacnSpec）經批量入口核對。
 
-反例依 docs/checker/rules/hsbc-dacn-check-rules.md §5：正式條款正確、但其他出處錯時只判那一處。
+反例依 docs/checker/rules/hsbc-dacn-check-rules.md §7：正式條款正確、但其他出處錯時只判那一處。
 """
 
 from __future__ import annotations
@@ -162,6 +162,13 @@ def test_unsampled_variants_need_review(tmp_path, spec, words):
     assert words in message and "待樣本驗證" in message, message
 
 
+def test_monthly_ki_stays_manual(tmp_path):
+    """KI 每期觀察（MKI）：HSBC 的不支援樣態清單擋下（停止條件核對、不能人工放行，#386），不進 DACN 範本規則。"""
+    ts, _ = check_pair(tmp_path, DacnSpec(ki="P"))
+    assert ts.status_label == "不支援樣態" and ts.release_problem
+    assert {r for r, _, _ in problems(ts.report)} == {"batch.variant"}, problems(ts.report)
+
+
 # ---------------------------------------------------------------- 配息門檻（區間下限價）
 
 
@@ -181,6 +188,22 @@ def test_barrier_price_wrong(tmp_path):
     ts, _ = check_pair(tmp_path, edits=[Edit("65.0000", "65.1000", "ts.art12.table")])
     assert len(fields(ts.report, "doc.coupon_barrier")) == len(D0.underlyings), problems(ts.report)
     assert "field.coupon_barrier_pct" not in {r for r, _, _ in problems(ts.report)}
+
+
+def test_barrier_head_without_pct_needs_review(tmp_path):
+    """第 12 條(1) 區間下限價欄頭讀不到 %：配息門檻讀不到 → 轉人工覆核，不跳過後宣稱通過。"""
+    ts, _ = check_pair(tmp_path, edits=[Edit("(即期初股價的65%)", "", "ts.art12.table")])
+    assert flagged(ts.report, "doc.coupon_barrier", S.REVIEW_REQUIRED), problems(ts.report)
+    assert flagged(ts.report, "field.coupon_barrier_pct", S.REVIEW_REQUIRED), problems(ts.report)
+
+
+def test_barrier_price_missing_needs_review(tmp_path):
+    """第 12 條(1) 區間下限價格子讀不到（寫 `-`）：價格表列數字數 ≠ 欄數、整張表無效 → 區間下限價轉人工覆核，不宣稱通過。"""
+    ts, _ = check_pair(tmp_path, edits=[Edit("65.0000", "-", "ts.art12.table")])
+    barrier = rule(ts.report, "doc.coupon_barrier")
+    assert [(r.status, r.reason_code) for r in barrier] == [(S.REVIEW_REQUIRED, "document_invalid")], problems(
+        ts.report
+    )
 
 
 def test_other_residue_after_the_table(tmp_path):
@@ -287,6 +310,37 @@ def test_initial_investment_wrong(tmp_path):
     edit = Edit("每單位期初投資金額 =美元 10,000 (", "每單位期初投資金額 =美元 9,900 (", "ts.art18")
     ts, _ = check_pair(tmp_path, edits=[edit])
     assert "initial_investment" in fields(ts.report, "doc.scenario_calculations"), problems(ts.report)
+
+
+def test_scenario_without_coupon_formula_needs_review(tmp_path):
+    """情境三找不到配息算式：該情境的期別與驗算都轉人工覆核，其他情境照常。"""
+    ts, _ = check_pair(tmp_path, edits=[Edit("=美元 10,000 × 1.1417% =美元 114.17", "(略)", "ts.art18.s3")])
+    for rid in ("doc.scenario_guaranteed_periods", "doc.scenario_calculations"):
+        bad = {r.field: r.status for r in rule(ts.report, rid) if r.status != S.PASS}
+        assert bad == {
+            (
+                "情境3_guaranteed_periods" if rid == "doc.scenario_guaranteed_periods" else "情境3_coupons"
+            ): S.REVIEW_REQUIRED
+        }, problems(ts.report)
+
+
+@pytest.mark.parametrize(
+    ("edit", "field"),
+    [
+        (
+            Edit("× 100% =美元 10,000 × 100% =美元 10,000", "× 100%", "ts.art18.s1"),
+            "情境1_principal",
+        ),
+        (Edit("=美元 154.13", "", "ts.art18.s1"), "情境1_profit"),
+    ],
+    ids=["principal", "profit"],
+)
+def test_missing_scenario_1_formula_needs_review(tmp_path, edit, field):
+    ts, _ = check_pair(tmp_path, edits=[edit])
+    calc = {r.field: r for r in rule(ts.report, "doc.scenario_calculations")}
+    assert (calc[field].status, calc[field].reason_code) == (S.REVIEW_REQUIRED, "scenario_formula_unknown"), problems(
+        ts.report
+    )
 
 
 @pytest.mark.parametrize(

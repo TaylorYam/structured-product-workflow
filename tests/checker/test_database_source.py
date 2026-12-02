@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 import barc_synth
+import citi_synth
 import hsbc_synth
 from barc_synth import SYNTH_ISIN, build_pdf
 from db_synth import EMPTY, seed_observable
@@ -260,6 +261,8 @@ def test_exported_ratings_are_the_ones_in_effect_on_the_trade_date(pg, tmp_path)
 # ---------- 評等在核對後改了（#240） ----------
 
 HSBC_RATINGS = Ratings(sp="AA-", moodys="Aa3", fitch="AA")  # 初始評等表的 HSBC 發行機構評等
+CITI_RATINGS = Ratings(sp="A", moodys="A2", fitch="AA-")  # 初始評等表的 Citi 發行機構評等
+CITI_GUARANTOR_RATINGS = Ratings(sp="BBB+", moodys="A3", fitch="A")  # 初始評等表的 Citi 保證機構評等
 
 
 def new_rating(pg, issuer: str, spec) -> None:
@@ -394,12 +397,12 @@ def test_the_export_carries_the_bonus_barrier_of_ben(pg, tmp_path) -> None:
 
 @pytest.mark.db
 def test_the_export_carries_the_coupon_barrier_and_dacn_goes_to_manual_review(pg, tmp_path) -> None:
-    """DACN 寫配息門檻，其他商品寫空值寫法；還沒開放 DACN 的上手（HSBC）轉人工核對。"""
-    fcn, dacn = barc_spec(), hsbc_synth.Spec().with_(ratings=HSBC_RATINGS)
+    """DACN 寫配息門檻，其他商品寫空值寫法；還沒開放 DACN 的上手（Citi；HSBC 已於 workflow #644 開放）轉人工核對。"""
+    fcn, dacn = barc_spec(), citi_synth.Spec().with_(ratings=CITI_RATINGS, guarantor_ratings=CITI_GUARANTOR_RATINGS)
     seed(pg, fcn)
     seed(pg, dacn, product="DACN")
     pg.execute("UPDATE workflow.product SET coupon_barrier_pct = 75 WHERE tdcc = %s", (dacn.product_code,))
-    pdfs = with_iis([*pdfs_of(tmp_path, fcn), hsbc_synth.build_pdf(tmp_path / f"{dacn.product_code}_TS.pdf", dacn)])
+    pdfs = with_iis([*pdfs_of(tmp_path, fcn), citi_synth.build_pdf(tmp_path / f"{dacn.product_code}_TS.pdf", dacn)])
 
     source = from_database(pg, pdfs)
 
