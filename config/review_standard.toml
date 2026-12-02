@@ -7,8 +7,8 @@
 # 本檔只放公開的條款文字與日期，不放客戶或交易資料。
 # 規則說明見 docs/checker/rules/review-standard.md。
 
-version = 50
-effective_date = 2026-11-30
+version = 51
+effective_date = 2026-12-02
 
 [distributor]
 # 受託或銷售機構審查通過之日期（說明書封面 p1）：歷次日期都保留，由舊到新。
@@ -873,6 +873,22 @@ periodic_en = "Periodic"
 basket_zh = "一籃子"
 basket_en = "（Laggard）"
 single_unsupported = true
+normalize_zh = ["brackets"]
+normalize_en = ["whitespace"]
+
+[issuer.ubs.product_names.FCN_Stepdown]
+# UBS FCN_Stepdown 商品名稱（2 份說明書推得，2026-12-02 規格，workflow #641）：和 FCN 相同（不能用名稱辨識 Stepdown）；
+# 參考條件表 Product 是 FCN_Stepdown 時用這個樣板，佔位符與比對方式同 [issuer.ubs.product_name]。
+zh = "瑞銀{ko_observation_zh}{memory_zh}提前出場固定配息連結股票（不保本）{ki_zh}（無擔保）（無保證機構）結構型商品"
+en = "UBS {ko_observation_en} {memory_en}Callable Variable Maturity Equity Linked Notes with {ki_en}Fixed Coupon[（Non Principal Guaranteed, Unsecured and Non-guaranteed）]"
+memory_zh = "記憶式"
+memory_en = "Memory "
+daily_zh = "每日觀察"
+daily_en = "Daily"
+periodic_zh = "定期觀察"
+periodic_en = "Periodic"
+ki_zh = "（含觸及下限價事件）"
+ki_en = "Kick-In Event and "
 normalize_zh = ["brackets"]
 normalize_en = ["whitespace"]
 

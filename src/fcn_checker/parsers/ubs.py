@@ -581,8 +581,11 @@ def _table_fields(fields: dict[str, ParsedField]) -> None:
         bad = table if not table.ok else art9
         fields["underlyings"] = derived("underlyings", bad)
         fields["underlying_prices"] = derived("underlying_prices", bad)
-    for key, col in (("strike_pct", "strike"), ("ko_pct", "ko")):
-        fields[key] = derived(key, table, table.value.pcts[col] if table.ok else None)
+    fields["strike_pct"] = derived("strike_pct", table, table.value.pcts["strike"] if table.ok else None)
+    if table.ok and "ko" not in table.value.pcts:  # FCN_Stepdown 的價格表沒有 KO 欄（parsers/ubs_stepdown.py 另讀 KO%）
+        fields["ko_pct"] = ParsedField.missing("ko_pct", "商品基本資料八價格表沒有提前出場價欄")
+    else:
+        fields["ko_pct"] = derived("ko_pct", table, table.value.pcts["ko"] if table.ok else None)
     ki = fields["ki_type"]
     if ki.ok and ki.value == "none":
         fields["ki_pct"] = ParsedField(
