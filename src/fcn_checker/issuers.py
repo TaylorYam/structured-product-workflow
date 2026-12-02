@@ -14,11 +14,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from .investor_sheet import IisSheet
 from .parsers import barc as barc_parser
-from .parsers import barc_dacn as barc_dacn_parser
 from .parsers import (
+    barc_ben,
+    barc_ben_iis,
     barc_dacn_iis,
     barc_iis,
     barc_stepdown_iis,
@@ -56,6 +58,7 @@ from .parsers import (
     ubs_dacn_iis,
     ubs_iis,
 )
+from .parsers import barc_dacn as barc_dacn_parser
 from .parsers import barc_stepdown as barc_stepdown_parser
 from .parsers import bbva as bbva_parser
 from .parsers import bnp as bnp_parser
@@ -209,6 +212,19 @@ class Template:
     iis: IisTemplate | None = None
     # 範本涵蓋的商品種類（參考條件表 Product 的寫法）：辨識到的範本和該列 Product 不同時轉人工覆核（#311）；Product 空白視為 FCN
     products: frozenset[str] = frozenset({FCN, FCN_EXPRESS})
+    # 只做範本辨識（例：Barclays BEN，workflow #645）：說明書與投資人須知的 `detect` 認得出時一律交「不支援的範本版本」
+    # （轉人工、不能人工放行），也擋住同上手較泛的範本；永遠不算命中，`read`／`rules` 不會被呼叫，也不在 `[auto_check_products]`
+    # 開放、不需要審查標準的名稱樣板
+    detect_only: bool = False
+
+
+def _not_read(lines: Sequence[Line]) -> Any:
+    """只做辨識的範本（`Template.detect_only`）不會讀出：被呼叫就是程式錯誤。"""
+    raise RuntimeError("只做範本辨識的範本不讀出欄位")
+
+
+def _no_rules(ctx: IssuerContext) -> list[CheckResult]:
+    raise RuntimeError("只做範本辨識的範本沒有核對規則")
 
 
 @dataclass(frozen=True)
@@ -303,6 +319,28 @@ BARC_DACN = Template(
         rules=barc_dacn_iis_rules.run_all,
     ),
     products=frozenset({DACN}),
+)
+
+# BARC BEN（workflow #645）：只做範本辨識（Yam 2026-12-02），依「紅利票息」認出後一律轉人工；排在 BARC 最前面，
+# 擋住會認走這份投資人須知的 BARC FCN_Stepdown、FCN 投資人須知範本
+BARC_BEN = Template(
+    code=barc_rules.ISSUER,
+    template_id=barc_ben.TEMPLATE_ID,
+    label="BARC BEN 中文產品說明書",
+    parser_version=barc_ben.PARSER_VERSION,
+    not_covered=(),
+    detect=barc_ben.detect,
+    read=_not_read,
+    rules=_no_rules,
+    iis=IisTemplate(
+        template_id=barc_ben_iis.TEMPLATE_ID,
+        label="BARC BEN 中文投資人須知",
+        parser_version=barc_ben_iis.PARSER_VERSION,
+        detect=barc_ben_iis.detect,
+        read=_not_read,
+    ),
+    products=frozenset({BEN}),
+    detect_only=True,
 )
 
 HSBC = Template(
@@ -1043,7 +1081,12 @@ UBS = Template(
 
 # 上手：範本由專到泛（商品家族在前、FCN 最後）
 REGISTRY: tuple[Issuer, ...] = (
-    Issuer(BARC.code, (BARC_DACN, BARC_STEPDOWN, BARC), reference_fields=barc_rules.REFERENCE_FIELDS, ratings=True),
+    Issuer(
+        BARC.code,
+        (BARC_BEN, BARC_DACN, BARC_STEPDOWN, BARC),
+        reference_fields=barc_rules.REFERENCE_FIELDS,
+        ratings=True,
+    ),
     Issuer(HSBC.code, (HSBC_DACN, HSBC_BEN, HSBC_SUPER_BULL, HSBC), ratings=True),
     Issuer(MS.code, (MS_DACN, MS_BEN, MS), reference_fields=ms_rules.REFERENCE_FIELDS, ratings=True),
     Issuer(
@@ -1156,8 +1199,10 @@ def _detect(
 def _pick(detections: Sequence[_Detection]) -> _Detection | None:
     """同一家上手由專到泛取第一個命中的範本（`detections` 是登記順序、FCN 在前，所以倒著看）；較專的範本認得出商品家族、
     但版本不支援（`DetectionResult.unsupported`）或文件有該家族的標記寫法（`DetectionResult.claimed`）時停在那裡，
-    不退回較泛的範本。"""
+    不退回較泛的範本。只做辨識的範本（`Template.detect_only`）永遠不算命中，`matched` 也停在那裡。"""
     for hit in reversed(detections):
+        if hit[0].detect_only and hit[1].matched:
+            return None
         if hit[1].matched:
             return hit
         if hit[1].unsupported or hit[1].claimed:

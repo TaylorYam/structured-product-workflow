@@ -19,6 +19,9 @@ docs/checker/templates/barc-zh-product-description.md 觀察值設定。PDF 排�
 §14 改成區間計息公式與配息觀察期表（格子 `ts.art14.coupon.{t}.{欄}`：start、end、days、payment），§15 價格表多配息門檻欄
 （格子欄名 `barrier`；列靠上對齊、名稱每行 6 字），§16 一般、最差情況第 2 期起 `× X% × (n/N)`；投資人須知收益分配事項改寫
 配息率 t、價格表多配息門檻欄。
+
+`BenSpec` 畫 BARC BEN（Digital，workflow #645 只做範本辨識）：名稱沒有「自動提前出場」，§14「本商品無配息。」，§15 與投資人
+須知收益分配事項寫 `每單位商品面額 × (100% + 紅利票息)`，價格表沒有 KO 欄；其他段落照 FCN 畫。
 """
 
 from __future__ import annotations
@@ -143,6 +146,31 @@ class DacnSpec(Spec):
         return self.guaranteed_value if self.formula_g is None else self.formula_g
 
 
+@dataclass
+class BenSpec(Spec):
+    """BARC BEN 合成規格（docs/checker/templates/barc-zh-ben.md、barc-zh-ben-iis.md；workflow #645 只做範本辨識）：Digital，
+    名稱沒有「自動提前出場」、英文名稱是 Digital Equity Linked Note；§14「本商品無配息。」、§15 到期公式
+    `每單位商品面額 × (100% + 紅利票息)`、價格表與投資人須知價格表只有最初價格、執行價格兩欄（所以沒有 BEN 範本時投資人須知
+    會被 BARC FCN_Stepdown 範本認走）。其他段落照 BARC FCN 畫（只做辨識，不讀）。`annual` 是紅利票息；數值是虛構的，
+    組合和樣本不同。"""
+
+    tenor: int = 3
+    strike: Decimal = Decimal("95.00")
+    annual: Decimal = Decimal("8.75")
+
+    def expected_name_zh(self) -> str:
+        return f"英商巴克萊銀行{self.tenor}個月{self.currency_zh}計價連結股權結構型商品（不保本）（無擔保及無保證機構）（下稱「本商品」）"
+
+    def expected_name_en(self) -> str:
+        return (
+            f"{self.tenor} Months {self.ccy} Digital Equity Linked Note issued by Barclays Bank PLC "
+            "(unsecured and non-guaranteed)"
+        )
+
+
+BEN_FORMULA = "每單位商品面額 × (100% + 紅利票息)"  # BARC BEN §15 與投資人須知收益分配事項的到期公式（Digital）
+
+
 # DACN §15 價格表各欄（欄頭 x、數字 x），依有沒有 KI 欄（範本規格 §5；仿樣本版面）
 DACN_PRICE_COLUMNS = {
     False: (("initial", 126.0, 127.3), ("strike", 179.7, 206.0), ("barrier", 284.5, 310.7), ("ko", 389.2, 415.5)),
@@ -258,6 +286,8 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
     monthly = s.monthly_value
     ko_term = "自動提前出場觸發價格" if s.memory else "觸發水準"
     dacn = s if isinstance(s, DacnSpec) else None
+    ben = isinstance(s, BenSpec)
+    no_ko_column = s.step is not None or ben  # Stepdown（#544）、BEN（#645）價格表沒有 KO 欄
 
     def split_at(text: str, *cuts: int) -> list[str]:
         """整段改字後在固定位置切開（版面上分成幾行的文字，改字要看整段）。"""
@@ -500,12 +530,19 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
     article(14, "配息資料及其計算公式：")
     if dacn:
         _dacn_art14(w, dacn, rows)
+    elif ben:
+        w.line(81.0, "本商品無配息。")
     else:
         w.line(81.0, "每單位商品面額 × 配息率")
         w.line(81.0, f"「配息率」係指每月之配息率為{monthly}%(顯示至小數點後第4 位)（即年利率為{s.annual}%）。")
 
     article(15, "到期贖回計算公式，最低保證配息率及參與率:")
     sub(1, "到期贖回：", x_num=67.7, x_body=96.0)
+    if ben:
+        w.line(96.0, "如標的資產之最終價格係高於或等於其執行價格，則發行機構應於到期日給付依下列公式計算之最終現")
+        w.line(96.0, "金交割金額以贖回本商品:")
+        w.line(182.5, BEN_FORMULA)
+        w.line(182.5, f"其中紅利票息 = {s.annual}%")
     multi = len(s.underlyings) > 1
     if multi:
         w.line(67.7, "「最終價格」就某標的資產而言，指該標的資產於「最終評價日」之「相關價格」；")
@@ -524,14 +561,14 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
         w.line(67.7, "「觸及生效評價日」指各配息評價日；", gap=23)
     if s.ki != "none":
         w.line(67.7, f"「觸及生效價格」詳見下表所示（為最初價格的{s.ki_pct}%)；", gap=23)
-    if s.step is None:  # Stepdown 第 15 條沒有 KO 定義句（#544）
+    if not no_ko_column:  # Stepdown 第 15 條沒有 KO 定義句（#544）
         w.line(67.7, f"「{ko_term}」詳見下表所示（為最初價格的{s.ko}%）；", gap=23)
 
     def price_table(section: str, cross_page: bool) -> None:
         """價格表：表頭在段落 `section`，格子在 `section.{標的序}.{欄}`；畫完回到原段落。"""
         outer, w.section = w.section, section
         cols = [("initial", 173.3), ("strike", 251.4), ("ko", 354.5)] + ([("ki", 457.5)] if s.ki != "none" else [])
-        if s.step is not None:  # Stepdown 價格表沒有 KO 欄（#544）
+        if no_ko_column:
             cols = [c for c in cols if c[0] != "ko"]
         head = {
             "initial": ["最初價格"],
@@ -569,7 +606,7 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
             for key, x in (("initial", 174.6), ("strike", 277.7), ("ko", 380.8)) + (
                 (("ki", 483.8),) if s.ki != "none" else ()
             ):
-                if key == "ko" and s.step is not None:
+                if key == "ko" and no_ko_column:
                     continue
                 w.put(x, y, vals[key], section=f"{section}.{i}.{key}")
             name_lines = _wrap_name(u.name)
@@ -586,12 +623,16 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
         w.line(67.7, "「表現最差之標的資產」指於最終評價日當日價值最低之標的資產。")
     w.line(96.0, "發行機構應以實物交割時，將根據發行機構及相關結算機構規則進行交割活動。")
     when = "第1 個配息支付日" if dacn else "每一個配息支付日"
-    sub(2, f"最低保證配息率：發行機構將於{when}支付依下列公式計算之配息金額：", x_num=67.7, x_body=96.0)
-    w.line(182.5, f"每單位商品面額 × {monthly}%(顯示至小數點後第4 位)")
+    if ben:
+        sub(2, "參與率：0.00%", x_num=67.7, x_body=96.0)
+    else:
+        sub(2, f"最低保證配息率：發行機構將於{when}支付依下列公式計算之配息金額：", x_num=67.7, x_body=96.0)
+        w.line(182.5, f"每單位商品面額 × {monthly}%(顯示至小數點後第4 位)")
     if dacn:
         w.line(96.0, "投資人請注意，本商品之後續配息的配息率取決於配息觀察期內各標的資產相關價格之表現，故後續配")
         w.line(96.0, "息並無保證，最壞情況下可能為零。")
-    sub(3, "參與率：不適用。", x_num=67.7, x_body=96.0)
+    if not ben:
+        sub(3, "參與率：不適用。", x_num=67.7, x_body=96.0)
     article(16, "投資收益計算方法，包含本金虧損之機率及以情境分析解說最大可能獲利、損失：")
     sub(3, "以情境分析解說最大可能獲利、損失及其他狀況之年化平均報酬率：", x_num=67.7, x_body=96.0)
     notional = f"{s.denom:,} {s.currency_zh}"
@@ -1115,13 +1156,21 @@ def build_iis_pdf(
             _dacn_iis_income(w, s)
             w.line(48.4, "(3) 指定提前現金交割金額：請參閱中文產品說明書。")
             return
-        para(
-            f"(1) 配息金額：每單位商品面額乘以每月之配息率（為{s.monthly_value}%(顯示至小數點後第4位)，"
-            f"即年利率為{s.annual}%）所計算之配息金額。"
-        )
+        ben = isinstance(s, BenSpec)
+        if ben:  # BEN（#645）：Digital 到期公式
+            para(
+                "(1)到期贖回：(a)現金交割：如標的資產之最終價格係高於或等於其執行價格，則發行機構應於到期日給付依下列公式計算之最終現金交割金額以贖回本商品:"
+            )
+            w.line(60.0, BEN_FORMULA)
+            w.line(60.0, f"其中紅利票息 = {s.annual}%")
+        else:
+            para(
+                f"(1) 配息金額：每單位商品面額乘以每月之配息率（為{s.monthly_value}%(顯示至小數點後第4位)，"
+                f"即年利率為{s.annual}%）所計算之配息金額。"
+            )
         # 價格表前的說明句列出表上的價格名詞（Stepdown 沒有觸發價格，#544）
         terms = ["最初價格", "執行價格"]
-        if s.step is None:
+        if s.step is None and not ben:
             terms.append("自動提前出場觸發價格" if s.memory else "觸發水準")
         if s.ki != "none":
             terms.append("觸及生效價格")
@@ -1147,7 +1196,7 @@ def build_iis_pdf(
             (252.6, 276.6, ["執行價格（為最初", f"價格的{s.strike}%）(四", "捨五入至小數點後", "第4 位)"], s.strike),
             (363.5, 387.5, ko_head, s.ko),
         ]
-        if s.step is not None:  # Stepdown 投資人須知價格表沒有 KO 欄（#544）
+        if s.step is not None or ben:  # Stepdown（#544）、BEN（#645）投資人須知價格表沒有 KO 欄
             columns.pop()
         if s.ki != "none":
             columns.append(
