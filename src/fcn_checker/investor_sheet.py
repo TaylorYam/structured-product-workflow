@@ -64,6 +64,7 @@ IIS_FIELDS: dict[str, str] = {
     "monthly_coupon_ceiling_pct": "Decimal：最大利率值 %（DBS；= 括號內年利率 ÷ 12 無條件進位到 4 位）",
     "tenor_mentions": "tuple[Occurrence, ...]：天期（月）的其他出處（GS 匯兌風險、費用說明；每處 = 商品年期）",
     "redemption_pct_mentions": "tuple[Occurrence, ...]：到期買回「每單位面額 × X%」的 X（GS；每處 = 100）",
+    "maturity_redemption_pct": "Decimal：到期贖回金額「每單位面額×X%」的 X，保留顯示位數（SG Snowball 收益分配事項 (1)；= 同商品說明書第 8 項）",
 }
 
 

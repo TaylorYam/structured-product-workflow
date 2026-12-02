@@ -30,7 +30,7 @@
 |---|---|---|
 | `Snowball_Stepdown` | 大於 0 的數字 | 照 FCN_Stepdown（共用 `field.ko_step_pct`、`field.ko_levels`）：說明書降幅 = 表上降幅、每期 KO% 逐期比 |
 | `Snowball_Stepdown` | 沒有這欄、空白、`-`、0、負數、非數字 | 兩項都轉人工覆核 |
-| `Snowball` | 空白、`-` 或 0 | **視為不降（0）**（Yam 2026-12-03 決定）：說明書每期往下降 → `field.ko_step_pct` 與 `field.ko_levels` 判不一致，空白時訊息寫「KO 降幅空白：Snowball 視為不降（0）」 |
+| `Snowball` | 空白、`-` 或 0 | **視為不降（降幅 0）**（Yam 2026-12-03 決定）：說明書每期往下降 → `field.ko_step_pct` 與 `field.ko_levels` 判不一致，空白時訊息寫「KO 降幅空白：Snowball 視為不降（降幅 0）」 |
 | `Snowball` | 大於 0 的數字 | 照 Snowball_Stepdown 比 |
 | `Snowball` | 沒有這欄、負數、非數字 | 兩項都轉人工覆核 |
 

@@ -14,6 +14,11 @@ DACN（`DacnSpec`，docs/checker/templates/sg-zh-dacn.md、sg-zh-dacn-iis.md，w
 BEN（`BenSpec`，docs/checker/templates/sg-zh-ben.md、sg-zh-ben-iis.md，workflow #637）：現行版 Digital，第 8 項到期公式
 「×(100%+紅利)」與「紅利=X%」、門檻價；第 12 項沒有日期表；第 14 項 (3) 参與率不適用；第 15 項三個情境；投資人須知的商品簡介
 與收益分配事項同樣改寫。
+
+Snowball（`SnowballSpec`，docs/checker/templates/sg-zh-snowball.md、sg-zh-snowball-iis.md，workflow #667）：第 8 項自動提前出場
+「×(100%+自動提前出場配息率)」、「自動提前出場配息率＝X%×(i/12)」、每期 KO% 表（固定往下降）、到期公式「×P%」；封面代號句寫
+「受託機構商品代號」；第 12 項 (8) 評價日與自動提前出場日表；第 15 項四個情境（自動提前出場、到期、兩個交股）；投資人須知第一列
+「本商品之投資風險警語 中文投資人須知刊印日期：…」、相關機構第 4 點沒有「（下稱「…」）」、收益分配事項同樣改寫。
 """
 
 from __future__ import annotations
@@ -48,6 +53,8 @@ NAME = STANDARD["issuer"]["sg"]["product_name"]
 DACN_NAME = STANDARD["issuer"]["sg"]["product_names"][DACN_PRODUCT]
 BEN_PRODUCT = "BEN"
 BEN_NAME = STANDARD["issuer"]["sg"]["product_names"][BEN_PRODUCT]
+SNOWBALL_PRODUCT = "Snowball"
+SNOWBALL_NAME = STANDARD["issuer"]["sg"]["product_names"][SNOWBALL_PRODUCT]
 WARNING = STANDARD["issuer"]["sg"]["fixed_warning"]
 WARNING_CH1 = STANDARD["issuer"]["sg"]["fixed_warning_variants"][0]
 ISSUER = STANDARD["issuer"]["sg"]["issuer_name"]
@@ -272,6 +279,38 @@ class BenSpec(Spec):
         return self.strike if self.barrier is None else self.barrier
 
 
+@dataclass
+class SnowballSpec(Spec):
+    """SG Snowball 合成規格（docs/checker/templates/sg-zh-snowball.md、sg-zh-snowball-iis.md）：沒有固定配息；`annual` 是
+    自動提前出場配息率（紅利，同參考條件表 `Coupon p.a. (%)`）；每期 KO% 從 `ko` 起每期降 `step`（0 → 每期相同）；到期贖回
+    = 100% + 紅利 × 期數 ÷ 12。預設照樣本的型態（美元、12 個月、3 檔、每期觀察記憶式、Non-Call 1、KI 到期觀察），數值是虛構的。
+    情境一在第 `first_callable` 個評價日出場；情境三最差標的收盤價 = 下限價 × 90%、情境四 = 0；剩餘金額照第 8 項公式無條件進入
+    至 2 位（`cash_digits` 給值時改照實際乘積四捨五入到那個位數，模擬樣本的寫法）。"""
+
+    ki: str = "AM"
+    tenor: int = 12
+    first_callable: int = 1
+    ko_obs: str = "P"
+    memory: bool = True
+    annual: Decimal = Decimal("9.60")
+    ki_pct: Decimal = Decimal("65.00")
+    strike: Decimal = Decimal("72.50")
+    step: Decimal = Decimal("2.5")
+    cash_digits: int | None = None
+
+    @property
+    def template(self) -> dict[str, Any]:
+        return SNOWBALL_NAME
+
+    @property
+    def ko_levels(self) -> list[Decimal]:
+        return [self.ko - self.step * (j - 1) for j in range(1, self.tenor + 1)]
+
+    @property
+    def maturity_pct(self) -> Decimal:
+        return (100 + self.annual * self.tenor / 12).quantize(Q4, ROUND_HALF_UP)
+
+
 # 範本規格 §2.1 的固定寫法（說明書）與投資人須知範本規格 §1.1（a、b 由 `_dacn_coupon` 填）
 DACN_TS_DEFINITIONS = (
     "n(i)(i={a}-{b}) = 於第i個配息週期內對所有連結標的而言均為預定交易日之日數內，所有連結標的收盤價皆大於或等於其執行價的預定交易日"
@@ -342,7 +381,7 @@ def _price_table(d: FlowDoc, s: Spec, section: str, *, reprint: bool) -> None:
     cols: list[tuple[str, Decimal | None, list[str]]] = [("期初價格", None, [])]
     if isinstance(s, BenSpec):
         cols.append(("門檻價", s.bonus_barrier, [f"(期初價格的{s.bonus_barrier:.2f}%)"]))
-    if s.autocall:
+    if s.autocall and not isinstance(s, SnowballSpec):  # Snowball 的每期 KO% 在自動提前出場價表
         cols.append(("自動提前出場價", s.ko, [f"(期初價格的{s.ko:.2f}%)"]))
     if s.ki != "none":
         cols.append(("下限價", s.ki_pct, [f"（期初價格的 {s.ki_pct:.2f}%)"]))
@@ -615,13 +654,17 @@ def build_iis_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), used: set[
     unit, worst = s.currency_zh, ("最差表現之連結標的" if s.count > 1 else "連結標的")
     trustee = s.product_code if s.trustee_code is None else s.trustee_code
     label = "受託或銷售機構商品代號" if s.legacy else "受託機構商品代號"
+    snowball = isinstance(s, SnowballSpec)
+    if snowball:  # 第一列：警語標題與刊印日期同一列（投資人須知範本規格 §3）
+        w.line(28, f"本商品之投資風險警語          中文投資人須知刊印日期：{s.print_date(s.trade_date)}")
     w.line(260, "中文投資人須知", gap=16)
     d.text(28, s.name_zh)
     d.text(28, s.name_en)
     d.text(28, f"商品種類：{PRODUCT_TYPE}")
     d.text(28, f"TDCC商品代號{s.product_code}，{label} {trustee}，ISIN為XS1999900001")
-    w.line(28, "本商品之投資風險警語")
-    w.line(352, f"中文投資人須知刊印日期：{s.print_date(s.trade_date)}")
+    if not snowball:
+        w.line(28, "本商品之投資風險警語")
+        w.line(352, f"中文投資人須知刊印日期：{s.print_date(s.trade_date)}")
     d.section = "warn"
     for n, t in enumerate(
         [
@@ -652,7 +695,8 @@ def build_iis_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), used: set[
     d.text(28, GUARANTOR_ORG)
     d.text(28, "(地址：1 Fictional Boulevard, Paris)")
     d.text(28, f"3. 總代理人：{AGENT['cover']}(地址：台北市信義區虛構路1號)")
-    d.text(28, f"4. 受託或銷售機構：{DIST['name']}（下稱「{DIST_SHORT}」）(地址：{ADDRESS_COVER})")
+    short = "" if snowball else f"（下稱「{DIST_SHORT}」）"
+    d.text(28, f"4. 受託或銷售機構：{DIST['name']}{short}(地址：{ADDRESS_COVER})")
     d.section = "summary"
     w.line(28, "貳、境外結構型商品事項")
     w.line(28, "1.")
@@ -660,7 +704,13 @@ def build_iis_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), used: set[
     ben = isinstance(s, BenSpec)
     for t in (
         "受託及銷售對象：專業投資人 及OSU客戶",
-        "本商品風險程度：RR4" if ben else "本商品風險程度：本商品風險程度為RR4",
+        "本商品風險程度：RR4"
+        if ben
+        else (
+            "本商品風險程度：本商品產品類別為優化組合型，產品複雜度為中，產品風險等級為高，受託對象為專業投資人及OSU客戶"
+            if snowball
+            else "本商品風險程度：本商品風險程度為RR4"
+        ),
         "保證機構之長期債務信用評等：截至本中文投資人須知刋印日期，" + ratings_text(s.guarantor_ratings),
         "本商品之發行評等：專業投資人及OSU客戶不適用",
         f"計價幣別：{unit}",
@@ -750,7 +800,7 @@ def _iis_table(d: FlowDoc, s: Spec) -> None:
     cols: list[tuple[str, Decimal | None]] = [("期初價格", None)]
     if ben:
         cols.append(("門檻價", s.bonus_barrier))
-    if s.autocall:
+    if s.autocall and not isinstance(s, SnowballSpec):
         cols.append(("自動提前出場價", s.ko))
     if s.ki != "none":
         cols.append(("下限價", s.ki_pct))
@@ -785,6 +835,9 @@ def _iis_coupon(d: FlowDoc, s: Spec, unit: str, worst: str) -> None:
     d.w.line(40, "收益分配事項，舉例如下：")
     if isinstance(s, BenSpec):
         _ben_iis_coupon(d, s, unit)
+        return
+    if isinstance(s, SnowballSpec):
+        _snowball_iis_coupon(d, s, unit)
         return
     kind = "自動提前出場贖回金額或到期贖回金額" if s.autocall else "到期贖回金額"
     d.text(40, f"主要給付項目為配息金額及{kind}：")
@@ -887,6 +940,40 @@ def _ben_iis_coupon(d: FlowDoc, s: BenSpec, unit: str) -> None:
     d.text(40, "(1) 受託或銷售不成立之情形：發行機構保留權利取消該商品之發行。")
 
 
+SNOWBALL_EVENT = (
+    "自動提前出場事件：若於任一評價日i (i={k}-{n})，所有連結標的發生記憶事件成為自動提前出場標的，則視為於該日發生自動提前"
+    "出場事件。為避免疑慮，(i)所有連結標的無須於同一預定交易日成為自動提前出場標的；及(ii)若於最終評價日當日發生自動提前"
+    "出場事件，發行機構將在自動提前出場日以自動提前出場贖回金額贖回本商品，「到期贖回」有關之條款將不適用。"
+)
+SNOWBALL_DELIVERY = (
+    "若於最終評價日最差表現之連結標的收盤價小於下限價，於到期日將實體交付該連結標的之應實際交付數並支付剩餘金額。"
+)
+
+
+def _snowball_iis_coupon(d: FlowDoc, s: SnowballSpec, unit: str) -> None:
+    """Snowball 收益分配事項（投資人須知範本規格 §1）：自動提前出場公式與配息率、自動提前出場事件、到期 (1)(2)。"""
+    for t in (
+        "主要給付項目為自動提前出場贖回金額或到期贖回金額：",
+        f"■於自動提前出場日，發行機構將依下列計算公式以{unit}為計價單位給付：",
+        "自動提前出場贖回金額＝每單位面額×(100%+自動提前出場配息率)",
+        f"自動提前出場配息率＝{s.annual:.2f}%×(i/12) (i={s.first_callable}~{s.tenor})。",
+        SNOWBALL_EVENT.format(k=s.first_callable, n=s.tenor),
+        f"■於到期日，發行機構將依下列計算公式以{unit}為計價單位給付：",
+        "到期贖回金額：若不曾發生任何自動提前出場事件，到期日將依下列(1)、(2)方式贖回：",
+        f"(1)若於最終評價日最差表現之連結標的收盤價大於或等於下限價，到期贖回金額＝每單位面額×{s.maturity_pct}%",
+        f"(2){SNOWBALL_DELIVERY}",
+        "應實際交付數=數額向下調整至最接近的整數位",
+        "數額=每單位面額/於最終評價日連結標的執行價，並無條件進入至小數點第四位。",
+        "收盤價：請參閱中文產品說明書。",
+        "連結標的表現：(連結標的之收盤價/連結標的期初價格)-1",
+    ):
+        d.text(40, t)
+    d.w.line(28, "3. 贖回價金之計算：")
+    d.text(40, "自動提前出場贖回金額、到期贖回金額之計算：請參考上述收益分配事項")
+    d.w.line(28, "4. 發行不成立之處理：")
+    d.text(40, "(1) 發行不成立之情形：發行機構保留權利取消該商品之發行。")
+
+
 def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = True) -> Path:
     """合成 SG 說明書 `<商品代號>_TS.pdf`；`edits` 依段落代號改字（兩份都套用）；`iis` 時旁邊另寫一份投資人須知。"""
     used: set[Edit] = set()  # 說明書與投資人須知共用：改字換到哪一份都算
@@ -900,7 +987,8 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
     worst_of = "最差表現之連結標的" if s.count > 1 else "連結標的"
     w.line(32, "中文產品說明書", gap=16)
     d.text(32, s.name_zh)
-    d.text(28, f"TDCC商品代號{s.product_code}，受託或銷售機構商品代號 {trustee}，ISIN為XS1999900001")
+    code_label = "受託機構商品代號" if isinstance(s, SnowballSpec) else "受託或銷售機構商品代號"
+    d.text(28, f"TDCC商品代號{s.product_code}，{code_label} {trustee}，ISIN為XS1999900001")
     _pair(d, "商品中文名稱", [s.name_zh, "（下稱「本商品」）"])
     _pair(d, "商品英文名稱", [s.name_en])
     _pair(d, "商品種類", [PRODUCT_TYPE])
@@ -952,7 +1040,7 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
         15: "投資收益計算方法，包含本金虧損之機率及以情境分析解說最大可能獲利、損失及其他狀況之平均年化報酬率：",
         26: "ISIN 代碼：XS1999900001",
     }
-    if isinstance(s, BenSpec):
+    if isinstance(s, (BenSpec, SnowballSpec)):
         titles[13] = "配息資料及其計算公式：詳情請參閱上述第一章第8 項「主要給付項目及其計算方式」。"
         titles[14] = "到期贖回計算公式，包含最低保證配息率及參與率："
     for n in range(1, 27):
@@ -983,7 +1071,7 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
             write_notes(d.w, s.underlyings, "inline", x=50, label="({k})", heading=None, width=48)
         elif n == 12:
             _dates(d, s, ends, payments)
-        elif n == 14 and isinstance(s, BenSpec):
+        elif n == 14 and isinstance(s, (BenSpec, SnowballSpec)):
             _sub(d, 1, "到期贖回計算公式：請參考上述第一章第8 項「主要給付項目及其計算方式」部份。")
             _sub(d, 2, "到期最低保證配息率：請參考上述第一章第13 項「配息資料及其計算公式」部份。")
             _sub(d, 3, "参與率：本商品不適用。")
@@ -995,10 +1083,15 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
             d.text(86, "發行機構並無發生提前終止事件並履行本商品的所有義務且投資人並未申請提前贖回。")
             d.text(86, f"總投資金額 = {s.units}單位面額 = {s.amount(int(s.total))}")
             d.text(86, f"天期：{s.months(s.tenor)}")
-            d.text(86, f"配息率 = {s.annual:.2f}%" if isinstance(s, BenSpec) else f"配息率 = {s.monthly} %")
+            if isinstance(s, SnowballSpec):
+                d.text(86, f"自動提前出場配息率＝{s.annual:.4f}% p.a.")
+            else:
+                d.text(86, f"配息率 = {s.annual:.2f}%" if isinstance(s, BenSpec) else f"配息率 = {s.monthly} %")
             _price_table(d, s, "art15.table", reprint=True)
             if isinstance(s, BenSpec):
                 _ben_scenarios(d, s)
+            elif isinstance(s, SnowballSpec):
+                _snowball_scenarios(d, s)
             elif isinstance(s, DacnSpec):
                 _dacn_scenarios(d, s)
             else:
@@ -1140,9 +1233,166 @@ def _ben_article8(d: FlowDoc, s: BenSpec, unit: str) -> None:
     _price_table(d, s, "art8.table", reprint=False)
 
 
+def _pct(x: Decimal) -> str:
+    """每期 KO% 的寫法：整數不寫小數（同真實樣本「…的100%」）。"""
+    return f"{x.normalize():f}"
+
+
+def _snowball_article8(d: FlowDoc, s: SnowballSpec, unit: str) -> None:
+    """Snowball 第 8 項（範本規格 §3.1）：自動提前出場公式、配息率、事件、記憶事件、每期 KO% 表、到期 (1)(2)、定義、價格表。"""
+    d.text(50, "主要給付項目為自動提前出場贖回金額或到期贖回金額：")
+    d.text(50, f"■ 若發生提前出場事件，於自動提前出場日，發行機構將依下列計算公式以{unit}為計價單位給付：")
+    d.text(68, "自動提前出場贖回金額＝每單位面額×(100%+自動提前出場配息率)")
+    d.text(68, f"自動提前出場配息率＝{s.annual:.2f}%×(i/12) (i={s.first_callable}~{s.tenor})")
+    d.text(68, SNOWBALL_EVENT.format(k=s.first_callable, n=s.tenor))
+    d.text(
+        68,
+        "記憶事件：任何連結標的於記憶事件觀察期間任一預定交易日之收盤價大於或等於自動提前出場價，則該連結標的發生記憶事件，"
+        "並成為自動提前出場標的。",
+    )
+    d.text(68, "自動提前出場價：")
+    d.section = "art8.ko"
+    d.cell(90, "評價日")
+    d.cell(300, "自動提前出場價")
+    for j, (day, pct) in enumerate(zip(s.ends, s.ko_levels, strict=True), start=1):
+        d.cell(90, f"i={j}")
+        d.cell(140, s.date(day))
+        if j == s.tenor:
+            d.cell(220, "（最終評價日）")
+        d.cell(300, f"連結標的之期初價格的{_pct(pct)}%")
+    d.section = "art8"
+    d.text(68, "為避免疑慮，若發生自動提前出場事件，於自動提前出場日後發行機構對本商品將無後續義務。")
+    d.text(50, f"■ 於到期日，發行機構將依下列計算公式以{unit}為計價單位給付：")
+    d.text(68, "到期贖回金額：若不曾發生任何自動提前出場事件，到期日將依下列(1)、(2)方式贖回：")
+    _sub(d, 1, "若於最終評價日最差表現之連結標的收盤價大於或等於下限價，", 72)
+    d.text(86, f"到期贖回金額＝每單位面額×{s.maturity_pct}%")
+    _sub(d, 2, SNOWBALL_DELIVERY, 72)
+    d.text(86, "應實際交付數=數額向下調整至最接近的整數位")
+    d.text(86, "數額=每單位面額/於最終評價日連結標的執行價，並無條件進入至小數點第四位。")
+    d.text(
+        86,
+        "倘計算數額之結果有畸零數，則該畸零數應乘以於最終評價日最差表現之連結標的收盤價，並無條件進入至小數點第二位，"
+        "以現金支付（「剩餘金額」）。",
+    )
+    d.text(50, "收盤價：就股票及一預定交易日而言，交易所於當日公佈有關連結標的之官方收盤價。")
+    d.text(50, "連結標的表現：（連結標的之收盤價／連結標的期初價格）-1")
+    d.text(50, "期初價格：連結標的於訂價日之價格")
+    d.text(50, f"下限價：連結標的期初價格的{s.ki_pct:.2f}%")
+    d.text(50, f"執行價：連結標的期初價格的{s.strike:.2f}%")
+    _price_table(d, s, "art8.table", reprint=False)
+
+
+def _snowball_dates(d: FlowDoc, s: SnowballSpec) -> None:
+    """Snowball 第 12 項（範本規格 §3.2）：(1)～(7) 日期條文、(8) 評價日與自動提前出場日表（末列只標「（最終評價日）」）。"""
+    _sub(d, 1, f"商品年期：{s.months(s.tenor)}")
+    _sub(d, 2, f"訂價日：{s.date(s.trade_date)}")
+    _sub(d, 3, f"發行日／交割日：{s.date(s.issue_date)}")
+    _sub(d, 4, "自動提前出場日：請參考下表相對應之日期（惟應遵守營業日順延慣例）（下稱「自動提前出場日」）")
+    _sub(
+        d,
+        5,
+        "評價日及最終評價日：請參考下表相對應之日期；如當日非所有連結標的之預定交易日，次一所有連結標的之預定交易日為之。",
+    )
+    _sub(d, 6, f"到期日：{s.date(s.maturity_date)}（惟應遵守營業日順延慣例）")
+    _sub(d, 7, "預定交易日：指就連結標的而言，各交易所原定在其各自之正常交易時段開盤之任何日子。")
+    _sub(d, 8, "評價日與自動提前出場日：受限於自動提前出場事件，目前預定的評價日與自動提前出場日如下：")
+    d.section = "art12.table"
+    d.cell(90, "評價日")
+    d.cell(300, "自動提前出場日")
+    labelled = s.label_row or s.tenor
+    for j in range(1, s.tenor + 1):
+        d.cell(90, f"i={j}")
+        d.cell(140, s.date(s.ends[j - 1]))
+        if j == labelled:
+            d.cell(220, "（最終評價日）")
+        d.cell(300, s.date(s.payments[j - 1]))
+    d.section = "art12"
+    d.text(50, "營業日：紐約之商業銀行和外匯市場於結算款項並為一般業務營業的日子。")
+
+
+def _snowball_scenarios(d: FlowDoc, s: SnowballSpec) -> None:
+    """Snowball 第 15 項四個情境（範本規格 §3.4）：情境一第 k 個評價日自動提前出場、情境二到期 ≥ 下限價、情境三、四交股
+    （最差標的 = 第 1 檔，收盤價 = 下限價 × 90%、0）。"""
+    total, ccy = s.amount(int(s.total)), s.underlying_ccy
+    i = s.first_callable
+    pct = (100 + s.annual * i / 12).quantize(Q4, ROUND_HALF_UP)
+    amount = (s.total * pct / 100).quantize(Q2, ROUND_HALF_UP)
+    d.section = "scen.一"
+    d.text(28, "情境一：較佳情況")
+    d.text(28, f"假設於第{i}個評價日，發生自動提前出場事件，於自動提前出場日以現金結算收益：")
+    d.text(28, f"自動提前出場贖回金額＝{s.units} 單位×每單位面額{s.amount(s.denom)}×[100%+{s.annual:.2f}%×({i}/12)]")
+    d.text(136, f"＝{total}×{pct}%")
+    d.text(136, f"＝{s.money(amount)}")
+    r = (pct - 100).quantize(Q2, ROUND_HALF_UP)
+    y = ((pct - 100) * 12 / i).quantize(Q4, ROUND_HALF_UP)
+    d.text(28, "總報酬率＝[自動提前出場贖回金額 / 總投資金額] -1")
+    d.text(136, f"＝[{s.money(amount)} / {total}]-1")
+    d.text(136, f"＝{r}%（平均年化報酬率：{y}%）")
+    d.section = "scen.二"
+    maturity = int(s.total * s.maturity_pct / 100)
+    d.text(28, "情境二：中間情況")
+    d.text(
+        28,
+        "假設不曾發生任何自動提前出場事件，且於最終評價日最差表現之連結標的收盤價大於或等於下限價，於到期日以現金結算收益：",
+    )
+    d.text(28, f"到期贖回金額＝{s.units} 單位×每單位面額{s.amount(s.denom)}×{s.maturity_pct}%")
+    d.text(136, f"＝{s.amount(maturity)}")
+    exact = s.maturity_pct - 100
+    d.text(28, "總報酬率＝[到期贖回金額 / 總投資金額] -1")
+    d.text(136, f"＝[{s.amount(maturity)} / {total}]-1")
+    d.text(
+        136,
+        f"＝{exact.quantize(Q2, ROUND_HALF_UP)}%（平均年化報酬率：{(exact * 12 / s.tenor).quantize(Q2, ROUND_HALF_UP)}%）",
+    )
+    strike = price(s.initials[0], s.strike)
+    strike_text = s.money(strike, ccy, 4)
+    worse = (price(s.initials[0], s.ki_pct) * Decimal("0.9")).quantize(Q4, ROUND_HALF_UP)
+    for number, title, close, below in (
+        ("三", "較差情況", worse, "小於下限價"),
+        ("四", "最差情況", Decimal(0), "小於執行價且小於下限價"),
+    ):
+        d.section = f"scen.{number}"
+        close_text = s.money(close, ccy, 4)
+        quantity = (Decimal(s.denom) / strike).quantize(Q4, ROUND_CEILING)
+        whole = int(quantity.quantize(Decimal(1), ROUND_DOWN))
+        frac = quantity - whole
+        exact_cash = close * frac
+        if s.cash_digits is None:  # 第 8 項公式：無條件進入至 2 位；持有現金 = 剩餘金額 × 單位數
+            digits = 2
+            cash = exact_cash.quantize(Q2, ROUND_CEILING)
+            held = cash * s.units
+        else:  # 樣本寫法：照實際乘積四捨五入到 `cash_digits` 位，持有現金再四捨五入到 2 位
+            digits = s.cash_digits
+            cash = exact_cash.quantize(Decimal(1).scaleb(-digits), ROUND_HALF_UP)
+            held = (cash * s.units).quantize(Q2, ROUND_HALF_UP)
+        d.text(28, f"情境{number}：{title}")
+        d.text(
+            28,
+            f"假設不曾發生任何自動提前出場事件，於最終評價日最差表現之連結標的(k=1)收盤價= {close_text}{below}，於到期日"
+            "以實體交付應實際交付數並支付剩餘金額的形式結算收益：",
+        )
+        d.text(28, "數額計算＝每單位面額 / 於最終評價日最差表現之連結標的執行價")
+        d.text(136, f"＝{s.amount(s.denom)} / {strike_text}")
+        d.text(136, f"＝{quantity:,.4f}")
+        d.text(28, f"應實際交付數＝數額向下調整至最接近的整數位 = {whole:,} 單位")
+        d.text(28, f"加上現金交割＝{close_text}×{frac:.4f}")
+        d.text(136, f"＝{s.money(cash, decimals=digits)}")
+        d.text(
+            28,
+            f"總投資金額＝{s.units}單位面額，因此，到期日將獲得應實際交付數{whole * s.units:,}單位加上現金{s.money(held)}",
+        )
+        ret = close / strike * 100 - 100
+        r, y = ret.quantize(Q2, ROUND_HALF_UP), (ret * 12 / s.tenor).quantize(Q2, ROUND_HALF_UP)
+        d.text(28, "總報酬率＝[到期贖回金額 / 總投資金額] -1")
+        d.text(28, f"＝{{[{total}×({close_text} / {strike_text}) / {total}}} -1＝{r}%（平均年化報酬率：{y}%））")
+
+
 def _article8(d: FlowDoc, s: Spec, unit: str, worst_of: str) -> None:
     if isinstance(s, BenSpec):
         _ben_article8(d, s, unit)
+        return
+    if isinstance(s, SnowballSpec):
+        _snowball_article8(d, s, unit)
         return
     kind = "自動提前出場贖回金額或到期贖回金額" if s.autocall else "到期贖回金額"
     d.text(50, f"主要給付項目為配息金額及{kind}：")
@@ -1273,6 +1523,9 @@ def _dates(d: FlowDoc, s: Spec, ends, payments) -> None:
     if isinstance(s, BenSpec):
         _ben_dates(d, s)
         return
+    if isinstance(s, SnowballSpec):
+        _snowball_dates(d, s)
+        return
     _sub(d, 1, f"商品年期：{s.months(s.tenor)}")
     _sub(d, 2, f"訂價日：{s.date(s.trade_date)}")
     _sub(d, 3, f"發行日／交割日：{s.date(s.issue_date)}")
@@ -1361,12 +1614,14 @@ def _dates(d: FlowDoc, s: Spec, ends, payments) -> None:
 
 def row(spec: Spec, **overrides: Any) -> dict[str, Any]:
     """與 `spec` 一致的參考條件表列；DACN 的 Product 寫 DACN、「配息門檻(%)」= 執行價 %（表頭沒有這欄時不會寫出）；BEN 的
-    Product 寫 BEN、參與率 0（Digital）、「配息門檻(%)」= 門檻價 %。"""
+    Product 寫 BEN、參與率 0（Digital）、「配息門檻(%)」= 門檻價 %；Snowball 的 Product 寫 Snowball、「KO降幅(%)」= 每期降幅。"""
     out = reference_row(spec)
     if isinstance(spec, DacnSpec):
         set_dacn(out, spec.strike, spec.barrier)
     elif isinstance(spec, BenSpec):
         out.update({"Product": BEN_PRODUCT, "參與率(%)": 0, "配息門檻(%)": float(spec.bonus_barrier)})
+    elif isinstance(spec, SnowballSpec):  # KO降幅(%) = 每期降幅；0 寫空白（Snowball 空白 = 不降）
+        out.update({"Product": SNOWBALL_PRODUCT, "KO降幅(%)": float(spec.step) if spec.step else None})
     out.update(overrides)
     return out
 

@@ -46,11 +46,11 @@
 
 | 檢查 | 規則 |
 |---|---|
-| 降幅 | 說明書降幅（每期 KO% 相鄰兩期的差，每期相同）= 表上 `KO降幅(%)`，依說明書顯示位數比（`field.ko_step_pct`）。表上沒有這欄、空白、`-` → 轉人工覆核（Stepdown 一定要有降幅）；這條跟 `ko_step_required`（FCN_Stepdown、Snowball_Stepdown）走，Snowball 表上空白是不降，不在本規則定義 |
+| 降幅 | 說明書降幅（每期 KO% 相鄰兩期的差，每期相同）= 表上 `KO降幅(%)`，依說明書顯示位數比（`field.ko_step_pct`）。表上沒有這欄、空白、`-` → 轉人工覆核（Stepdown 一定要有降幅）；這條跟 `ko_step_required`（FCN_Stepdown、Snowball_Stepdown）走，Snowball 表上空白是不降（見[共用核對規則](shared-check-rules.md) §11） |
 | 每期 KO% | 說明書第 n 期 KO% = 表上 `KO(%)` − `KO降幅(%)` ×（n − 1），逐期比；不一致時列出哪幾期（`field.ko_levels`）。表上兩欄有一欄讀不到 → 轉人工覆核 |
 | 起始 KO% | 第 1 期 = 表上 `KO(%)`（共用 `field.ko_pct`，同 FCN） |
 
-只有一定要有 KO 降幅的商品（`ProductRule.ko_step_required`：FCN_Stepdown、Snowball_Stepdown）產生這兩項；表上降幅不是大於 0 的數字也轉人工覆核。降幅可以空白的 Snowball 空白是不降（[共用核對規則](shared-check-rules.md) §11，workflow #666）；其他商品不產生結果。說明書 KO% 不是每期固定往下降時在範本辨識就轉人工（§3.1），不會走到這裡。讀出的 KO% 期數 ≠ 提前出場排程第 k 期到末期的期數時，三個欄位都讀不出、轉人工覆核（共用 `stepdown.matching_periods`，workflow #545 加入，[共用核對規則](shared-check-rules.md) §11）。
+只有一定要有 KO 降幅的商品（`ProductRule.ko_step_required`：FCN_Stepdown、Snowball_Stepdown）產生這兩項；表上降幅不是大於 0 的數字也轉人工覆核。降幅可以空白的 Snowball 的規則見[共用核對規則](shared-check-rules.md) §11（workflow #667）；其他商品不產生結果。說明書 KO% 不是每期固定往下降時在範本辨識就轉人工（§3.1），不會走到這裡。讀出的 KO% 期數 ≠ 提前出場排程第 k 期到末期的期數時，三個欄位都讀不出、轉人工覆核（共用 `stepdown.matching_periods`，workflow #545 加入，[共用核對規則](shared-check-rules.md) §11）。
 
 ### 3.4 比價日（D 型）
 

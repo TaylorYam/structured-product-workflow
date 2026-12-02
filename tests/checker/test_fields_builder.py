@@ -139,6 +139,7 @@ SYNTH_SPECS = [
     ("nomura_synth", "DacnSpec"),
     ("sg_synth", "Spec"),
     ("sg_synth", "BenSpec"),
+    ("sg_synth", "SnowballSpec"),
     ("sg_synth", "DacnSpec"),
     ("ubs_synth", "Spec"),
     ("ubs_synth", "DacnSpec"),
