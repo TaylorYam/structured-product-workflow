@@ -41,7 +41,7 @@ FAMILY_SPECS = {
         ("ca_synth", "DacnSpec"),
     ],
     "DBS": [("dbs_synth", "Spec"), ("dbs_synth", "DacnSpec")],
-    "UBS": [("ubs_synth", "Spec"), ("ubs_synth", "DacnSpec")],
+    "UBS": [("ubs_synth", "Spec"), ("ubs_synth", "StepdownSpec"), ("ubs_synth", "DacnSpec")],
     "GS": [("gs_synth", "Spec"), ("gs_synth", "DacnSpec")],
     "JPM": [("jpm_synth", "Spec"), ("jpm_synth", "DacnSpec")],
 }
@@ -177,6 +177,8 @@ def test_family_mark_keeps_the_document_from_falling_back_to_fcn(tmp_path, code,
     lines = _lines(pdf if kind == "pd" else iis_path(pdf))
     issuer = by_code(code)
     *families, general = issuer.templates
+    if kind == "iis":  # 沒有自己投資人須知範本的家族（例：UBS FCN_Stepdown）不參與投資人須知辨識
+        families = [t for t in families if t.iis is not None]
     detector = (lambda t: t.detect) if kind == "pd" else (lambda t: t.iis.detect)
     find = detect if kind == "pd" else detect_iis
     assert detector(general)(lines).matched

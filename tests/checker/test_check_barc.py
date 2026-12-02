@@ -13,7 +13,7 @@ import pytest
 from barc_synth import APPROVAL_DATE, Spec, build_not_barc_pdf, build_pdf, check, check_pdf
 from fcn_checker.ingestion import IngestionError
 from fcn_checker.messages import fix_message, problem_message, show
-from harness import ERROR, MISMATCH, NA, PASS, REVIEW, check_sheet, problems, results
+from harness import CONFIG, ERROR, MISMATCH, NA, PASS, REVIEW, check_sheet, problems, results
 from pdf_writer import Edit, zh_date
 from reference_synth import REFERENCE_HEADERS, UL, build_reference_sheet, reference_row
 
@@ -33,7 +33,7 @@ def test_all_consistent_passes_with_evidence_and_metadata(tmp_path):
     meta = report.metadata
     assert len(meta["inputs"]["term_sheet"]["sha256"]) == 64
     assert len(meta["inputs"]["reference_sheet"]["sha256"]) == 64
-    assert meta["review_standard"]["version"] == 50
+    assert meta["review_standard"]["version"] == CONFIG.review_standard.version
     assert meta["reference_format"]["version"] == 27
     assert meta["program_version"] and meta["extractor"].startswith("PyMuPDF")
     assert report.not_covered, "第二階段規則應列在未涵蓋清單"

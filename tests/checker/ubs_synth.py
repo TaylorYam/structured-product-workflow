@@ -13,6 +13,9 @@ DACN（`DacnSpec`，docs/checker/templates/ubs-zh-dacn.md、ubs-zh-dacn-iis.md�
 八配息表公式改 `對應的配息金額=固定（變動）配息率 x 每單位面額`、八與十五多區間累計配息的固定寫法與 `區間下限價` 欄（表頭一格
 兩行、逐格寫出，同真實樣本的擷取順序）、十四寫到期最低保證配息率、十五情境改 DACN 算式；投資人須知的收益分配事項寫保證期數。
 段落代號相同；十四是 `ts.art14`。參考條件表 Product 填 `DACN`、配息門檻(%) 同區間下限價 %。
+FCN_Stepdown（`StepdownSpec`，docs/checker/templates/ubs-zh-stepdown.md，workflow #641）：八與十五的價格表沒有 KO 欄，八的
+「提前出場觀察日」句後接每期 KO 表（段落代號 `ts.art8.kotable`；表頭 `提前出場觀察日｜提前出場價`，第 n 列 = 第 n 個配息觀察
+期間、`期初價格之N.NN%`，KO% 每期降 `step`）。投資人須知和 FCN 相同。參考條件表 Product 填 `FCN_Stepdown`、KO降幅(%) = `step`。
 真實文件每頁的私用區字元 U+F020 合成字型畫不出來，改由 tests/checker/test_iis_ubs.py 直接以擷取後的行測刪除（說明書與投資人須知
 共用 `parsers.ubs.clean_lines`）。
 """
@@ -34,6 +37,8 @@ from reference_synth import (
     MOODYS,
     PRICING,
     SP,
+    STEPDOWN_HEADERS,
+    STEPDOWN_PRODUCT,
     UL,
     ProductSpec,
     Ratings,
@@ -232,6 +237,34 @@ class DacnSpec(Spec):
         return super().flags(lang) | {f"underlying_{lang}": DACN_NAME[f"basket_{lang}"] if self.count > 1 else ""}
 
 
+@dataclass
+class StepdownSpec(Spec):
+    """UBS FCN_Stepdown 合成規格（workflow #641）：預設照樣本的型態（KO 每日＋記憶式、Non-Call 1、KI 期末觀察、多標的、美元），
+    天期、起始 KO% 與降幅是樣本沒有的組合。
+
+    `base` 是每期 KO 格的基準價寫法（`期初價格`；`目標價格` 是說明書沒有定義的另一種寫法，範本不支援）；`ko_pcts` 直接指定
+    每期 KO 表各列的 KO%（不是固定降幅的反例）；`ko_rows` 每期 KO 表的列數（None → 天期）；`ko_numbers` 各列的期別（None →
+    1 起連續）；`ko_head` 寫不寫表頭；`art8_ko_column` 價格表仍有 KO 欄（反例）。"""
+
+    product_code: str = "092199990003"
+    ki: str = "AM"
+    tenor: int = 6
+    ko: Decimal = Decimal("104.00")
+    step: Decimal = Decimal("1.50")
+    base: str = "期初價格"
+    ko_pcts: tuple[Decimal, ...] | None = None
+    ko_rows: int | None = None
+    ko_numbers: tuple[int, ...] | None = None
+    ko_head: bool = True
+    art8_ko_column: bool = False
+
+    def ko_at(self, period: int) -> Decimal:
+        """每期 KO 表第 `period` 列的 KO%（第 1 列 = KO 第 1 期 = `ko`）。"""
+        if self.ko_pcts is not None:
+            return self.ko_pcts[period - 1]
+        return self.ko - self.step * (period - 1)
+
+
 LAYOUT = FlowLayout(right=560, indent=18)
 
 
@@ -333,7 +366,8 @@ def _price_table(d: FlowDoc, s: Spec) -> None:
     cols = [("strike", "轉換價", s.strike)]
     if s.ki != "none":
         cols.append(("ki", "下限價", s.ki_pct))
-    cols.append(("ko", "提前出場價", s.ko))
+    if not isinstance(s, StepdownSpec) or s.art8_ko_column:  # Stepdown 沒有 KO 欄（workflow #641）
+        cols.append(("ko", "提前出場價", s.ko))
     x = dict(HEAD_X)
     d.w.need(50 + 18 * s.count)
     d.centered_row([(x["name"], s.basket[:6]), *[(x[c], f"{t}（即期初價格的") for c, t, _ in cols]], gap=8)
@@ -464,6 +498,8 @@ def _article8(d: FlowDoc, s: Spec) -> None:
             "若連結標的股票在任一提前出場觀察日*的收盤價高於或等於提前出場價，則提前出場事件視同在該提前出場觀察日發生。",
         )
     d.text(63, f"• 提前出場觀察日：{obs}")
+    if isinstance(s, StepdownSpec):
+        _ko_steps(d, s)
     if s.memory:
         d.text(
             63,
@@ -503,6 +539,19 @@ def _article8(d: FlowDoc, s: Spec) -> None:
         d.text(72, f"期末匯率：於期末訂價日彭博資訊所顯示之匯率（以每一{s.currency_zh}可兌多少當地貨幣表達）。")
     else:
         d.text(72, f"剩餘金額：指相等於i）畸零股數乘以ii）期末訂價日的收盤價換算後的{s.currency_zh}金額。")
+
+
+def _ko_steps(d: FlowDoc, s: StepdownSpec) -> None:
+    """Stepdown 八的每期 KO 表（workflow #641）：表頭「提前出場觀察日｜提前出場價」，第 1 列寫「第1 個配息觀察期間結束日」、
+    之後「第n 個配息觀察期間」，KO 格「期初價格之N.NN%」。"""
+    d.section = "art8.kotable"
+    if s.ko_head:
+        d.w.row([(100, "提前出場觀察日"), (330, "提前出場價")], gap=14, size=9)
+    for j in range(s.tenor if s.ko_rows is None else s.ko_rows):
+        n = j + 1 if s.ko_numbers is None else s.ko_numbers[j]
+        label = f"第{n} 個配息觀察期間" + ("結束日" if j == 0 else "")
+        d.w.row([(100, label), (330, f"{s.base}之{s.ko_at(j + 1):.2f}%")], gap=13, size=9)
+    d.section = "art8"
 
 
 def _accrual_wordings(d: FlowDoc, s: DacnSpec, x: float) -> None:
@@ -869,9 +918,12 @@ def row(spec: Spec, **overrides: Any) -> dict[str, Any]:
     out["期初定價"] = PRICING[spec.pricing]  # 說明書沒寫期初定價（workflow #475 開放 VWAP）
     if isinstance(spec, DacnSpec):
         set_dacn(out, spec.strike, spec.barrier)
+    elif isinstance(spec, StepdownSpec):  # KO(%) 與 KO 價是第 1 期（reference_row 已照 `ko` 算）
+        out.update({"Product": STEPDOWN_PRODUCT, "KO降幅(%)": float(spec.step)})
     out.update(overrides)
     return out
 
 
 CHECKS = SynthChecks(Spec, build_pdf, row)  # 單份核對殼（harness.SynthChecks）
+STEPDOWN_CHECKS = SynthChecks(StepdownSpec, build_pdf, row, STEPDOWN_HEADERS)
 check, check_item, check_iis = CHECKS.check, CHECKS.check_item, CHECKS.check_iis

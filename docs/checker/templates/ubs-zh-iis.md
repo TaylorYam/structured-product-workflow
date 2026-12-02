@@ -3,6 +3,7 @@
 > 現行上手／樣態限制見[支援範圍](../support-matrix.md)。本文件的樣本數、探勘結論與日期決策保留當時觀察，不代表目前所有交易或公司上線驗收都已通過。
 
 - 範本代號：`ubs-zh-iis`
+- 涵蓋商品種類：FCN、FCN_Express、FCN_Stepdown（`IisTemplate.products`；FCN_Stepdown 的投資人須知和 FCN 相同，也由本範本認，商品種類由說明書把關，見 [UBS FCN_Stepdown 核對規則](../rules/ubs-stepdown-check-rules.md) §3.6，workflow #641）
 - 對應說明書範本：[`ubs-zh-pd`](ubs-zh-product-description.md)；一檔商品一份說明書＋一份投資人須知（[ADR 0007](../adr/0007-iis-paired-with-term-sheet.md)）
 - 依據：2026-10-15 對 6 份真實樣本（UB1-IIS～UB6-IIS，與說明書 UB1–UB6 同商品）的探勘與核對範圍決定（Issue #279）
 - 狀態：已實作（Issue #279：`parsers/ubs_iis.py`、範本專屬規則 `rules/ubs_iis.py`：發行分行 `iis.issuing_branch`）；作業人員 2026-10-15 決定不畫螢光，依開發者凍結清單逐項決定

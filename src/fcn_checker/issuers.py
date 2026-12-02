@@ -85,6 +85,7 @@ from .parsers import sg as sg_parser
 from .parsers import sg_dacn as sg_dacn_parser
 from .parsers import ubs as ubs_parser
 from .parsers import ubs_dacn as ubs_dacn_parser
+from .parsers import ubs_stepdown as ubs_stepdown_parser
 from .products import BEN, DACN, FCN, FCN_EXPRESS, FCN_STEPDOWN, SUPER_BULL
 from .rules import barc as barc_rules
 from .rules import barc_dacn as barc_dacn_rules
@@ -149,6 +150,7 @@ from .rules import ubs as ubs_rules
 from .rules import ubs_dacn as ubs_dacn_rules
 from .rules import ubs_dacn_iis as ubs_dacn_iis_rules
 from .rules import ubs_iis as ubs_iis_rules
+from .rules import ubs_stepdown as ubs_stepdown_rules
 from .rules.iis import IisIssuerContext
 from .rules.kit import IssuerContext
 from .schema import CheckResult, CheckStatus, DetectionResult, Evidence, Item, Line
@@ -925,6 +927,20 @@ UBS_DACN = Template(
     products=frozenset({DACN}),
 )
 
+# UBS FCN_Stepdown（workflow #641）：名稱、骨架同 UBS FCN，商品基本資料八有每期 KO 表。不掛投資人須知範本：投資人須知沒有
+# Stepdown 寫法，由 UBS FCN 的 `ubs-zh-iis` 認（同 CA FCN_Stepdown，workflow #546）
+UBS_STEPDOWN = Template(
+    code=ubs_stepdown_rules.ISSUER,
+    template_id=ubs_stepdown_parser.TEMPLATE_ID,
+    label="UBS FCN_Stepdown 中文產品說明書",
+    parser_version=ubs_stepdown_parser.PARSER_VERSION,
+    not_covered=tuple(ubs_stepdown_rules.NOT_COVERED),
+    detect=ubs_stepdown_parser.detect,
+    read=ubs_stepdown_parser.read,
+    rules=ubs_stepdown_rules.run_all,
+    products=frozenset({FCN_STEPDOWN}),
+)
+
 UBS = Template(
     code=ubs_rules.ISSUER,
     template_id=ubs_parser.TEMPLATE_ID,
@@ -942,6 +958,8 @@ UBS = Template(
         read=ubs_iis.read,
         not_covered=(_IIS_SAMPLES,),
         rules=ubs_iis_rules.run_all,
+        # FCN_Stepdown 的投資人須知和 FCN 分不出來（workflow #641）：也由這個範本認，商品種類由說明書把關
+        products=frozenset({FCN, FCN_EXPRESS, FCN_STEPDOWN}),
     ),
 )
 
@@ -974,7 +992,7 @@ REGISTRY: tuple[Issuer, ...] = (
     ),
     Issuer(BBVA.code, (BBVA,), reference_fields=bbva_rules.REFERENCE_FIELDS, ratings=True),
     Issuer(DBS.code, (DBS_DACN, DBS), reference_fields=dbs_rules.REFERENCE_FIELDS, ratings=True),
-    Issuer(UBS.code, (UBS_DACN, UBS), reference_fields=ubs_rules.REFERENCE_FIELDS, ratings=True),
+    Issuer(UBS.code, (UBS_DACN, UBS_STEPDOWN, UBS), reference_fields=ubs_rules.REFERENCE_FIELDS, ratings=True),
 )
 
 
