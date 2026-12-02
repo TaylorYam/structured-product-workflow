@@ -5,8 +5,8 @@
 # 對照表有、但註冊表還沒有範本的上手 → 標示「未支援上手」，錯訊寫出上手代號。
 # 前三碼依作業人員提供的「發行機構 → TDCC 開頭」對照（2026-10-09 確認，Issue #149）。
 
-version = 34
-effective_date = 2026-12-02
+version = 35
+effective_date = 2026-12-03
 
 [prefixes]
 # 已有範本
@@ -67,3 +67,4 @@ FCN_Express = ["BARC", "CA", "HSBC"]
 BEN = ["CA", "HSBC", "MS", "SG"]  # #373 起依 HSBC → MS → CA 開放：HSBC #375、MS #376、CA #377；#638：SG（workflow #637）
 DACN = ["BARC", "BNP", "CA", "DBS", "GS", "HSBC", "JPM", "MS", "NATIXIS", "NOMURA", "SG", "UBS"]  # #367：依 Nomura（#368）→ SG（#369）→ DBS（#370）→ Natixis（#371）開放；第二波（#551）Barclays（#547）→ BNP（#548）→ UBS（#549）→ MS（#550）；第三波 CA（#600）、GS（workflow #601）；路線圖 #638 JPM（workflow #643）、HSBC（workflow #644）
 FCN_Stepdown = ["BARC", "BNP", "CA", "NATIXIS", "UBS"]  # #551：Barclays（#544）→ Natixis（#545）→ CA（#546）；#638：UBS（workflow #641）→ BNP（workflow #642）
+Snowball = ["SG"]  # #638：SG（workflow #667；樣本 2 份，KO% 每期固定往下降）；Snowball_Stepdown 沒有樣本，不開放
