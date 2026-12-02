@@ -112,10 +112,59 @@ def test_ko_price_is_initial_times_first_period_ko(tmp_path):
     only(check(tmp_path, **{"UL_1_KO價": wrong}), "field.underlying_prices")
 
 
-def test_one_period_ko_in_the_date_table_differs(tmp_path):
-    """日期表 KO 欄某一期寫錯（不再是固定降幅）→ 範本不支援，錯訊寫出每期 KO%。"""
-    edit = Edit("即期初價格之99.00%", "即期初價格之99.50%", "ts.art14.table")
-    assert "不是每期固定往下降" in unsupported(check(tmp_path, edits=[edit]))
+@pytest.mark.parametrize(
+    "pcts",
+    [
+        ("102.00", "100.50", "99.50", "97.50", "96.00", "94.50"),  # 第 3 期寫錯
+        ("102.00", "100.50", "99.00", "97.50", "96.00", "95.00"),  # 末期寫錯
+        ("102.00", "101.00", "99.50", "98.00", "96.00", "94.00"),  # 降幅不等距
+    ],
+    ids=["one-period", "last-period", "uneven"],
+)
+def test_ko_levels_not_stepping_down_by_a_fixed_step_are_unsupported(tmp_path, pcts):
+    """日期表 KO 欄不是每期固定往下降（`StepdownSpec.ko_pcts` 逐期指定）→ 範本不支援，錯訊寫出每期 KO%。"""
+    spec = S0.with_(product_code="082199990034", ko_pcts=tuple(map(Decimal, pcts)))
+    assert "不是每期固定往下降" in unsupported(check(tmp_path, spec))
+
+
+def test_ko_cell_not_applicable_names_the_ko_column(tmp_path):
+    """評價日有值、只有 KO 格寫「不適用」：錯訊寫 KO 格，不寫評價日或 Non-Call。"""
+    edit = Edit("即期初價格之102.00%", "不適用", "ts.art14.table")
+    message = unsupported(check(tmp_path, edits=[edit]))
+    assert "第 1 期的自動提前贖回價格（KO 格）是「不適用」" in message
+    assert "評價日是「不適用」" not in message and "Non-Call" not in message
+
+
+def test_non_call_2_names_the_valuation_date(tmp_path):
+    message = unsupported(check(tmp_path, StepdownSpec(product_code="082199990035", first_callable=2)))
+    assert "第 1 期的自動提前贖回評價日是「不適用」（Non-Call ≥ 2 沒有樣本）" in message
+
+
+@pytest.mark.parametrize("after", [2, 6, 9])
+def test_date_table_split_across_pages_passes(tmp_path, after):
+    """日期表在第 `after` 列之後換頁（跨頁重複表頭）：範本照認、每期 KO% 與比價日照讀（issuer-onboarding §6.3）。"""
+    spec = StepdownSpec(
+        product_code="082199990036", tenor=12, ko=Decimal("103.00"), step=Decimal("1.00"), breaks={"date": after}
+    )
+    ts, iis = check_pair(tmp_path, spec)
+    assert ts.report.template == BNP_STEPDOWN.template_id
+    assert ts.report.status == S.PASS and iis.report.status == S.PASS, (problems(ts.report), problems(iis.report))
+    assert f"共 {spec.tenor} 期" in rule(ts.report, "field.ko_levels")[0].message
+    slots = compare_slots(ts.report)
+    assert [slots[f"比價日_{p}"] for p in range(1, spec.tenor + 1)] == spec.ends
+
+
+def test_ko_column_words_outside_the_date_table_header_are_not_a_stepdown_mark(tmp_path):
+    """BNP FCN 說明書其他段落出現「自動提前贖回價格(Automatic Early Redemption Price)」且後面不接冒號：不是 Stepdown 標記
+    （只看第 14 項日期表表頭），照常由 FCN 範本認。"""
+    spec = Spec(product_code="082199990037", ko_obs="P", currency_zh="南非幣", fx=Decimal("0.057500"), ki="AM")
+    words = "「自動提前贖回價格(Automatic Early Redemption Price)」"
+    edit = Edit("則視為發生自動提前贖回事件。", f"則視為發生自動提前贖回事件。{words}", "ts.art16")
+    pdf = build_pdf(tmp_path / f"{spec.product_code}_TS.pdf", spec, edits=[edit], iis=False)
+    lines = lines_of(pdf)
+    result = BNP_STEPDOWN.detect(lines)
+    assert not result.matched and not result.claimed and not result.unsupported
+    assert detect(lines)[0] is BNP
 
 
 @pytest.mark.parametrize(

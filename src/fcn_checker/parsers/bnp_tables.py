@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import replace
 from decimal import Decimal
 
@@ -65,6 +66,7 @@ NOT_APPLICABLE = "不適用"  # P 型第一個可提前出場期之前的自動�
 # FCN_Stepdown 的 P 型日期表多一欄每期 KO%（表頭去空白、接在 P 型表頭之後；每格「即期初價格之N.NN%」，workflow #642）
 KO_COLUMN = "自動提前贖回價格(AutomaticEarlyRedemptionPrice)"
 KO_CELL = re.compile(r"即期初價格之(\d+\.\d{2})%")
+HEADER_CELLS_MAX = 12  # 日期表表頭最多看幾格（含 KO 欄的英文拆行）
 
 FEE_PATTERNS = {  # 第四章第 2 項費用表（去空白）：費用項目名稱 → 該列費率欄的寫法
     "申購費用": r"申購費用申購價金的(\d+(?:\.\d+)?%[~～]\d+(?:\.\d+)?%)",
@@ -312,6 +314,21 @@ def ticker_lines(lines: list[Line]) -> list[Line]:
     if len(starts) != 1 or len(ends) != 1:
         return []
     return lines[starts[0] : ends[0]]
+
+
+def date_headers(lines: Sequence[Line]) -> list[str]:
+    """每個日期表表頭（「j」之後到第一個期別數字之前的各格，去空白接起來）；給商品家族辨識看表頭有沒有 KO 欄。"""
+    out = []
+    for i, ln in enumerate(lines):
+        if squash(ln.text) != "j":
+            continue
+        cells = []
+        for nxt in lines[i + 1 : i + 1 + HEADER_CELLS_MAX]:
+            if re.fullmatch(r"\d{1,2}", squash(nxt.text)):
+                break
+            cells.append(squash(nxt.text))
+        out.append("".join(cells))
+    return out
 
 
 def date_table(lines: list[Line]) -> ParsedField:

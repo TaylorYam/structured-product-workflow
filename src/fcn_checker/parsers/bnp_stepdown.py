@@ -16,20 +16,22 @@ from ..schema import DetectionResult, Line, ParsedField
 from ..text import squash
 from . import bnp, bnp_tables, stepdown
 from .common import derived
-from .layout import TextIndex
 
 TEMPLATE_ID = "bnp-zh-stepdown-pd"
 PARSER_VERSION = "1"
 UNSUPPORTED = "BNP FCN_Stepdown 的寫法和範本不同"
-# 商品家族標記（範本規格 §4 條件 2，去空白比對）：日期表表頭有「自動提前贖回價格(Automatic Early Redemption Price)」欄，後面
-# 不接冒號（FCN 第 11 項、第 18 項標的表的同名列標籤後面一定接冒號）；不限 P 型，KO 每日觀察的寫法也停在本範本、判不支援
-FAMILY = re.compile(re.escape(bnp_tables.KO_COLUMN) + r"(?![:：])")
 SAMPLED_CURRENCY = "南非幣"  # 只有南非幣樣本（Issue #642：其他幣別轉人工）
 KO_LABEL = dict(bnp_tables.PRICE_LABELS)["ko"]
 
 
 def has_family_mark(lines: Sequence[Line]) -> bool:
-    return FAMILY.search(TextIndex(bnp.document(lines).lines).text) is not None
+    """商品家族標記（範本規格 §4 條件 2）：第一章第 14 項日期表表頭（「j」之後的各格）有「自動提前贖回價格(Automatic Early
+    Redemption Price)」欄。只看表頭，其他段落出現同一串字不算；不限 P 型，KO 每日觀察加 KO 欄的寫法也停在本範本、判不支援。
+    找不到第 14 項（骨架不成立）時看全文的日期表表頭，讓有標記的文件仍停在本範本。"""
+    doc = bnp.document(lines)
+    span = bnp.chapter1(doc).spans.get("dates")
+    scope = doc.span_lines(span) if span else doc.lines
+    return any(bnp_tables.KO_COLUMN in header for header in bnp_tables.date_headers(scope))
 
 
 def ko_where(ts: bnp.BnpTermSheet) -> str:
@@ -59,12 +61,15 @@ def version_problems(ts: bnp.BnpTermSheet) -> list[str]:
         out.append(f"{dates}日期表不是「自動提前贖回評價日｜配息日｜自動提前贖回價格」三欄")
     else:
         rows = table.value["rows"]
-        if blank := [r["period"] for r in rows if r["pricing"] is None or r["ko"] is None]:
-            out.append(
-                f"{dates}日期表第 " + "、".join(map(str, blank)) + " 期的自動提前贖回評價日或價格是「不適用」"
-                "（Non-Call ≥ 2 沒有樣本）"
-            )
-        elif problem := stepdown.step_problem(_ko_terms(table, where)):
+        no_date = [r["period"] for r in rows if r["pricing"] is None]
+        no_ko = [r["period"] for r in rows if r["ko"] is None]
+        if no_date:
+            periods = "、".join(map(str, no_date))
+            out.append(f"{dates}日期表第 {periods} 期的自動提前贖回評價日是「不適用」（Non-Call ≥ 2 沒有樣本）")
+        if no_ko:
+            periods = "、".join(map(str, no_ko))
+            out.append(f"{dates}日期表第 {periods} 期的自動提前贖回價格（KO 格）是「不適用」（沒有樣本）")
+        if not no_date and not no_ko and (problem := stepdown.step_problem(_ko_terms(table, where))):
             out.append(problem)
     wording = f["ko_wording"]
     if wording.ok and wording.value["type"] != "P":

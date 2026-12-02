@@ -8,7 +8,7 @@
 
 ## 1. 範圍
 
-- 依第一章第 14 項日期表的 `自動提前贖回價格(Automatic Early Redemption Price)` 欄辨識商品家族，不靠名稱（Stepdown 名稱和 FCN 相同）；同一家上手由專到泛，依序試 DACN、Super Bull、Stepdown、FCN 範本（`issuers.py`，#436；範本規格 §4）。說明書辨識結果和參考條件表 Product 不一致時轉人工覆核。
+- 依第一章第 14 項日期表表頭的 `自動提前贖回價格(Automatic Early Redemption Price)` 欄辨識商品家族（只看表頭），不靠名稱（Stepdown 名稱和 FCN 相同）；同一家上手由專到泛，依序試 DACN、Super Bull、Stepdown、FCN 範本（`issuers.py`，#436；範本規格 §4）。說明書辨識結果和參考條件表 Product 不一致時轉人工覆核。
 - 認得出 Stepdown、但寫法或型態不在範本規格內（KO% 不是每期固定往下降、某一格讀不到、非記憶式、KO 每日、Non-Call ≥ 2、KI 不是到期觀察、單一標的、南非幣以外、標的表仍有 KO 列等）→ 不支援的範本版本（`template_unsupported`），轉人工覆核、不能人工放行；作業人員人工核對完，在 workflow「7 人工維護」用「人工核對完成…」輸入 ISIN 與比價日、鎖住（workflow #527，ADR 0032）。
 - 投資人須知另立範本 `bnp-zh-stepdown-iis`（§3.6）。
 - 兩份都通過或人工放行才打 `TS`／`IIS` 的 `V` 並回填（ADR 0007）。
@@ -85,7 +85,7 @@
 |---|---|
 | 現行 BNP FCN 範本 | BS1 說明書被辨識成 `bnp-zh-pd`（名稱、骨架相同）；標的表找不到自動提前贖回價格列 → `ko_pct` 讀不到。投資人須知辨識成 `bnp-zh-iis`，同樣讀不到 KO% |
 | 日期表 KO 欄 | BS1 是 P 型、Non-Call 1；每一列都有 `即期初價格之N.NN%`，每期固定降整數百分點 |
-| 範本標記 | 日期表表頭的 KO 欄（不接冒號）只出現在 BS1 說明書；投資人須知參照第 14 項的那一句只出現在 BS1-IIS |
+| 範本標記 | 第 14 項日期表表頭的 KO 欄只出現在 BS1 說明書；投資人須知參照第 14 項的那一句只出現在 BS1-IIS |
 | 回歸 | main 與本分支逐份比對 238 份 BNP PDF（辨識結果與每個讀出欄位）：只有 BS1 一組改判本範本（說明書與投資人須知都通過）；1 組本來就認不出範本的文件錯訊多列本範本的不符原因，結果不變 |
 
 ## 6. 試跑預期（實作 PR 的驗收）
@@ -125,14 +125,14 @@
 | W06 | 收益分配事項：配息、自動提前贖回事件、參照說明書第 14 項那一句 | 配息、記憶式照 BNP FCN；那一句是 Stepdown 投資人須知範本辨識 |
 | W07 | 費用表、發行不成立 | 照 BNP FCN 投資人須知 |
 
-每條新規則實作時都有合成反例：表上 `KO降幅(%)` 和說明書不同；表上降幅空白、`-`；表上沒有降幅欄；表上 `KO(%)` 不是第 1 期；表上 KO 價 ≠ 期初價格 × 第 1 期 KO%；某一期 KO% 寫錯、每期相同、往上升（範本不支援）；KO 格不是 2 位小數（範本不支援）；非記憶式、Non-Call 2、KO 每日、無 KI、KI 每日、單一標的、美元（範本不支援）；標的表有 KO 列（說明書、投資人須知都範本不支援）；錯訊列出所有不成立的條件；有 Stepdown 標記但骨架不成立（停在本範本、範本未知）；第 14 項自動提前贖回評價日寫法讀不出（照 BNP FCN 轉人工覆核，不判範本不支援）；投資人須知沒有參照第 14 項那一句（由 BNP FCN 投資人須知範本認、轉人工）；Product 是 FCN 但文件是 Stepdown（及反過來）；BNP FCN（每日、每期）、Super Bull、DACN 不被 Stepdown 範本認走，四種範本同一批各自辨識。
+每條新規則實作時都有合成反例：表上 `KO降幅(%)` 和說明書不同；表上降幅空白、`-`；表上沒有降幅欄；表上 `KO(%)` 不是第 1 期；表上 KO 價 ≠ 期初價格 × 第 1 期 KO%；某一期 KO% 寫錯、末期寫錯、降幅不等距、每期相同、往上升（範本不支援）；KO 格不是 2 位小數、KO 格寫 `不適用`（範本不支援，錯訊寫 KO 格）；日期表跨頁（第 2、6、9 列後換頁，照常通過）；BNP FCN 說明書其他段落出現 KO 欄那串字（不是標記，照 FCN 認）；非記憶式、Non-Call 2、KO 每日、無 KI、KI 每日、單一標的、美元（範本不支援）；標的表有 KO 列（說明書、投資人須知都範本不支援）；錯訊列出所有不成立的條件；有 Stepdown 標記但骨架不成立（停在本範本、範本未知）；第 14 項自動提前贖回評價日寫法讀不出（照 BNP FCN 轉人工覆核，不判範本不支援）；投資人須知沒有參照第 14 項那一句（由 BNP FCN 投資人須知範本認、轉人工）；Product 是 FCN 但文件是 Stepdown（及反過來）；BNP FCN（每日、每期）、Super Bull、DACN 不被 Stepdown 範本認走，四種範本同一批各自辨識。
 
 ## 8. 實作方式（workflow #642）
 
 | 內容 | 位置 |
 |---|---|
 | Stepdown 共用讀法 | 沿用 `parsers/stepdown.py`（#544、#545）：`ko_terms`、`apply_ko_terms`（期數檢查、KO 價）、`step_problem` |
-| 日期表 KO 欄 | `parsers/bnp_tables.py`：`date_table` 認得 P 型表頭後面接 `自動提前贖回價格(Automatic Early Redemption Price)` 的寫法，每列多一個 `ko`（`即期初價格之N.NN%`，`不適用` 是 None）；FCN 的表沒有 `ko`，行為不變。標的表宣告 `STEPDOWN_PRICE_LABELS` 拿掉 KO 列，必要列只檢查宣告裡有的 |
+| 日期表 KO 欄 | `parsers/bnp_tables.py`：`date_headers` 列出各日期表表頭（給商品家族辨識）；`date_table` 認得 P 型表頭後面接 `自動提前贖回價格(Automatic Early Redemption Price)` 的寫法，每列多一個 `ko`（`即期初價格之N.NN%`，`不適用` 是 None）；FCN 的表沒有 `ko`，行為不變。標的表宣告 `STEPDOWN_PRICE_LABELS` 拿掉 KO 列，必要列只檢查宣告裡有的 |
 | 範本辨識與讀出 | `parsers/bnp_stepdown.py`（新）：沿用 `bnp.detect`（條件 1）與 `bnp.read`（標的表宣告拿掉 KO 列），再讀日期表 KO 欄換掉 KO% 與 KO 價 |
 | 投資人須知 | `parsers/bnp_stepdown_iis.py`（新）：沿用 `bnp_iis.detect`、`bnp_iis.read`（標的表宣告拿掉 KO 列），不交出 `ko_pct` |
 | 上手註冊 | `issuers.py` 登記 `BNP_STEPDOWN`（`products=frozenset({FCN_STEPDOWN})`，上手代號同 `BNP`，順序 DACN → Super Bull → Stepdown → FCN），掛自己的投資人須知範本 |
@@ -145,7 +145,7 @@
 | 日期 | 決定 |
 |---|---|
 | 2026-12-02 | 開發者本人親自標註與作業人員獨立標記都略過，核對範圍以 agent 依探勘凍結的標記為準（待 Yam 確認） |
-| 2026-12-02 | 依第 14 項日期表的 KO 欄（表頭，不接冒號）辨識 Stepdown 說明書，不看名稱（和 FCN 相同）；版本只看寫法、不看交易日（#409） |
+| 2026-12-02 | 依第 14 項日期表表頭的 KO 欄辨識 Stepdown 說明書（審查建議：只看表頭，不在全文找），不看名稱（和 FCN 相同）；版本只看寫法、不看交易日（#409） |
 | 2026-12-02 | 沒有樣本的型態（非記憶式、KO 每日、Non-Call ≥ 2、KI 不是到期觀察、單一標的、南非幣以外）一律判範本不支援（workflow #642，同 UBS；待 Yam 確認是否放寬幣別、KI、標的數） |
 | 2026-12-02 | 日期表 KO 格讀不到或形狀不對時判範本不支援（不能人工放行），不轉可放行的人工覆核：KO% 是 Stepdown 的核心欄位，讀不到時無從核對（待 Yam 確認） |
 | 2026-12-02 | 投資人須知另立範本 `bnp-zh-stepdown-iis`：BNP FCN 投資人須知的標的表有 KO 列、`ko_pct` 是必要欄位，沿用會轉人工；Stepdown 的另有參照第 14 項那一句可辨識 |
