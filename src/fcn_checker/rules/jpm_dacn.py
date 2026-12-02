@@ -72,6 +72,7 @@ SAMPLED = dacn.Sampled(
         dacn.ko("ko_observation", memory_only=False),
         _basket_memory,
         _count,
+        # 每期觀察（MKI）沒有樣本，另由 dacn.monthly_ki 維持人工（#386），不寫「待樣本驗證」
         dacn.ki(("none", "AM", "P")),
         dacn.guaranteed((1,), field=GUARANTEED),
         dacn.non_call((1,)),

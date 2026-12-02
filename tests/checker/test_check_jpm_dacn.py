@@ -189,6 +189,12 @@ def test_reference_barrier_differs(tmp_path):
     only(ts.report, "field.coupon_barrier_pct")
 
 
+def test_reference_ko_differs(tmp_path):
+    """DACN 範本交出的 KO % 有被共用規則用到：參考條件表 `KO(%)` 和說明書不同 → KO % 判錯（KO 每日、沒有降幅）。"""
+    ts, _ = check_pair(tmp_path, D0, **{"KO(%)": float(D0.ko) + 3})
+    only(ts.report, "field.ko_pct")
+
+
 def test_reference_barrier_blank_compares_with_strike(tmp_path):
     ts, _ = check_pair(tmp_path, D0, **{"配息門檻(%)": "-"})
     barrier = rule(ts.report, "field.coupon_barrier_pct")[0]
