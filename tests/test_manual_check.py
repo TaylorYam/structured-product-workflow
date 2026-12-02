@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from db_synth import trade, write_daily
+from db_synth import seed_closes, trade, write_daily
 from fcn_checker.backfill import expected_slots
 from fcn_checker.orders.reference import autocall_date_key
 from fcn_checker.standard_fields import AutocallSchedule
@@ -358,6 +358,20 @@ def old_layout(pg, tmp_path: Path) -> None:
     pg.execute("UPDATE workflow.autocall_date SET value = %s WHERE tdcc = %s AND slot = 2", (FINAL, A))
 
 
+THROUGH = dt.date(2026, 12, 18)  # 收盤價比到這天：下一個觀察日在第 3 期（比價日_2 之後）
+
+
+def below_ko(through: dt.date) -> dict[str, dict[dt.date, str]]:
+    """Strike date 起每個交易日的收盤價都低於 KO 價、高於 KI 價（虛構）：一直在庫。"""
+    market = CONFIG.calendar.market_of("AAA UW")
+    day, days = dt.date(2026, 10, 15), []
+    while day <= through:
+        if day.weekday() < 5 and day not in market.holidays:
+            days.append(day)
+        day += dt.timedelta(days=1)
+    return {"AAA UW": dict.fromkeys(days, "90"), "BBB UN": dict.fromkeys(days, "45")}
+
+
 def correction(pg, **changes) -> AutocallCorrection:
     """打開時的條件與比價日（同人工維護打開），`changes` 改輸入。"""
     stored = read(pg, A)
@@ -382,6 +396,7 @@ def test_correcting_a_locked_products_dates_lets_observation_run_again(pg, pg_se
     """已鎖住、比價日放錯格的每日觀察＋KO 降幅：比價待確認；照期別更正後比價正常，紀錄留更正前後。"""
     monkeypatch.setattr("getpass.getuser", lambda: "operator1")
     old_layout(pg, tmp_path)
+    seed_closes(pg, below_ko(THROUGH))
     (before,) = [r for r in observe_all(pg, CONFIG.calendar).results if r.tdcc == A]
     assert before.status == Pricing.TO_CONFIRM and "應在比價日_6" in before.reason
     locked_at = read(pg, A).locked_at
@@ -399,7 +414,7 @@ def test_correcting_a_locked_products_dates_lets_observation_run_again(pg, pg_se
     assert autocall_rows(pg) == [*enumerate(MONTHLY, 1), *((n, None) for n in range(7, 13))]
     assert result.observation is not None and result.observation.receipt is not None
     (after,) = [r for r in result.observation.receipt.results if r.tdcc == A]
-    assert after.status != Pricing.TO_CONFIRM, after.reason
+    assert (after.status, after.reason) == (Pricing.ON_BOOK, "第 3 期 KO 96%"), "照更正後的期數算 KO%"
     logs = pg.execute(
         "SELECT item, old_value, new_value, result_file, written_by FROM workflow.backfill_log"
         " WHERE tdcc = %s AND result_file = %s ORDER BY log_id",

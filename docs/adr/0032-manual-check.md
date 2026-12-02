@@ -32,7 +32,7 @@
 - 照期別輸入，「-」佔住沒有比價日的期別，程式不猜期別（不依商品條件自動擺）。放法同說明書核對回填：每期觀察從第一個可提前出場期起每期都填；每日觀察填第一個可提前出場期與最後一期（天期那一期），中間寫「-」；每日觀察＋KO 每期往下降從第一個可提前出場期起填每一期的結束日（Non-Call 期間的期別寫「-」）：第一個有填的格子算 KO 第 1 期，Non-Call 期間的也填進去時 KO 會提早開始比、各期 KO% 錯位。輸入視窗寫出這個放法，確認時列出每個比價日放在哪一格；打開時已有的比價日照格子帶出（空白的期別帶「-」）。
 - 每日觀察＋KO 降幅輸入不完整（中間有「-」，或最後一個不在天期那一期）時擋下並說明。
 - 比價端保險：每日觀察＋KO 降幅、最後一個比價日的格子小於天期時比價待確認（「最後一個比價日在比價日_n，天期 m 個月，應在比價日_m」），不照錯的期數算。
-- 已經用舊放法寫進去的商品這次不改正：鎖住後比價日不在更正範圍（ADR 0014），程式目前沒有改正的入口，怎麼改正另案決定。每日觀察＋KO 降幅的會由上面的保險轉待確認；沒有降幅的比價不受影響（每日觀察只用第一個比價日與最終比價日），只有重新核對時判比價日不一致。
+- 已經用舊放法寫進去的商品這次不改正：鎖住後比價日不在更正範圍（ADR 0014），程式目前沒有改正的入口，怎麼改正另案決定（入口見下方 2026-12-02 再補充，#650）。每日觀察＋KO 降幅的會由上面的保險轉待確認；沒有降幅的比價不受影響（每日觀察只用第一個比價日與最終比價日），只有重新核對時判比價日不一致。
 
 2026-12-02 再補充（#650，使用者決定另開 Issue 做改正入口、不直接改資料庫）：已鎖住商品的比價日可以在「7 人工維護」更正（`sp_workflow.manual_check.correct_autocall`）：
 
@@ -83,7 +83,7 @@ Amended 2026-12-02 (#648, the user chose A+C): the dates used to go "one per lin
 - Dates are entered by period, with `-` holding a period that has no date; the program does not guess periods (no placement from the product terms). The layout matches the term-sheet check write-back: period-end observation fills every period from the first callable one; daily observation fills the first callable period and the last (the tenor's period), with `-` in between; daily observation with a KO step-down fills every period's end date from the first callable period (`-` for the Non-Call periods): the first filled slot counts as KO period 1, so filling Non-Call periods too would start KO observation early and shift each period's KO%. The window states this layout, the confirmation lists which slot each date goes to, and dates already stored are shown by slot (`-` for blank periods).
 - An incomplete entry for daily KO with a step-down (a `-` in between, or the last date not in the tenor's period) is rejected with the reason.
 - Observation safeguard: for daily KO with a step-down whose last observation date is in a slot below the tenor, observation is 待確認 ("最後一個比價日在比價日_n，天期 m 個月，應在比價日_m") instead of counting the wrong periods.
-- Products already written with the old layout are not fixed here: observation dates of a locked product are outside the correction scope (ADR 0014) and the program has no way to fix them yet; how to fix them is decided separately. Daily KO with a step-down goes to 待確認 through the safeguard above; observation without a step-down is unaffected (daily observation uses only the first observation date and the final valuation date), and only a re-check reports the observation dates as different.
+- Products already written with the old layout are not fixed here: observation dates of a locked product are outside the correction scope (ADR 0014) and the program has no way to fix them yet; how to fix them is decided separately (the entry is in the 2026-12-02 amendment below, #650). Daily KO with a step-down goes to 待確認 through the safeguard above; observation without a step-down is unaffected (daily observation uses only the first observation date and the final valuation date), and only a re-check reports the observation dates as different.
 
 Amended again 2026-12-02 (#650; the user chose a new Issue for a correction entry over editing the database directly): observation dates of a locked product can be corrected on "7 人工維護" (`sp_workflow.manual_check.correct_autocall`):
 
