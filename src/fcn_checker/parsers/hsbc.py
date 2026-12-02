@@ -205,17 +205,38 @@ def scenario_formulas(segment: ScenarioIndex) -> list[tuple[re.Match, bool]]:
     return out
 
 
-def _scenario_standard(fields: dict[str, ParsedField], ti: ScenarioIndex) -> None:
-    """交給共用情境規則的標準欄位（Issue #294）：情境價格表；情境假設的天期、每單位面額、固定配息率、配息期數、發行價格，
-    各情境的天期、配息次數、配息算式的面額與配息率、平均年化報酬率（`scenario_params`）；情境寫出的執行價、觸及不保本
-    價格（`scenario_prices`，依「（中文名稱）」對到價格表那一列，單一標的為第 1 列）。配息金額、總額與損益仍由 HSBC 規則重算。"""
-    fields["main_price_table"] = price_table.at("main_price_table", fields["price_table"], PRICE_TABLE)
-    fields["scenario_reprint_table"] = price_table.at(
-        "scenario_reprint_table", fields["scenario_table"], SCENARIO_TABLE
-    )
-    annual = fields["coupon_pa_pct"]  # 說明書只寫年利率：固定配息率 = 年利率 ÷ 12 四捨五入 4 位
+def monthly_coupon(fields: dict[str, ParsedField]) -> None:
+    """說明書只寫年利率：月配息率（第 18 條 `固定配息率為Y%`）= 年利率 ÷ 12 四捨五入 4 位（標準欄位 `monthly_coupon_pct`）。"""
+    annual = fields["coupon_pa_pct"]
     monthly = (annual.value / 12).quantize(Decimal("0.0001"), ROUND_HALF_UP) if annual.ok else None
     fields["monthly_coupon_pct"] = derived("monthly_coupon_pct", annual, monthly)
+
+
+class Mentions:
+    """情境假設值出處（`scenario_params`）的收集器：每處依樣式讀出；必要的句子找不到時記一筆讀不到。"""
+
+    def __init__(self) -> None:
+        self.params: list[ScenarioParam] = []
+
+    def __call__(
+        self, index: ScenarioIndex, pattern: str, code: str, where: str, convert=scenario_number, required=True
+    ) -> None:
+        found = list(index.finditer(pattern))
+        if required and not found:
+            missing = ParsedField.missing(code, f"{where}的句子缺漏、損壞或寫法未知")
+            self.params.append(
+                ScenarioParam(code, where, replace(missing, evidence=[Evidence.of(x) for x in index.lines[:2]]))
+            )
+        for m in found:
+            pf = ParsedField.present(code, convert(m[1]), index.lines_for(m.start(), m.end()))
+            self.params.append(ScenarioParam(code, where, pf))
+
+
+def _scenario_standard(fields: dict[str, ParsedField], ti: ScenarioIndex) -> None:
+    """交給共用情境規則的標準欄位（Issue #294）：情境假設的天期、每單位面額、固定配息率、配息期數、發行價格，
+    各情境的天期、配息次數、配息算式的面額與配息率、平均年化報酬率（`scenario_params`）；情境寫出的執行價、觸及不保本
+    價格（`scenario_prices`，依「（中文名稱）」對到價格表那一列，單一標的為第 1 列）。配息金額、總額與損益仍由 HSBC 規則重算。"""
+    monthly_coupon(fields)
     first = fields["first_callable_period"]
     text = scenario_text(ti, fields["ki_type"], first)
     if text is None:
@@ -223,21 +244,8 @@ def _scenario_standard(fields: dict[str, ParsedField], ti: ScenarioIndex) -> Non
         fields["scenario_params"] = ParsedField.missing("scenario_params", note)
         fields["scenario_prices"] = ParsedField.missing("scenario_prices", note)
         return
-    params: list[ScenarioParam] = []
+    mention = Mentions()
     ko = ko_scenarios(first)  # 前 ko 個情境提前到期：沒有存續期間、配息次數與年化報酬率的句子
-
-    def mention(
-        index: ScenarioIndex, pattern: str, code: str, where: str, convert=scenario_number, required=True
-    ) -> None:
-        found = list(index.finditer(pattern))
-        if required and not found:
-            missing = ParsedField.missing(code, f"{where}的句子缺漏、損壞或寫法未知")
-            params.append(
-                ScenarioParam(code, where, replace(missing, evidence=[Evidence.of(x) for x in index.lines[:2]]))
-            )
-        for m in found:
-            pf = ParsedField.present(code, convert(m[1]), index.lines_for(m.start(), m.end()))
-            params.append(ScenarioParam(code, where, pf))
 
     a = text.assumptions
     mention(a, r"商品天期為(\d+)個月期", "scenario_tenor", "情境假設", int)
@@ -245,9 +253,6 @@ def _scenario_standard(fields: dict[str, ParsedField], ti: ScenarioIndex) -> Non
     mention(a, r"固定配息率為" + N + "%", "scenario_monthly_coupon", "情境假設固定")
     mention(a, r"配息期數=(\d+)", "scenario_coupon_periods", "情境假設", int)
     mention(a, r"發行價格為" + N + "%", "scenario_issue_price", "情境假設")
-    table = fields["price_table"]
-    rows = table.value.rows if table.ok else ()
-    prices: list[ScenarioPrice] = []
     for i, segment in enumerate(text.segments):
         where = f"情境 {i + 1} "
         mention(segment, r"(?:存續期間|本商品於)(\d+)個月", "scenario_tenor", where, int, required=False)
@@ -256,23 +261,39 @@ def _scenario_standard(fields: dict[str, ParsedField], ti: ScenarioIndex) -> Non
         for m, principal in scenario_formulas(segment):
             if principal:
                 continue
-            lines = segment.lines_for(m.start(), m.end())
-            params.append(
-                ScenarioParam(
-                    "scenario_denomination",
-                    f"{where}配息計算的",
-                    ParsedField.present("scenario_denomination", scenario_number(m[1]), lines),
-                )
-            )
-            params.append(
-                ScenarioParam(
-                    "scenario_monthly_coupon",
-                    where,
-                    ParsedField.present("scenario_monthly_coupon", scenario_number(m[2]), lines),
-                )
-            )
+            formula_params(mention.params, segment, m, where)
         if i >= ko and not scenario_worst(segment):  # 較差情境（實物交割）的年化報酬率不核對（未涵蓋清單）
             mention(segment, SCENARIO_ANNUALIZED, "scenario_annualized_return", f"{where}平均")
+    fields["scenario_params"] = standard_fields.occurrences("scenario_params", mention.params)
+    fields["scenario_prices"] = scenario_prices(fields["price_table"], text, ko)
+
+
+def formula_params(params: list[ScenarioParam], segment: ScenarioIndex, m: re.Match, where: str) -> None:
+    """情境配息算式（第 1 組面額、第 2 組月配息率）的面額與配息率出處（交共用 `scenario.params`）。"""
+    lines = segment.lines_for(m.start(), m.end())
+    params.append(
+        ScenarioParam(
+            "scenario_denomination",
+            f"{where}配息計算的",
+            ParsedField.present("scenario_denomination", scenario_number(m[1]), lines),
+        )
+    )
+    params.append(
+        ScenarioParam(
+            "scenario_monthly_coupon",
+            where,
+            ParsedField.present("scenario_monthly_coupon", scenario_number(m[2]), lines),
+        )
+    )
+
+
+def scenario_prices(table: ParsedField, text: ScenarioText, ko: int) -> ParsedField:
+    """較差情境寫出的執行價、觸及不保本價格（`scenario_prices`）：依「（中文名稱）」對到價格表那一列（單一標的為第 1 列）；
+    第 ko + 2 個情境起（到期較差情境）必寫執行價，有 KI 時（4 個到期情境）也必寫觸及不保本價格。"""
+    rows = table.value.rows if table.ok else ()
+    prices: list[ScenarioPrice] = []
+    for i, segment in enumerate(text.segments):
+        where = f"情境 {i + 1} "
         # 較差情境寫出的價格要對到同一檔，不是任一檔數值相同就算
         named = [
             n for n, r in enumerate(rows, start=1) if r.texts.get("label") and f"（{r.texts['label']}）" in segment.text
@@ -294,8 +315,7 @@ def _scenario_standard(fields: dict[str, ParsedField], ti: ScenarioIndex) -> Non
                     f"scenario_{key}", scenario_number(m[1]), segment.lines_for(m.start(), m.end())
                 )
                 prices.append(ScenarioPrice(where, row, key, pf))
-    fields["scenario_params"] = standard_fields.occurrences("scenario_params", params)
-    fields["scenario_prices"] = standard_fields.occurrences("scenario_prices", prices)
+    return standard_fields.occurrences("scenario_prices", prices)
 
 
 def _scenario_currencies(scenarios: Sequence[Line]) -> list[standard_fields.Occurrence]:
@@ -322,8 +342,26 @@ def _scenario_currencies(scenarios: Sequence[Line]) -> list[standard_fields.Occu
     return out
 
 
-def read(lines: Sequence[Line]) -> HsbcTermSheet:
-    """讀出標準欄位與 HSBC 規則需要的專屬資料（範本辨識另由 `detect` 負責，不在這裡重做）。"""
+@dataclass(frozen=True)
+class Variant:
+    """同一骨架的商品家族（HSBC DACN，workflow #644）和 FCN 不同的地方；HSBC FCN 用預設值 `FCN`，結果不變。
+
+    `table`／`reprint` 是第 12 條(1) 價格表與第 18 條情境價格表的寫法（DACN 多一欄區間下限價）；`table_lines` 從第 12 條(1)
+    切出表格本身（DACN 去掉表後的 `註3：[…]`，它的數字會被當成價格）；`scenarios` 從第 18 條情境文字交出情境的標準欄位
+    （`monthly_coupon_pct`、`scenario_params`、`scenario_prices`），可加交範本自己的欄位。"""
+
+    table: price_table.TableSpec = PRICE_TABLE
+    reprint: price_table.TableSpec = SCENARIO_TABLE
+    table_lines: Callable[[list[Line]], list[Line]] = list
+    scenarios: Callable[[FieldsBuilder, ScenarioIndex], None] = _scenario_standard
+
+
+FCN = Variant()
+
+
+def read(lines: Sequence[Line], variant: Variant = FCN) -> HsbcTermSheet:
+    """讀出標準欄位與 HSBC 規則需要的專屬資料（範本辨識另由 `detect` 負責，不在這裡重做）；`variant` 是同骨架商品家族的
+    差異（預設 HSBC FCN）。"""
     doc = document(lines)
     art = doc.articles(1)
     cover = doc.before_chapter1()
@@ -411,7 +449,7 @@ def read(lines: Sequence[Line]) -> HsbcTermSheet:
     fields["ko_table"] = (
         tables.ko_table(sub(11, 2)) if not daily else ParsedField("ko_table", FieldStatus.NOT_APPLICABLE)
     )
-    fields["price_table"] = checked_price_table("price_table", sub(12, 1), PRICE_TABLE)
+    fields["price_table"] = checked_price_table("price_table", variant.table_lines(sub(12, 1)), variant.table)
     fields["underlyings"] = price_table.underlyings(fields["price_table"])
     fields["underlying_prices"] = _standard_prices(fields["price_table"])
     fields.put("tenor_months", sub(15, 1), r"為(\d+)個月", int)
@@ -466,13 +504,17 @@ def read(lines: Sequence[Line]) -> HsbcTermSheet:
     if len(start) == 1 and len(end) == 1:
         a = scenarios.index(ti.lines_for(start[0].start(), start[0].end())[-1]) + 1
         b = scenarios.index(ti.lines_for(end[0].start(), end[0].end())[0])
-        fields["scenario_table"] = checked_price_table("scenario_table", scenarios[a:b], SCENARIO_TABLE)
+        fields["scenario_table"] = checked_price_table("scenario_table", scenarios[a:b], variant.reprint)
     else:
         fields["scenario_table"] = ParsedField.missing("scenario_table", "情境價格表錨點缺漏／重複")
     f = fields.get
     fields["first_callable_period"] = first_callable(lambda k: f(k, ParsedField.missing(k)))
     fields["first_period_full_coupon"] = _first_period_full_coupon(sub(11, 1))
-    _scenario_standard(fields, ScenarioIndex(scenarios))
+    fields["main_price_table"] = price_table.at("main_price_table", fields["price_table"], variant.table)
+    fields["scenario_reprint_table"] = price_table.at(
+        "scenario_reprint_table", fields["scenario_table"], variant.reprint
+    )
+    variant.scenarios(fields, ScenarioIndex(scenarios))
     fields["schedule_table"] = schedule_table(lambda k: f(k, ParsedField.missing(k)), fields["first_callable_period"])
     fields["autocall_schedule"] = schedule.autocall_schedule(
         fields["ko_observation"], fields["first_callable_period"], fields["schedule_table"]

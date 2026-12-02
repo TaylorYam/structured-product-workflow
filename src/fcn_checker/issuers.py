@@ -39,6 +39,7 @@ from .parsers import (
     gs_dacn_iis,
     gs_iis,
     hsbc_ben_iis,
+    hsbc_dacn_iis,
     hsbc_iis,
     hsbc_super_bull_iis,
     jpm_dacn_iis,
@@ -76,6 +77,7 @@ from .parsers import gs as gs_parser
 from .parsers import gs_dacn as gs_dacn_parser
 from .parsers import hsbc as hsbc_parser
 from .parsers import hsbc_ben as hsbc_ben_parser
+from .parsers import hsbc_dacn as hsbc_dacn_parser
 from .parsers import hsbc_super_bull as hsbc_sb_parser
 from .parsers import jpm as jpm_parser
 from .parsers import jpm_dacn as jpm_dacn_parser
@@ -128,6 +130,8 @@ from .rules import gs_iis as gs_iis_rules
 from .rules import hsbc as hsbc_rules
 from .rules import hsbc_ben as hsbc_ben_rules
 from .rules import hsbc_ben_iis as hsbc_ben_iis_rules
+from .rules import hsbc_dacn as hsbc_dacn_rules
+from .rules import hsbc_dacn_iis as hsbc_dacn_iis_rules
 from .rules import hsbc_super_bull as hsbc_sb_rules
 from .rules import hsbc_super_bull_iis as hsbc_sb_iis_rules
 from .rules import jpm as jpm_rules
@@ -400,6 +404,28 @@ HSBC_BEN = Template(
         rules=hsbc_ben_iis_rules.run_all,
     ),
     products=frozenset({BEN}),
+)
+
+# HSBC DACN（workflow #644）：版面與第一章同 HSBC FCN 每日觀察型，價格表多一欄區間下限價（路線圖 #638）
+HSBC_DACN = Template(
+    code=hsbc_rules.ISSUER,
+    template_id=hsbc_dacn_parser.TEMPLATE_ID,
+    label="HSBC DACN 中文產品說明書",
+    parser_version=hsbc_dacn_parser.PARSER_VERSION,
+    not_covered=tuple(hsbc_dacn_rules.NOT_COVERED),
+    detect=hsbc_dacn_parser.detect,
+    read=hsbc_dacn_parser.read,
+    rules=hsbc_dacn_rules.run_all,
+    iis=IisTemplate(
+        template_id=hsbc_dacn_iis.TEMPLATE_ID,
+        label="HSBC DACN 中文投資人須知",
+        parser_version=hsbc_dacn_iis.PARSER_VERSION,
+        detect=hsbc_dacn_iis.detect,
+        read=hsbc_dacn_iis.read,
+        not_covered=(_IIS_SAMPLES,),
+        rules=hsbc_dacn_iis_rules.run_all,
+    ),
+    products=frozenset({DACN}),
 )
 
 MS = Template(
@@ -1061,7 +1087,7 @@ REGISTRY: tuple[Issuer, ...] = (
         reference_fields=barc_rules.REFERENCE_FIELDS,
         ratings=True,
     ),
-    Issuer(HSBC.code, (HSBC_BEN, HSBC_SUPER_BULL, HSBC), ratings=True),
+    Issuer(HSBC.code, (HSBC_DACN, HSBC_BEN, HSBC_SUPER_BULL, HSBC), ratings=True),
     Issuer(MS.code, (MS_DACN, MS_BEN, MS), reference_fields=ms_rules.REFERENCE_FIELDS, ratings=True),
     Issuer(
         BNP.code,

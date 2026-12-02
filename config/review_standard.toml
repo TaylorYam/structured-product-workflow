@@ -7,7 +7,7 @@
 # 本檔只放公開的條款文字與日期，不放客戶或交易資料。
 # 規則說明見 docs/checker/rules/review-standard.md。
 
-version = 54
+version = 55
 effective_date = 2026-12-02
 
 [distributor]
@@ -288,6 +288,19 @@ enhanced_zh = "表現"
 enhanced_en = "Bonus Enhanced Notes"
 digital_zh = "配息"
 digital_en = "Reverse Convertible with Digital Coupon Notes"
+normalize_zh = ["brackets"]
+normalize_en = ["whitespace"]
+
+[issuer.hsbc.product_names.DACN]
+# HSBC DACN 商品名稱（現行版 2 份說明書與投資人須知，2026-12-02 規格，workflow #644）：和 [issuer.hsbc.product_name] 只差產品字樣
+# （「固定配息」改「區間累計配息」、「Fixed Coupon Notes」改「Floored Accrual Notes」）；佔位符與比對方式同 FCN（Maxi、Daily、
+# 記憶式依說明書推得）。參考條件表 Product 是 DACN 時用這個樣板。
+zh = "香港上海滙豐銀行{tenor}個月{ccy_zh}計價{memory_zh}自動提前到期區間累計配息股權連結（無保證機構無擔保）（不保本）結構型商品（以下簡稱「本商品」）"
+en = "{maxi_en}{daily_en}{memory_en}Autocallable Floored Accrual Notes (Non Guaranteed, Unsecured)"
+memory_zh = "記憶式"
+memory_en = "Memory "
+maxi_en = "Maxi "
+daily_en = "Daily "
 normalize_zh = ["brackets"]
 normalize_en = ["whitespace"]
 

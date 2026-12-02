@@ -76,6 +76,7 @@
 - **BEN 商品名稱樣板**（`issuer.hsbc.product_names.BEN`，workflow #375 規格、實作另開；參考條件表 Product 是 BEN 時用這個樣板）：HSBC BEN 有兩種型態，依範本辨識出的型態選樣板（[HSBC BEN 核對規則](hsbc-ben-check-rules.md) §3.6）。作業人員獨立標記先略過，2026-10-30 使用者決定。
   - Maxi：中文 `香港上海滙豐銀行{天期}個月{幣別中文}計價紅利表現股權連結（無保證機構無擔保）（不保本）結構型商品（以下簡稱「本商品」）`，英文 `Bonus Enhanced Notes (Non Guaranteed, Unsecured)`；英文名稱前面的 `Maxi ` 不核對（比照 Super Bull，英文樣板開頭寫 `*`）。
   - Digital：中文 `香港上海滙豐銀行{天期}個月{幣別中文}計價紅利配息股權連結（無保證機構無擔保）（不保本）結構型商品（以下簡稱「本商品」）`，英文 `Reverse Convertible with Digital Coupon Notes (Non Guaranteed, Unsecured)`。
+- **DACN 商品名稱樣板**（`issuer.hsbc.product_names.DACN`，workflow #644；參考條件表 Product 是 DACN 時用這個樣板）：中文 `香港上海滙豐銀行{天期}個月{幣別中文}計價{記憶式}自動提前到期區間累計配息股權連結（無保證機構無擔保）（不保本）結構型商品（以下簡稱「本商品」）`；英文 `{Maxi }{Daily }{Memory }Autocallable Floored Accrual Notes (Non Guaranteed, Unsecured)`。和 FCN 只差產品字樣（`固定配息` → `區間累計配息`、`Fixed Coupon Notes` → `Floored Accrual Notes`），佔位符與比對方式同 FCN（Maxi、Daily、記憶式依說明書推得；英文忽略空白）。2 份樣本（記憶式與非記憶式各 1）都符合。
   - 比對方式同 FCN；其他審查標準和 HSBC FCN 相同。
 
 ### 2.3 依上手解析與商品名稱佔位符（Issue #52）

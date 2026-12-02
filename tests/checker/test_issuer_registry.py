@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # 每家有多個範本的上手：（合成器模組, Spec 類別名稱, 應命中的範本 ID）；FCN 用各合成器的 `Spec`
 FAMILY_SPECS = {
-    "HSBC": [("hsbc_synth", "Spec"), ("hsbc_synth", "SbSpec"), ("hsbc_synth", "BenSpec")],
+    "HSBC": [("hsbc_synth", "Spec"), ("hsbc_synth", "SbSpec"), ("hsbc_synth", "BenSpec"), ("hsbc_synth", "DacnSpec")],
     "MS": [("ms_synth", "Spec"), ("ms_ben_synth", "BenSpec"), ("ms_synth", "DacnSpec")],
     "BNP": [("bnp_synth", "Spec"), ("bnp_synth", "StepdownSpec"), ("bnp_synth", "SbSpec"), ("bnp_synth", "DacnSpec")],
     "SG": [("sg_synth", "Spec"), ("sg_synth", "BenSpec"), ("sg_synth", "DacnSpec")],
@@ -186,6 +186,8 @@ CLAIM_MARKS = [
     ("MS", "ms_synth", "iis", "區間累積配息"),
     ("JPM", "jpm_synth", "pd", "x N1/N2"),
     ("JPM", "jpm_synth", "iis", "x N1/N2"),
+    ("HSBC", "hsbc_synth", "pd", "高於或等於區間下限價"),
+    ("HSBC", "hsbc_synth", "iis", "自動提前到期區間累計配息股權連結"),
 ]
 
 
