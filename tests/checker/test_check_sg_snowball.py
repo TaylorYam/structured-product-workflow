@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from fcn_checker.issuers import SG, SG_BEN, SG_DACN, SG_SNOWBALL
-from fcn_checker.rules import sg_snowball
+from fcn_checker.rules import review_standard, sg_snowball
 from fcn_checker.schema import CheckStatus as S
 from harness import field_problems as problems
 from harness import flagged
@@ -162,7 +162,8 @@ def test_maturity_redemption_must_be_100_plus_bonus(tmp_path):
     說明書寫的比例算，情境寫的金額和第 8 項不同 → 不一致）；投資人須知的到期贖回 % 和說明書比。"""
     ts, iis = check_pair(tmp_path, edits=[Edit("每單位面額×109.6000%", "每單位面額×109.5000%", "ts.art8")])
     only(ts.report, "doc.redemption_pct", "doc.scenario_calculations", status=S.REVIEW_REQUIRED)
-    assert "待 Yam 確認" in rule(ts.report, "doc.redemption_pct")[0].message
+    message = rule(ts.report, "doc.redemption_pct")[0].message
+    assert "請人工核對" in message and "待 Yam 確認" not in message  # SNOW-667-13 已決定維持（#670）
     only(iis.report, "doc.redemption_pct")
 
 
@@ -416,6 +417,31 @@ def test_guarantor_english_name_with_accents_passes(tmp_path, where):
 def test_guarantor_english_name_with_other_letters_is_a_mismatch(tmp_path, where):
     ts, iis = check_pair(tmp_path, edits=[Edit("Societe Generale", "Societe Generali", where)])
     only((ts if where == "ts" else iis).report, "standard.guarantor_name")
+
+
+def test_guarantor_name_comparison_ignores_precomposed_and_combining_accents():
+    """保證機構名稱比對前的正規化：預先組好的 é 和分解式 e + U+0301 都視為無重音（workflow #670）。合成 PDF 會在組合用
+    符號處斷行，分解式只做單元測試。"""
+    norm = review_standard._guarantor_text
+    expected = norm("法商法國興業銀行股份有限公司(Societe Generale)")
+    assert norm("法商法國興業銀行股份有限公司(Société Générale)") == expected
+    assert norm("法商法國興業銀行股份有限公司(Société Générale)") == expected
+    assert norm("法商法國興業銀行股份有限公司(Societe Generali)") != expected
+
+
+@pytest.mark.parametrize(
+    ("edit", "rule_id"),
+    [
+        (Edit("惠譽AA", "惠譽AA-", "ts"), "standard.credit_rating"),
+        (Edit("股份有限公司台北分行", "股份有限公司台北分公司", "ts.cover"), "standard.agent_name"),
+        (Edit("2026年06月11日", "2025年12月18日", "ts.cover"), "standard.approval_date"),
+    ],
+    ids=["fitch", "agent-branch", "approval-date"],
+)
+def test_items_kept_as_mismatch_by_the_decisions(tmp_path, edit, rule_id):
+    """Yam 2026-12-03 決定仍判不一致的項目（SNOW-667-11 惠譽評等不同、SNOW-667-07 總代理人分公司／分行與審查通過日期）。"""
+    ts, _ = check_pair(tmp_path, edits=[edit])
+    assert flagged(ts.report, rule_id, S.MISMATCH), problems(ts.report)
 
 
 @pytest.mark.parametrize("where", ["ts", "iis"])

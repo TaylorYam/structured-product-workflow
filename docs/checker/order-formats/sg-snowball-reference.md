@@ -45,7 +45,7 @@ Snowball 沿用 FCN 那組欄（ADR 0033）：`Coupon p.a. (%)` 存紅利（年�
 | Non-Call(月) | `1` | 其他轉人工覆核（待樣本驗證） |
 | KO(%) | `100` | 其他轉人工覆核（待樣本驗證） |
 
-最低申購金額照 SG FCN 的審查標準（`issuer.sg.min_amount_multiples`：USD 10 倍）。兩份樣本的最低申購 = 1 倍面額，照現行標準判不一致（同 SG BEN；待 Yam 確認，[核對規則](../rules/sg-snowball-check-rules.md) §9）。
+最低申購金額照 SG FCN 的審查標準（`issuer.sg.min_amount_multiples`：USD 10 倍）。兩份樣本的最低申購 = 1 倍面額，照現行標準判不一致（同 SG BEN；SNOW-667-08，Yam 2026-12-03 決定維持，[核對規則](../rules/sg-snowball-check-rules.md) §9）。
 
 ## 5. 不核對的欄位
 

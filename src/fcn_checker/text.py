@@ -24,10 +24,15 @@ def full_brackets(text: str) -> str:
 
 
 def without_accents(text: str) -> str:
-    """拉丁字母的重音符號去掉（例：Société Générale → Societe Generale）；只拿掉附加符號，其他字元不動。"""
-    return "".join(
-        c if not (d := unicodedata.normalize("NFD", c)) or not unicodedata.combining(d[-1]) else d[0] for c in text
-    )
+    """拉丁字母的重音符號去掉（例：Société Générale → Societe Generale）；預先組好的字（é）和分解式（e + 組合用重音
+    U+0301）都算。只拿掉附加符號，其他字元（含 CJK 相容字）不動。"""
+    out = []
+    for c in text:
+        if unicodedata.combining(c):  # 分解式的組合用符號
+            continue
+        d = unicodedata.normalize("NFD", c)
+        out.append(d[0] if len(d) > 1 and all(unicodedata.combining(x) for x in d[1:]) else c)
+    return "".join(out)
 
 
 def compat_standard(text: str) -> str:

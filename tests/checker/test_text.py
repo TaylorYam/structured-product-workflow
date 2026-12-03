@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fcn_checker.text import nearest
+from fcn_checker.text import nearest, without_accents
 
 WARNING = "本商品之風險等級為RR4，投資人應詳閱商品說明書並審慎評估自身風險承受度，本商品不受存款保險之保障。"
 FILLER = "第一章商品概要。"
@@ -34,3 +34,11 @@ def test_nearest_skip_covers_the_padded_ends():
 
 def test_nearest_returns_none_without_a_similar_passage():
     assert nearest(FILLER * 50, WARNING) is None
+
+
+def test_without_accents_drops_precomposed_and_combining_marks():
+    """保證機構英文名稱的重音字母視為無重音（workflow #670）：預先組好的 é 和分解式 e + U+0301 都算；其他字元不動。"""
+    assert without_accents("Société Générale") == "Societe Generale"
+    assert without_accents("Société Générale") == "Societe Generale"
+    assert without_accents("Crédit Agricole Å") == "Credit Agricole A"
+    assert without_accents("豈中文（）＊*") == "豈中文（）＊*"  # CJK 相容字、全形符號不動

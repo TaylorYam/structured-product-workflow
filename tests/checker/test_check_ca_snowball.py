@@ -240,8 +240,18 @@ class GapSpec(SnowSpec):
         return [m for m in range(self.first_callable, self.tenor) if m != 6]
 
 
-def test_ko_months_with_a_gap_need_review(tmp_path):
-    r = check(tmp_path, GapSpec())
+@dataclass
+class ShortSpec(SnowSpec):
+    """KO 表在第 10 個月就結束（觀察月 1～10）：沒有排到天期前一個月。"""
+
+    @property
+    def months(self) -> list[int]:
+        return list(range(self.first_callable, self.tenor - 1))
+
+
+@pytest.mark.parametrize("spec", [GapSpec(), ShortSpec()], ids=["gap", "ends-early"])
+def test_ko_months_with_a_gap_need_review(tmp_path, spec):
+    r = check(tmp_path, spec)
     for rid in ("field.ko_step_pct", "field.ko_levels", "field.ko_pct"):
         assert statuses(r, rid) == {S.REVIEW_REQUIRED}, rid
     assert any("不是從 Non-Call（第 1 個月）起每個月連續" in x.message for x in rule(r, "field.ko_levels"))

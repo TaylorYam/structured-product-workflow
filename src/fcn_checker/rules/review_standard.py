@@ -236,10 +236,15 @@ def _level_pattern(text: str, level: str | None, *, capture: bool = False) -> st
     return re.escape(squash(text)).replace(re.escape(RISK_LEVEL), f"({rr})" if capture else rr)
 
 
-def _warning_patterns(warnings: list[str], level: str) -> list[str]:
-    """固定警語各允許寫法的 regex，另加每種寫法少一個 `*` 的版本（Yam 2026-12-03 決定，workflow #670）。"""
+def _warning_variants(warnings: list[str]) -> list[str]:
+    """固定警語各允許寫法，另加每種寫法少一個 `*` 的版本（Yam 2026-12-03 決定，workflow #670）。"""
     texts = [v for w in warnings for v in (w, *(w[:i] + w[i + 1 :] for i, c in enumerate(w) if c == "*"))]
-    return [_level_pattern(v, level) for v in dict.fromkeys(texts)]
+    return list(dict.fromkeys(texts))
+
+
+def _warning_patterns(warnings: list[str], level: str) -> list[str]:
+    """固定警語各允許寫法（含少一個 `*`，`_warning_variants`）的 regex。"""
+    return [_level_pattern(v, level) for v in _warning_variants(warnings)]
 
 
 def _fixed_warning(ctx: Context, expected: int | None = None) -> CheckResult:
@@ -386,7 +391,8 @@ def _no_osu(ctx: Context, check: Check, trade: ParsedField) -> CheckResult:
     「玉山綜合證券股份有限公司(含國際證券業務分公司)」是機構名稱，不是受託對象）；括號全半形不計。"""
     ti, std = ctx.ts.full_text, ctx.issuer_std
     text = full_brackets(ti.text)
-    masks = (*std.fixed_warnings, std.distributor_name, *std.distributor_name_equivalents)
+    # 警語連少一個 `*` 的寫法也遮（固定警語規則算它通過，#670）
+    masks = (*_warning_variants(std.fixed_warnings), std.distributor_name, *std.distributor_name_equivalents)
     for w in sorted((full_brackets(squash(m)) for m in masks), key=len, reverse=True):  # 長的先遮（名稱等價寫法含全名）
         # 遮蔽固定警語（風險等級任何 RRn 都算，#239）與受託機構名稱，保留字元位置
         text = re.sub(_level_pattern(w, None), lambda m: "□" * len(m.group()), text)

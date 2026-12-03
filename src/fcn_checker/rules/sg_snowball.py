@@ -21,7 +21,7 @@ from .kit import Check, IssuerContext
 
 ISSUER = sg.ISSUER
 
-# ---------------------------------------------------------------- 待 Yam 確認的暫定做法（本機決策記錄 SNOW-667-*，核對規則 §9）
+# ---------------------------------------------------------------- 開發時的保守做法（SNOW-667-*，Yam 2026-12-03 逐題決定，核對規則 §9）
 
 # SNOW-667-03：有樣本的型態（美元、12 個月、3 檔、每期觀察記憶式、Non-Call 1、第 1 期 KO 100%、KI 到期觀察）；其他轉人工覆核
 SAMPLED_CURRENCIES = frozenset({"USD"})
@@ -176,7 +176,7 @@ def maturity(ctx: IssuerContext) -> CheckResult:
         fail=S.REVIEW_REQUIRED,
         reason="document_inconsistent",
         message=f"100% + 紅利 {bonus.value}% × {periods} ÷ {MONTHS_PER_YEAR}",
-        fail_message="：到期贖回比例和最後一期自動提前出場的比例不同（這條等式由樣本推得，待 Yam 確認），請人工核對",
+        fail_message="：到期贖回比例和最後一期自動提前出場的比例不同（這條等式由樣本推得），請人工核對",
     )
 
 
