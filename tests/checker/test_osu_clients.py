@@ -16,8 +16,8 @@ import jpm_synth
 from harness import MISMATCH, PASS, REVIEW_STANDARD, load_config
 from pdf_writer import Edit
 
-CUTOFF = dt.datetime(2026, 11, 30)  # 審查標準 osu.exempt_until
-AFTER = dt.datetime(2026, 12, 1)
+CUTOFF = dt.datetime(2026, 12, 31)  # 審查標準 osu.exempt_until
+AFTER = dt.datetime(2027, 1, 1)
 JPM_OLD = Edit("受託對象：專業投資人及OSU客戶", "受託對象：專業投資人", "iis.summary")
 
 
@@ -61,7 +61,7 @@ def test_jpm_clients_without_osu_pass_until_the_cutoff(tmp_path, trade, status):
     assert res.status == status and res.actual == "專業投資人"
     assert ("特例通過" in res.message) == (status == PASS)
     if status == PASS:
-        assert "2026-11-30（含）以前" in res.tolerance
+        assert "2026-12-31（含）以前" in res.tolerance
 
 
 def test_jpm_clients_with_osu_pass(tmp_path):
@@ -89,8 +89,8 @@ def test_citi_clients_with_osu_fail(tmp_path):
 def test_removing_the_osu_exemption_restores_the_rule(tmp_path):
     standard = tmp_path / "review_standard.toml"
     text = REVIEW_STANDARD.read_text(encoding="utf-8")
-    assert text.count("exempt_until = 2026-11-30") == 1
-    standard.write_text(text.replace("exempt_until = 2026-11-30", ""), encoding="utf-8")
+    assert text.count("exempt_until = 2026-12-31") == 1
+    standard.write_text(text.replace("exempt_until = 2026-12-31", ""), encoding="utf-8")
     iis = jpm_synth.check_item(
         tmp_path, edits=[JPM_OLD], config=load_config(review_standard=standard), 交易日=CUTOFF
     ).partner.report
