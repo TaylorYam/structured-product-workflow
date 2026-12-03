@@ -112,6 +112,7 @@ ACCENT_SOFT = "#E7F0FC"
 SCROLL_THUMB = "#C7C7CC"
 SCROLL_THUMB_ACTIVE = "#9E9EA3"
 DANGER = "#C4262E"
+DANGER_SOFT = "#FBEAEB"  # 要先處理的提示條底色（#628）
 SUCCESS = "#1E7A4C"
 SUCCESS_SOFT = "#E6F4EC"
 FONT = "Microsoft JhengHei UI"  # 公司 Windows 都有；數字另用 Segoe UI

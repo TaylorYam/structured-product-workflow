@@ -9,6 +9,8 @@
 - 視窗只收輸入、在背景執行一個動作並顯示結果，不含判斷邏輯：要連資料庫的按鈕各呼叫 `window_actions` 的一個動作，
   連線、transaction 與容錯（ADR 0012）都在那裡（#125）；不連資料庫的直接呼叫 `prepare_batch`／核對／`return_to_folders`。
 - 使用紀錄（`usage_log`，#479）只在 `main` 安裝一次。
+- 有安裝目錄時，啟動後在背景比對安裝時記錄的版本和專案資料夾的 Git HEAD；不同就在頂端列下方顯示紅色提示條，
+  請作業人員重新執行 `setup_panel.cmd`（#628）。只提示、不擋功能，也不自動安裝（核對 ADR 0006）。
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ import re
 import sys
 import tkinter as tk
 from collections.abc import Callable, Sequence
+from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
 from tkinter import messagebox, ttk
@@ -32,6 +35,7 @@ from fcn_checker.ui import (
     BORDER,
     CAPTION_FONT,
     DANGER,
+    DANGER_SOFT,
     FONT,
     HEADING_FONT,
     SECTION_FONT,
@@ -46,6 +50,7 @@ from fcn_checker.ui import (
     enable_windows_dpi_awareness,
     set_windows_app_id,
 )
+from fcn_checker.version import reinstall_needed
 from sp_workflow import usage_log
 from sp_workflow.check_source import WorkflowDatabase
 from sp_workflow.database import default_env_path
@@ -75,6 +80,7 @@ class _CloseWarning:
 
 
 WINDOW_FILE = "window.json"  # 視窗上次的大小，和上次選的資料夾放在同一個 .local/
+REINSTALL_NOTICE = "專案資料夾已更新，但程式還沒重新安裝；請關閉視窗、執行 setup_panel.cmd 後再開。"  # #628
 APPROVAL_DATES, EXPORT_BUNDLE = "審查通過日期…", "匯出回報包…"  # 「維護」選單依名稱更新能不能按
 CLOSE_HISTORY = "匯入歷史收盤價…"
 REOBSERVE = "重新比價全部"
@@ -131,6 +137,8 @@ def _style_shell(master: tk.Tk, pixels: Callable[[float], int]) -> None:
     style.configure("Header.TLabel", background=BACKGROUND, foreground=TEXT_SECONDARY)
     style.configure("HeaderWarning.TLabel", background=BACKGROUND, foreground=DANGER, font=CAPTION_FONT)
     style.configure("HeaderTitle.TLabel", background=BACKGROUND, foreground=TEXT, font=(FONT, 12, "bold"))
+    style.configure("Reinstall.TFrame", background=DANGER_SOFT)
+    style.configure("Reinstall.TLabel", background=DANGER_SOFT, foreground=DANGER, font=SECTION_FONT)
     style.configure("Sidebar.TFrame", background=BACKGROUND)
     style.configure("SidebarTitle.TLabel", background=BACKGROUND, foreground=TEXT_SECONDARY, font=HEADING_FONT)
     step = {"anchor": "w", "padding": (pixels(10), pixels(7)), "width": 0, "compound": "right"}
@@ -217,10 +225,12 @@ class PanelWindow:
         *,
         start_on_check: bool = False,
         background: BackgroundFactory = Background,
+        install_root: Path | None = None,
     ) -> None:
         """db 是各分頁共用的資料庫登入；session 是核對的工作階段，建好時已帶著資料庫來源（`build_window` 組好，#129）。
 
         `background` 建各分頁、信箱維護視窗的背景執行器（一個擁有者一個；測試傳 `ImmediateBackground`，#206）。
+        `install_root`：雙擊入口給的專案資料夾；有給才比對安裝版本、需要時顯示重新安裝的提示條（#628）。
         """
         self.master = master
         self.session = session
@@ -245,7 +255,14 @@ class PanelWindow:
         ttk.Label(top_bar, text=TITLE, style="HeaderTitle.TLabel").pack(side=tk.LEFT, padx=(0, self.pixels(32)))
         self.root_folder = RootFolder(memory)
         self.root_folder.build_bar(top_bar, self.pixels)
-        tk.Frame(master, height=1, background=BORDER).pack(fill=tk.X)
+        line = tk.Frame(master, height=1, background=BORDER)
+        line.pack(fill=tk.X)
+        self.reinstall_notice = ttk.Frame(master, style="Reinstall.TFrame", padding=(self.pixels(20), self.pixels(8)))
+        ttk.Label(self.reinstall_notice, text=REINSTALL_NOTICE, style="Reinstall.TLabel").pack(side=tk.LEFT)
+        self._header_line = line
+        self.version_check = background(master)
+        if install_root is not None:
+            self.version_check.run(lambda: reinstall_needed(install_root), self._show_reinstall_notice)
         body = ttk.Frame(master)
         body.pack(fill=tk.BOTH, expand=True)
         self.notebook = ttk.Notebook(body, style="Workflow.TNotebook")
@@ -327,6 +344,11 @@ class PanelWindow:
         self.maintenance = self._maintenance_menu()
         self._analysis_menu()
         master.protocol("WM_DELETE_WINDOW", self.close)
+
+    def _show_reinstall_notice(self, outcome: Future[bool]) -> None:
+        """比對完：版本不同就在頂端列下方顯示提示條；比對失敗當成不用提示，不打斷作業（#628）。"""
+        if outcome.exception() is None and outcome.result():
+            self.reinstall_notice.pack(fill=tk.X, after=self._header_line)
 
     def _prepared(self, receipt: PrepareReceipt) -> bool:
         """準備完成：放回頁帶入批次資料夾；核對頁帶入已準備的 PDF 並顯示提示條，回傳核對頁是否帶入。不切頁、不自動核對（#76）。"""
@@ -446,6 +468,7 @@ class PanelWindow:
             return
         self.size.remember(self.master)
         self.check.close()
+        self.version_check.close()
         for page in self.pages:
             page.background.close()
         self.side_windows.close_all()
@@ -506,7 +529,15 @@ def build_window(
     db = DatabaseLogin(master, default_env_path(args.install_root))
     session = session_from_args(args, _check_database(db))
     memory = _memory_under(args.install_root)
-    return PanelWindow(master, memory, db, session, start_on_check=start_on_check, background=background)
+    return PanelWindow(
+        master,
+        memory,
+        db,
+        session,
+        start_on_check=start_on_check,
+        background=background,
+        install_root=args.install_root,
+    )
 
 
 def _check_database(db: DatabaseLogin) -> WorkflowDatabase:
