@@ -227,7 +227,7 @@ def test_internal_rules_find_the_wrong_repeat(tmp_path, edit, broken):
 @pytest.mark.parametrize(
     ("edit", "broken"),
     [
-        (Edit("係以美元計算", "係以美金計算", "ts.art7"), {"field.currency"}),
+        (Edit("係以美元計算", "係以外幣計算", "ts.art7"), {"field.currency"}),
         (Edit("本商品係以美元計價", "本商品係以外幣計價", "ts.ch三"), {"field.currency"}),
         (Edit("關於每10,000 美元", "關於每單位", "ts.art8"), {"doc.denomination_mentions", "field.currency"}),
         (Edit("股數如下：每單位商品面額的100%", "股數如下：每單位商品面額", "ts.art8"), {"doc.redemption_pct"}),

@@ -12,31 +12,34 @@ from decimal import Decimal
 
 from ..parsers.ca_snowball import KO_WHERE, CaSnowballTermSheet, Payout
 from ..parsers.ca_super_bull import WORDS
-from ..schema import CheckResult
+from ..schema import CheckResult, ParsedField
 from ..schema import CheckStatus as S
 from . import ca, delivery, kit, super_bull
 from .ca_super_bull import RETURN_MESSAGES, fx_issues, scenario_fx
 from .kit import Check, IssuerContext
 from .super_bull import AMOUNT_TOLERANCE, within_tolerance
 
-# 有樣本的型態（2026-12-03 探勘：現行版 2 份，3 檔標的、美元、12 個月）；其他型態轉人工覆核（待樣本驗證）
+# 有樣本的型態（2026-12-03 探勘：現行版 2 份，3 檔標的、美元、12 個月、Non-Call 1）；其他型態轉人工覆核（待樣本驗證）。
+# KO 觀察月本身依 Non-Call 讀（第 Non-Call～天期 − 1 個月，workflow #670），沒有樣本的 Non-Call 只是另外轉人工
 ISSUER = ca.ISSUER
 
 SAMPLED_UNDERLYINGS = frozenset({3})
 SAMPLED_CURRENCIES = frozenset({"USD"})
 SAMPLED_TENORS = frozenset({12})
+SAMPLED_NON_CALLS = frozenset({1})
 
 NOT_COVERED = [
     *(x for x in ca.NOT_COVERED if x["rule_id"] not in ("doc.scenario_calculations", "doc.template_variants")),
     {
         "rule_id": "doc.template_variants",
         "description": "只支援現行版範本（舊版、非記憶式、KI 不是期末觀察、KO% 不是每期固定往下降 → 範本不支援）；境外人民幣、"
-        "標的報價幣別和計價幣別不同轉人工覆核；3 檔以外的標的數、非美元、12 個月以外的天期轉人工覆核（待樣本驗證）",
+        "標的報價幣別和計價幣別不同轉人工覆核；3 檔以外的標的數、非美元、12 個月以外的天期、Non-Call ≠ 1 轉人工覆核"
+        "（待樣本驗證）",
     },
     {
         "rule_id": "doc.snowball_skipped",
-        "description": "第 9 項 KO 表每列的自動提前出場紅利（累積紅利）不核對（2026-12-03 Yam 決定不算每期累積紅利）；"
-        "情境一假設出場那期的紅利 % 不核對（只重算算式本身）；第 9 項 (2) 定義段、13.(7)～(10)、自動提前出場日的日期本身"
+        "description": "第 9 項 KO 表每列的自動提前出場紅利（累積紅利）不另外重算（2026-12-03 Yam 決定不算每期累積紅利；"
+        "情境一假設出場那期的紅利只和 KO 表該列比）；第 9 項 (2) 定義段、13.(7)～(10)、自動提前出場日的日期本身"
         "（只檢查晚於同列觀察日）、觀察日到出場日與期末訂價日到到期日的天數、情境的條件句與文末註記不核對",
     },
 ]
@@ -53,8 +56,8 @@ def _ts(ctx: IssuerContext) -> CaSnowballTermSheet:
 
 
 def scope(ctx: IssuerContext) -> CheckResult:
-    """境外人民幣轉人工覆核；跨幣別的匯率行同 CA Super Bull（`ca_super_bull.fx_issues`）；標的數、計價幣別、天期不在
-    `SAMPLED_*` 轉人工覆核（待樣本驗證）。"""
+    """境外人民幣轉人工覆核；跨幣別的匯率行同 CA Super Bull（`ca_super_bull.fx_issues`）；標的數、計價幣別、天期、
+    Non-Call（讀得到時）不在 `SAMPLED_*` 轉人工覆核（待樣本驗證）。"""
     f = ctx.ts.f
     cz, uls, tenor, fx = f("currency_zh"), f("underlyings"), f("tenor_months"), f("scenario_fx")
     check = kit.doc_check(ctx, "doc.template_variant", "template_variant", "Snowball 型態", cz, uls, tenor, fx)
@@ -71,6 +74,8 @@ def scope(ctx: IssuerContext) -> CheckResult:
         unsampled.append(f"有 {len(uls.value)} 檔標的")
     if tenor.value not in SAMPLED_TENORS:
         unsampled.append(f"天期 {tenor.value} 個月")
+    if (nc := f("first_callable_period")).ok and nc.value not in SAMPLED_NON_CALLS:
+        unsampled.append(f"Non-Call {nc.value}")
     if unsampled:
         issues.append("、".join(unsampled) + "：沒有樣本，待樣本驗證")
     return check.compare(
@@ -147,13 +152,14 @@ def observation_order(ctx: IssuerContext) -> CheckResult:
 NAMES = {
     "assumed": "假設",
     "redemption": "贖回金額",
+    "bonus": "出場紅利",
     "shares": "股數",
     "remainder": "剩餘金額",
     "return": "報酬率",
     "annualized": "年化報酬率",
 }
 KEYS = (
-    ("assumed", "redemption", "return", "annualized"),
+    ("assumed", "redemption", "bonus", "return", "annualized"),
     ("assumed", "redemption", "return", "annualized"),
     ("assumed", "shares", "remainder", "return", "annualized"),
 )
@@ -161,7 +167,8 @@ RID = super_bull.SCENARIO_RID
 
 
 def scenario_calculations(ctx: IssuerContext) -> list[CheckResult]:
-    """情境一（出場）、二（到期未發生界限事件）、三（到期交股）依文件的算式重算；金額與報酬率容許 ±0.01。"""
+    """情境一（出場）、二（到期未發生界限事件）、三（到期交股）依文件的算式重算；金額與報酬率容許 ±0.01。情境一的紅利另和
+    KO 表第 k 列比（對不上轉人工覆核）。"""
     ts = _ts(ctx)
     f, sc = ts.f, ts.scenarios
     denom, tenor, annual, bonus = f("denomination"), f("tenor_months"), f("coupon_pa_pct"), f("maturity_bonus_pct")
@@ -178,7 +185,7 @@ def scenario_calculations(ctx: IssuerContext) -> list[CheckResult]:
         return [c.unread(key, why) for c, keys in zip(cases, KEYS, strict=True) for key in keys]
     n = Decimal(denom.value)
     return [
-        *_autocall(cases[0], sc, n, annual.value),
+        *_autocall(cases[0], sc, n, annual.value, f("ko_table")),
         *_maturity(cases[1], sc, n, annual.value, bonus.value),
         *delivery.worse(cases[2], sc, n, tenor.value, delivery.CA, scenario_fx(ctx)),
     ]
@@ -214,9 +221,9 @@ def _returns(c: super_bull.Scenario, hit, amount: Decimal | None, n: Decimal, an
     return out
 
 
-def _autocall(c: super_bull.Scenario, sc, n: Decimal, annual: Decimal) -> list[CheckResult]:
-    """情境一：假設第 k 個觀察日出場（k 在 KO 表內由寫法保證，只讀）；A = 面額 × (100% + 該期紅利)；報酬率 = A ÷ 面額 −
-    1；年化 = 年化紅利。該期紅利是累積紅利，不核對（未涵蓋清單 doc.snowball_skipped）。"""
+def _autocall(c: super_bull.Scenario, sc, n: Decimal, annual: Decimal, table: ParsedField) -> list[CheckResult]:
+    """情境一：假設第 k 個觀察日出場；A = 面額 × (100% + 該期紅利)；該期紅利 = KO 表第 k 列的累積紅利（`_autocall_bonus`）；
+    報酬率 = A ÷ 面額 − 1；年化 = 年化紅利。"""
     out = []
     if sc.first is None:
         out.append(c.unread("assumed", "找不到「假設於第k 個自動提前出場觀察日發生自動提前出場事件」"))
@@ -229,7 +236,40 @@ def _autocall(c: super_bull.Scenario, sc, n: Decimal, annual: Decimal) -> list[C
         amount = sc.autocall.value.amount
         expected, issues = _payout_issues(sc.autocall.value, n, None)
         out.append(c.calc("redemption", issues, sc.autocall, expected=expected, actual=amount))
+    out.append(_autocall_bonus(c, sc, table))
     return [*out, *_returns(c, sc.autocall_return, amount, n, annual)]
+
+
+def _autocall_bonus(c: super_bull.Scenario, sc, table: ParsedField) -> CheckResult:
+    """情境一假設第 k 個觀察日出場：贖回比例（100% + b%，或合併寫的 T%）= KO 表第 k 列的自動提前出場紅利（含 100% 的累積
+    紅利），表上的值依情境的位數四捨五入後比（Yam 2026-12-03 決定，SNOW-04）。對不上、KO 表沒有第 k 列 → 轉人工覆核，不判
+    不一致（紅利欄本身不重算，未涵蓋清單 doc.snowball_skipped）。"""
+    if sc.first is None or sc.autocall is None:
+        return c.unread("bonus", "找不到情境一的假設出場期數或贖回金額算式，無法和 KO 表的紅利比")
+    check = Check(RID, f"{c.tag}_bonus", c.item("bonus")).needs(table)
+    if (problem := check.blocked) is not None:
+        return problem
+    k, p = sc.first.value, sc.autocall.value
+    rows = {r.n: r for r in table.value}
+    evidence = kit.evidence([*sc.first.lines, *sc.autocall.lines])
+    if k not in rows:
+        return check.result(
+            S.REVIEW_REQUIRED,
+            reason="document_inconsistent",
+            message=f"情境一假設第 {k} 個觀察日出場，但{KO_WHERE}沒有第 {k} 列，請人工核對",
+            evidence=evidence,
+        )
+    total = p.total if p.total is not None else 100 + p.bonus
+    expected = kit.shown(rows[k].bonus, total)
+    return check.compare(
+        expected,
+        total,
+        fail=S.REVIEW_REQUIRED,
+        reason="document_inconsistent",
+        message=f"情境一的贖回比例 = {KO_WHERE}第 {k} 列的自動提前出場紅利 {rows[k].bonus}%（依情境位數四捨五入）",
+        fail_message="；兩者不同，請人工核對",
+        evidence=[*evidence, *kit.evidence(rows[k].lines)],
+    )
 
 
 def _maturity(c: super_bull.Scenario, sc, n: Decimal, annual: Decimal, bonus: Decimal) -> list[CheckResult]:

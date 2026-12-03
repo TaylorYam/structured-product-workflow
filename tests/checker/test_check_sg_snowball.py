@@ -6,10 +6,12 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
 from fcn_checker.issuers import SG, SG_BEN, SG_DACN, SG_SNOWBALL
+from fcn_checker.rules import review_standard, sg_snowball
 from fcn_checker.schema import CheckStatus as S
 from harness import field_problems as problems
 from harness import flagged
@@ -160,7 +162,8 @@ def test_maturity_redemption_must_be_100_plus_bonus(tmp_path):
     說明書寫的比例算，情境寫的金額和第 8 項不同 → 不一致）；投資人須知的到期贖回 % 和說明書比。"""
     ts, iis = check_pair(tmp_path, edits=[Edit("每單位面額×109.6000%", "每單位面額×109.5000%", "ts.art8")])
     only(ts.report, "doc.redemption_pct", "doc.scenario_calculations", status=S.REVIEW_REQUIRED)
-    assert "待 Yam 確認" in rule(ts.report, "doc.redemption_pct")[0].message
+    message = rule(ts.report, "doc.redemption_pct")[0].message
+    assert "請人工核對" in message and "待 Yam 確認" not in message  # SNOW-667-13 已決定維持（#670）
     only(iis.report, "doc.redemption_pct")
 
 
@@ -237,13 +240,55 @@ def test_scenarios_are_recomputed_with_the_document_formulas(tmp_path, edit, fie
     assert {x.field for x in bad} == expected, [(x.field, x.message) for x in bad]
 
 
-def test_cash_written_with_the_product_digits_goes_to_manual_review(tmp_path):
-    """剩餘金額照實際乘積四捨五入到 4 位（樣本寫法，和第 8 項「無條件進入至小數點第二位」不一致）→ 轉人工覆核。"""
-    r = check(tmp_path, SnowballSpec(cash_digits=4))
-    only(r, "doc.scenario_calculations", status=S.REVIEW_REQUIRED)
+@pytest.mark.parametrize("digits", [3, 4])
+def test_cash_written_with_the_product_digits_passes(tmp_path, digits):
+    """剩餘金額照實際乘積寫（小數超過 2 位、沒有無條件進入至 2 位；樣本寫法）也通過（Yam 2026-12-03 決定，SNOW-667-05）。"""
+    r = check(tmp_path, SnowballSpec(cash_digits=digits))
+    assert {x.status for x in rule(r, "doc.scenario_calculations")} == {S.PASS}, problems(r)
+    assert r.status == S.PASS, problems(r)
+
+
+def test_cash_with_the_product_digits_but_a_wrong_value_is_a_mismatch(tmp_path):
+    r = check(tmp_path, SnowballSpec(cash_digits=4), edits=[Edit("＝54.4694美元", "＝54.4794美元", "ts.scen.三")])
+    only(r, "doc.scenario_calculations")
     bad = [x for x in rule(r, "doc.scenario_calculations") if x.status != S.PASS]
-    assert {x.field for x in bad} == {"情境三_cash"}  # 情境四收盤價 0：兩種寫法都是 0
-    assert "待 Yam 確認" in bad[0].message
+    assert {x.field for x in bad} == {"情境三_cash"}
+
+
+@pytest.mark.parametrize(
+    ("close", "cash", "total", "issues", "review"),
+    [
+        ("10.00", "1.24", "12.40", [], False),  # 第 8 項：1.234 無條件進入至 2 位
+        ("10.00", "1.2340", "12.34", [], False),  # 實際乘積、4 位
+        ("10.00", "1.234", "12.340", [], False),  # 實際乘積、3 位
+        ("10.01", "1.2352", "12.35", [], False),  # 實際乘積 1.235234 四捨五入到 4 位
+        ("10.01", "1.2353", "12.35", [], False),  # 實際乘積無條件進入到 4 位（樣本有這種寫法）
+        ("10.00", "1.23", "12.30", [], True),  # 2 位四捨五入、不是無條件進入：沒有決定 → 轉人工
+        ("10.00", "1.2350", "12.35", ["剩餘金額"], False),  # 4 位但值不對
+        ("10.01", "1.2354", "12.35", ["剩餘金額"], False),
+        ("10.00", "1.25", "12.50", ["剩餘金額"], False),
+        ("10.00", "1.24", "12.41", ["持有現金"], False),
+    ],
+    ids=[
+        "ceiling",
+        "product-4",
+        "product-3",
+        "product-half-up",
+        "product-ceiling",
+        "half-up-2",
+        "wrong-4",
+        "wrong-product",
+        "wrong-2",
+        "held-cash",
+    ],
+)
+def test_cash_rule(close, cash, total, issues, review):
+    """剩餘金額：第 8 項的算法（無條件進入至 2 位）或照實際乘積寫（小數超過 2 位、到文件位數四捨五入或無條件進入）都通過。"""
+    w = SimpleNamespace(
+        cash_close=Decimal(close), fraction=Decimal("0.1234"), cash=Decimal(cash), total_cash=Decimal(total)
+    )
+    got, needs_review = sg_snowball._cash(w, 10)
+    assert [x[:4] for x in got] == issues and needs_review == review, got
 
 
 def test_scenario_titles_must_follow_the_template(tmp_path):
@@ -347,10 +392,72 @@ def test_investor_sheet_bonus_must_equal_the_term_sheet(tmp_path):
     only(iis.report, "doc.bonus", "field.coupon_pa_pct")
 
 
-def test_investor_sheet_unknown_currency_word_goes_to_manual_review(tmp_path):
-    """收益分配事項的幣別寫「美金」（樣本寫法，[currency] 沒有這個寫法）：轉人工覆核，不猜。"""
+def test_investor_sheet_currency_word_us_dollar_alias_passes(tmp_path):
+    """收益分配事項的幣別寫「美金」（樣本寫法）：審查標準 [currency] 的美元別名（Yam 2026-12-03 決定，SNOW-667-09）→ 通過。"""
     _, iis = check_pair(tmp_path, edits=[Edit("計算公式以美元為計價單位", "計算公式以美金為計價單位", "iis.coupon")])
-    only(iis.report, "field.currency", status=S.REVIEW_REQUIRED)
+    assert iis.report.status == S.PASS, problems(iis.report)
+    assert {x.status for x in rule(iis.report, "field.currency")} == {S.PASS}
+
+
+def test_investor_sheet_other_currency_word_is_a_mismatch(tmp_path):
+    _, iis = check_pair(tmp_path, edits=[Edit("計算公式以美元為計價單位", "計算公式以日圓為計價單位", "iis.coupon")])
+    only(iis.report, "field.currency")
+
+
+@pytest.mark.parametrize("where", ["ts", "iis"])
+def test_guarantor_english_name_with_accents_passes(tmp_path, where):
+    """保證機構英文名稱的重音字母視為無重音（Yam 2026-12-03 決定，SNOW-667-11）：各處寫 Société Générale 都通過。"""
+    ts, iis = check_pair(tmp_path, edits=[Edit("Societe Generale", "Société Générale", where)])
+    report = ts.report if where == "ts" else iis.report
+    assert report.status == S.PASS, problems(report)
+    assert {x.status for x in rule(report, "standard.guarantor_name")} == {S.PASS}
+
+
+@pytest.mark.parametrize("where", ["ts", "iis"])
+def test_guarantor_english_name_with_other_letters_is_a_mismatch(tmp_path, where):
+    ts, iis = check_pair(tmp_path, edits=[Edit("Societe Generale", "Societe Generali", where)])
+    only((ts if where == "ts" else iis).report, "standard.guarantor_name")
+
+
+def test_guarantor_name_comparison_ignores_precomposed_and_combining_accents():
+    """保證機構名稱比對前的正規化：預先組好的 é 和分解式 e + U+0301 都視為無重音（workflow #670）。合成 PDF 會在組合用
+    符號處斷行，分解式只做單元測試。"""
+    norm = review_standard._guarantor_text
+    expected = norm("法商法國興業銀行股份有限公司(Societe Generale)")
+    assert norm("法商法國興業銀行股份有限公司(Société Générale)") == expected
+    assert norm("法商法國興業銀行股份有限公司(Société Générale)") == expected
+    assert norm("法商法國興業銀行股份有限公司(Societe Generali)") != expected
+
+
+@pytest.mark.parametrize(
+    ("edit", "rule_id"),
+    [
+        (Edit("惠譽AA", "惠譽AA-", "ts"), "standard.credit_rating"),
+        (Edit("股份有限公司台北分行", "股份有限公司台北分公司", "ts.cover"), "standard.agent_name"),
+        (Edit("2026年06月11日", "2025年12月18日", "ts.cover"), "standard.approval_date"),
+    ],
+    ids=["fitch", "agent-branch", "approval-date"],
+)
+def test_items_kept_as_mismatch_by_the_decisions(tmp_path, edit, rule_id):
+    """Yam 2026-12-03 決定仍判不一致的項目（SNOW-667-11 惠譽評等不同、SNOW-667-07 總代理人分公司／分行與審查通過日期）。"""
+    ts, _ = check_pair(tmp_path, edits=[edit])
+    assert flagged(ts.report, rule_id, S.MISMATCH), problems(ts.report)
+
+
+@pytest.mark.parametrize("where", ["ts", "iis"])
+def test_fixed_warning_missing_one_asterisk_passes(tmp_path, where):
+    """固定警語少一個「*」算通過（Yam 2026-12-03 決定，SNOW-667-07）。"""
+    ts, iis = check_pair(tmp_path, edits=[Edit("。*投資人請注意", "。投資人請注意", where)])
+    report = ts.report if where == "ts" else iis.report
+    assert report.status == S.PASS, problems(report)
+    assert {x.status for x in rule(report, "standard.fixed_warning")} == {S.PASS}
+
+
+@pytest.mark.parametrize("where", ["ts", "iis"])
+def test_fixed_warning_with_a_changed_asterisk_is_a_mismatch(tmp_path, where):
+    """「*」改成別的字（不是少一個）仍判不一致。"""
+    ts, iis = check_pair(tmp_path, edits=[Edit("。*投資人請注意", "。＊投資人請注意", where)])
+    only((ts if where == "ts" else iis).report, "standard.fixed_warning")
 
 
 @pytest.mark.parametrize(

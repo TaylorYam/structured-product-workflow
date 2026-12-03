@@ -89,6 +89,10 @@ class ProductRule:
     # （Snowball）。False 的商品 KO 降幅要空白
     has_ko_step: bool = False
     ko_step_required: bool = False
+    # True：核對時參考條件表 KO 降幅空白、空值寫法或 0 視為不降（降幅 0），和說明書比（對不上判不一致），不看
+    # `ko_step_required`。Snowball 就是降幅 0 的 Snowball_Stepdown，核對不分兩者（Yam 2026-12-03 決定，workflow #670）；
+    # 起單建檔的必填（`extra_required`）不受影響
+    ko_step_zero_ok: bool = False
     # True：到期有上限價（FCN_Star、FCN_OneStar，#538、ADR 0034）：任一標的期末價 ≥ 上限價就還本。系統不存上限價，
     # 所以最差標的跌破執行價時由人判斷接股或還本
     maturity_cap: bool = False
@@ -239,8 +243,8 @@ PRODUCT_RULES = {
         ProductRule(BEN, final_date_callable=False, maturity_only=True, has_coupon_barrier=True),
         ProductRule(DACN, has_coupon_barrier=True, blank_coupon_barrier_is_strike=True),
         ProductRule(FCN_STEPDOWN, has_ko_step=True, ko_step_required=True),
-        ProductRule(SNOWBALL, has_ko_step=True),
-        ProductRule(SNOWBALL_STEPDOWN, has_ko_step=True, ko_step_required=True),
+        ProductRule(SNOWBALL, has_ko_step=True, ko_step_zero_ok=True),
+        ProductRule(SNOWBALL_STEPDOWN, has_ko_step=True, ko_step_required=True, ko_step_zero_ok=True),
         ProductRule(FCN_STAR, final_date_callable=False, maturity_cap=True),
         ProductRule(FCN_ONESTAR, final_date_callable=False, maturity_cap=True),
     )

@@ -33,6 +33,15 @@ def test_dbs_revised_template_passes(tmp_path):
         assert res.status == PASS and res.actual == 0
 
 
+def test_dbs_warning_missing_one_asterisk_is_still_masked(tmp_path):
+    """固定警語少一個「*」算通過（workflow #670）：這種寫法裡的「OSU」也要遮掉，不算成受託對象寫到 OSU。"""
+    edit = Edit("】。*投資人請注意", "】。投資人請注意", "ts")
+    item = dbs_synth.check_item(tmp_path, edits=[edit], 交易日=AFTER)
+    assert {r.status for r in item.report.results if r.rule_id == "standard.fixed_warning"} == {PASS}
+    [res] = osu(item.report)
+    assert res.status == PASS and res.actual == 0
+
+
 @pytest.mark.parametrize(("trade", "status"), [(CUTOFF, PASS), (AFTER, MISMATCH), (None, MISMATCH)])
 def test_dbs_old_template_passes_until_the_cutoff(tmp_path, trade, status):
     """DBS 改版前的範本各處寫 OSU 客戶：交易日在特例日期（含）以前特例通過，之後或缺交易日判錯（說明書與投資人須知）。"""

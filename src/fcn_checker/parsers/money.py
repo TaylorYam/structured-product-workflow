@@ -20,6 +20,7 @@ from .layout import TextIndex
 
 CURRENCY_WORDS = (
     "美元",
+    "美金",  # 美元的別名（workflow #670）
     "日幣",
     "日圓",
     "人民幣",

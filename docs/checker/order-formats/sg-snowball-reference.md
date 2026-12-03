@@ -29,7 +29,7 @@ Snowball 沿用 FCN 那組欄（ADR 0033）：`Coupon p.a. (%)` 存紅利（年�
 | 表上 KO降幅(%) | 說明書每期 KO% 固定往下降（現行版） |
 |---|---|
 | 大於 0 | 和說明書降幅比（依說明書顯示位數），每期 KO% 也逐期比（同 Stepdown） |
-| 空白、`-` 等空值寫法 | 視為不降（降幅 0）：說明書有降幅 → 不一致 |
+| 空白、`-` 等空值寫法或 0 | 視為不降（降幅 0）：說明書有降幅 → 不一致（和 CA Snowball 共用；workflow #670） |
 | 負數、不是數字 | 轉人工覆核 |
 | 表上沒有這欄 | 轉人工覆核 |
 
@@ -45,7 +45,7 @@ Snowball 沿用 FCN 那組欄（ADR 0033）：`Coupon p.a. (%)` 存紅利（年�
 | Non-Call(月) | `1` | 其他轉人工覆核（待樣本驗證） |
 | KO(%) | `100` | 其他轉人工覆核（待樣本驗證） |
 
-最低申購金額照 SG FCN 的審查標準（`issuer.sg.min_amount_multiples`：USD 10 倍）。兩份樣本的最低申購 = 1 倍面額，照現行標準判不一致（同 SG BEN；待 Yam 確認，[核對規則](../rules/sg-snowball-check-rules.md) §9）。
+最低申購金額照 SG FCN 的審查標準（`issuer.sg.min_amount_multiples`：USD 10 倍）。兩份樣本的最低申購 = 1 倍面額，照現行標準判不一致（同 SG BEN；SNOW-667-08，Yam 2026-12-03 決定維持，[核對規則](../rules/sg-snowball-check-rules.md) §9）。
 
 ## 5. 不核對的欄位
 

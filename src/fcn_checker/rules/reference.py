@@ -719,14 +719,15 @@ def coupon_barrier(ctx: Context) -> list[CheckResult]:
 
 
 def ko_step(ctx: Context) -> list[CheckResult]:
-    """KO 降幅與每期 KO%（一定要有 KO 降幅的商品，`ProductRule.ko_step_required`：FCN_Stepdown、Snowball_Stepdown，
+    """KO 降幅與每期 KO%（一定要有 KO 降幅的商品：FCN_Stepdown，`ProductRule.ko_step_required` 且不是 `ko_step_zero_ok`，
     workflow #544、ADR 0033）：說明書降幅 = 表上「KO降幅(%)」，依說明書顯示位數四捨五入後比（`field.ko_step_pct`）；說明書
     第 n 期 KO% = 表上「KO(%)」−「KO降幅(%)」×（n − 1），逐期比（`field.ko_levels`）。表上沒有這欄、空白、空值寫法、不是數字
     或不大於 0 → 兩項都轉人工覆核。
 
-    降幅可以空白的 Snowball（`has_ko_step`、不是 `ko_step_required`；workflow #667、#666）也比：表上空白或空值寫法 = 不降
-    （降幅 0，說明書有降幅就不一致、每期 KO% 都要 = KO(%)），大於 0 照 Stepdown 比；沒有這欄、負數、不是數字 → 兩項都轉人工
-    覆核；說明書範本本身沒有降幅（`ko_step_pct` 是 `absent`）時不產生結果。其他商品不產生結果。"""
+    Snowball 與 Snowball_Stepdown（`ProductRule.ko_step_zero_ok`；workflow #667、#666，#670 起兩者不分）也比：表上空白、
+    空值寫法或 0 = 不降（降幅 0，說明書有降幅就不一致、每期 KO% 都要 = KO(%)），大於 0 照 Stepdown 比；沒有這欄、負數、
+    不是數字 → 兩項都轉人工覆核。說明書範本本身沒有降幅（`ko_step_pct` 是 `absent`）時：不必填降幅的商品（Snowball）不產生
+    結果，一定要有降幅的商品轉人工覆核。其他商品不產生結果。"""
     product, _ = _product(ctx)
     rule = rule_or_fcn(product)
     if not rule.has_ko_step:
@@ -735,6 +736,7 @@ def ko_step(ctx: Context) -> list[CheckResult]:
     pf, levels = standard_field(ctx, key), standard_field(ctx, "ko_levels")
     if not rule.ko_step_required and pf.status == FieldStatus.NOT_APPLICABLE:
         return []
+    strict = rule.ko_step_required and not rule.ko_step_zero_ok  # 表上一定要有大於 0 的降幅（FCN_Stepdown）
     ov = ctx.sheet_field(key)
 
     def review(reason: str, why: str) -> list[CheckResult]:
@@ -744,12 +746,12 @@ def ko_step(ctx: Context) -> list[CheckResult]:
         ]
 
     blank = ov is not None and (ov.value is None or ov.value == ctx.fmt.empty_value)
-    if ov is None or (blank and rule.ko_step_required):
+    if ov is None or (blank and strict):
         where = "沒有「KO降幅(%)」欄" if ov is None else "該列 KO 降幅空白"
-        why = f"{product} 要有 KO 降幅" if rule.ko_step_required else f"{product} 要和說明書比 KO 降幅"
+        why = f"{product} 要有 KO 降幅" if strict else f"{product} 要和說明書比 KO 降幅"
         return review("order_missing", f"{why}，{ctx.sheet_source}{where}")
     step = Decimal(0) if blank else to_decimal(ov.value)
-    if rule.ko_step_required and (step is None or step <= 0):
+    if strict and (step is None or step <= 0):
         return review("order_invalid", f"{ctx.sheet_source}的值不是大於 0 的數字（{product} 每期 KO% 要往下降）")
     if step is None or step < 0:
         return review("order_invalid", f"{ctx.sheet_source}的值不是 0 以上的數字（{product} 空白是不降）")

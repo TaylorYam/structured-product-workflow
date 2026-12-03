@@ -3,9 +3,10 @@
 公式與五欄 KO 表（每期 KO% 固定往下降、每列一個累積紅利）、(b)(i) 到期紅利、價格表沒有 KO 欄；13.(6)、15.(4)(5) 沒有
 配息；16.(3) 年化紅利與情境一～三。
 
-兩種商品的說明書寫法相同、分不出來（商品種類以參考條件表 Product 為準）。KO 表的觀察日（每月一個，到期末訂價日前一個月）
-就是比價日，期末訂價日不在表上；每期 KO% 交給共用讀法（parsers/stepdown.py），各標的第 1 期 KO 價 = 期初訂價 × 第 1 期
-KO%。第 16 項基本假設、情境價格表與情境三交股算式和 CA Super Bull、BEN 共用 parsers/ca_variants.py。
+兩種商品的說明書寫法相同、分不出來，核對也不分（KO 降幅只和參考條件表的數字比，workflow #670）。KO 表的觀察日（每月一個，
+從 Non-Call 那個月到期末訂價日前一個月）就是比價日，期末訂價日不在表上；每期 KO% 交給共用讀法（parsers/stepdown.py），
+各標的第 1 期 KO 價 = 期初訂價 × 第 1 期 KO%。第 16 項基本假設、情境價格表與情境三交股算式和 CA Super Bull、BEN 共用
+parsers/ca_variants.py。
 
 只支援現行版範本；認得出是 CA Snowball、但現行版特徵不齊時辨識交出「不支援的範本版本」（範本規格 §1、§4）。
 """
@@ -30,7 +31,7 @@ from .layout import Document, TextIndex, parse_date
 from .super_bull import ProfitReturn, fill_schedule
 
 TEMPLATE_ID = "ca-zh-snowball-pd"
-PARSER_VERSION = "1"
+PARSER_VERSION = "2"  # 2：KO 觀察月依 Non-Call（workflow #670）
 OLD_VERSION = "CA Snowball 舊版說明書（範本文字和現行版不同）"
 NAME_ZH_MARK = "計價自動提前出場結構型商品(無擔保)(不保本)"
 NAME_EN_MARK = "Classic Autocall Note"
@@ -268,8 +269,9 @@ def _article9(fields: dict[str, ParsedField], art9: list[Line]) -> None:
 
 def _schedule(fields: dict[str, ParsedField]) -> None:
     """KO 表只列觀察日（範本規格 §2.2）：觀察日和「發行日 + m 個月」前後差 7 個日曆天內，比價日_m = 觀察日、比價日_{天期} =
-    期末訂價日。每期 KO% 的第 n 期 = KO 表第 n 列（ADR 0033）：觀察月要從第 1 個月（Non-Call = 1）起每個月連續到天期前一個
-    月，否則每期 KO% 對不到比價日、或是沒有樣本的 Non-Call（三個 KO 欄位都不合法，轉人工覆核）。"""
+    期末訂價日。每期 KO% 的第 n 期 = KO 表第 n 列（ADR 0033）：觀察月要從 Non-Call 那個月（第 1 列的月數）起每個月連續到
+    天期前一個月（例：12 個月、Non-Call 3 = 第 3～11 個月；Yam 2026-12-03 決定，workflow #670），否則每期 KO% 對不到比價日
+    （三個 KO 欄位都不合法，轉人工覆核）。沒有樣本的 Non-Call 由規則另外轉人工（`rules/ca_snowball.scope`）。"""
     table = fields["ko_table"]
     fill_schedule(
         fields,
@@ -285,11 +287,16 @@ def _schedule(fields: dict[str, ParsedField]) -> None:
     )
     terms = _ko_terms(table)
     months, tenor = fields["observation_months"], fields["tenor_months"]
-    if terms["ko_levels"].ok and months.ok and tenor.ok and list(months.value) != list(range(1, tenor.value)):
+    if (
+        terms["ko_levels"].ok
+        and months.ok
+        and tenor.ok
+        and list(months.value) != list(range(months.value[0], tenor.value))
+    ):
         shown = "、".join(map(str, months.value))
         note = (
-            f"{KO_WHERE}的觀察月（{shown}）不是從第 1 個月起每個月連續到天期前一個月（Non-Call 不是 1 沒有樣本），"
-            "第 n 期 KO% 對不到比價日"
+            f"{KO_WHERE}的觀察月（{shown}）不是從 Non-Call（第 {months.value[0]} 個月）起每個月連續到天期前一個月"
+            f"（第 {tenor.value - 1} 個月），第 n 期 KO% 對不到比價日"
         )
         lines = [ln for row in table.value for ln in row.lines]
         terms = {key: ParsedField.invalid(key, lines, note) for key in stepdown.KEYS}
