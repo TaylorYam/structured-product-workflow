@@ -29,6 +29,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import TYPE_CHECKING
 
+from fcn_checker import error_log
 from fcn_checker.ingestion import IngestionError
 from fcn_checker.panel import CheckTab
 from fcn_checker.panel_workflow import PanelSession
@@ -297,6 +298,7 @@ class BackupWindow:
             fixed_source=self.source_text,
             description=CHECK_DESCRIPTION,
             background=background,
+            errors_folder=memory.path.parent / error_log.FOLDER_NAME,  # 非預期錯誤紀錄跟使用紀錄同一層（#627）
         )
         self.check.add_next_step("下一步：放回 →", lambda: self.notebook.select(self.returning.frame))
         self.notebook.add(self.check, text="核對")

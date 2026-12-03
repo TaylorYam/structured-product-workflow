@@ -16,6 +16,7 @@ from typing import Any
 
 from .approval_dates import parse_input_date
 from .date_picker import DateEntry
+from .error_log import ERRORS_FOLDER, SAVED_HINT, ErrorLog
 from .ingestion import IngestionError, SourceSnapshot
 from .panel_workflow import PanelOutcome, PanelSession, ReleasePlan, ReleaseState
 from .saving import SaveReceipt
@@ -34,6 +35,15 @@ from .ui import (
 )
 
 FOLDERS_RECORD = Path(".local") / "panel_folders.json"  # 兩個選檔按鈕各自記住的上次資料夾（根目錄下）
+# 背景工作（記在哪個欄位）→ 非預期錯誤紀錄裡的動作名稱（#627）
+ACTIONS = {
+    "pending": "載入預覽",
+    "check_pending": "核對",
+    "save_pending": "儲存",
+    "export_pending": "匯出回報包",
+    "release_pending": "人工放行",
+    "write_back_pending": "寫回資料庫",
+}
 
 
 class LastFolders:
@@ -394,6 +404,8 @@ class CheckTab(ttk.Frame):
     載入預覽後頁首說明與選檔的幾列收成一行摘要，讓預覽與結果有更多高度；按「變更…」或換來源、換 PDF 時展開（#108）。
     外殼給 `fixed_source`（備援視窗，#615）時條件來源固定是工作階段的來源（不寫回資料庫的備援檔），不出現選擇，
     「條件來源」那一列與收起時的摘要寫它的文字；外殼換了來源內容（換備援檔）時呼叫 `condition_source_changed`。
+    背景工作的非預期錯誤（不是 IngestionError）記在 `errors_folder`（外殼給跟使用紀錄同一層的 `.local/errors`；
+    沒給時用工作階段根目錄底下的），畫面只顯示一行（#627）。
     """
 
     def __init__(
@@ -408,6 +420,7 @@ class CheckTab(ttk.Frame):
         fixed_source: tk.StringVar | None = None,
         description: str | None = None,
         background: Callable[[tk.Misc], Background] = Background,
+        errors_folder: Path | None = None,
     ):
         super().__init__(parent, padding=(pixels(28), pixels(22)))
         if fixed_source is not None and session.database is None:
@@ -431,6 +444,7 @@ class CheckTab(ttk.Frame):
         self.sheet_path: Path | None = None
         self.pdf_paths: tuple[Path, ...] = ()
         self.folders = LastFolders(session.install_root / FOLDERS_RECORD)
+        self.errors = ErrorLog(errors_folder or session.install_root / ERRORS_FOLDER, session.install_root)
         self.columnconfigure(0, weight=1)
         self.rowconfigure(3, weight=1)
         self.header = PageHeader(
@@ -735,7 +749,9 @@ class CheckTab(ttk.Frame):
             setattr(self, name, future)
 
     def _after(self, name: str, finish: Callable[[object], None], failure: str, future: Future) -> None:
-        """背景工作 `future` 完成後在主執行緒呼叫 finish；IngestionError 顯示原因並清除結果。"""
+        """背景工作 `future` 完成後在主執行緒呼叫 finish；IngestionError 顯示原因並清除結果。
+
+        其他例外是非預期錯誤：畫面顯示一行 `failure`＋原因，完整 traceback 記在本機錯誤紀錄（#627），記不了也照常顯示。"""
         if self.closed or getattr(self, name) is None:
             return
         setattr(self, name, None)
@@ -747,7 +763,8 @@ class CheckTab(ttk.Frame):
         except Exception as e:
             if self.shown is None:  # 預覽讀取失敗（load 已先清掉預覽）：展開設定區方便改選
                 self._expand()
-            self.status.set(f"{failure}：{e}")
+            saved = self.errors.record(ACTIONS.get(name, name), e)
+            self.status.set(f"{failure}：{e}（{SAVED_HINT}）" if saved else f"{failure}：{e}")
         self._busy(False)
 
     def _database_ready(self) -> bool:

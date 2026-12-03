@@ -5,6 +5,7 @@
 `--backup <備援檔.xlsx>`（#614、ADR 0035）：不連資料庫（沒有 `.env` 也能跑），依 PDF 檔名的 TDCC 從備援檔算出核對條件
 （`sp_workflow.backup_source`），不寫回資料庫。參考條件表、`--database`、`--backup` 三選一。
 結束碼：0 = 整體 PASS；1 = 有 MISMATCH 或 REVIEW_REQUIRED（含未支援上手）；2 = ERROR。
+非預期錯誤（「執行錯誤」）畫面只印一行，完整 traceback 記在執行目錄的 `.local/errors/`（同視窗，`error_log`，#627）。
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from pathlib import Path
 from .batch import BatchOutcome, failed_batch
 from .check_config import DEFAULTS, ConfigPaths
 from .condition_source import ConditionSource
+from .error_log import ERRORS_FOLDER, SAVED_HINT, ErrorLog
 from .ingestion import IngestionError
 from .messages import STATUS_ZH
 from .saving import SaveReceipt, run_batch
@@ -156,8 +158,10 @@ def main(argv: list[str] | None = None) -> int:
             except Exception as e:  # 寫回失敗只提示（#68）
                 result = "核對結果檔也沒寫成" if receipt.result_file_error else "核對結果檔已存好"
                 write_back = f"[警告] 寫回資料庫失敗：{e}；{result}，排除後請重新核對並儲存"
-    except Exception as e:  # 非預期錯誤：回報後以 ERROR 結束
-        print(f"執行錯誤：{type(e).__name__}: {e}", file=sys.stderr)
+    except Exception as e:  # 非預期錯誤：回報一行、traceback 記在本機（#627），以 ERROR 結束
+        root = Path.cwd()  # 同核對紀錄：執行目錄是根目錄
+        saved = ErrorLog(root / ERRORS_FOLDER, root).record("fcn-batch", e)
+        print(f"執行錯誤：{type(e).__name__}: {e}{f'（{SAVED_HINT}）' if saved else ''}", file=sys.stderr)
         return EXIT[CheckStatus.ERROR]
     for item in outcome.items:  # 「已回填」指回填進核對結果檔；資料庫寫回的結果另印在最後（#443）
         reason = f"  {item.not_filled_reason}" if item.not_filled_reason else ""
