@@ -23,6 +23,13 @@ def full_brackets(text: str) -> str:
     return text.translate(_FULL_BRACKETS)
 
 
+def without_accents(text: str) -> str:
+    """拉丁字母的重音符號去掉（例：Société Générale → Societe Generale）；只拿掉附加符號，其他字元不動。"""
+    return "".join(
+        c if not (d := unicodedata.normalize("NFD", c)) or not unicodedata.combining(d[-1]) else d[0] for c in text
+    )
+
+
 def compat_standard(text: str) -> str:
     """CJK 相容字（U+F900–U+FAFF）轉成標準字（例：U+F9DD → 利、U+F98E → 年）；其他字元不動，字數不變。"""
     return "".join(unicodedata.normalize("NFKC", c) if 0xF900 <= ord(c) <= 0xFAFF else c for c in text)

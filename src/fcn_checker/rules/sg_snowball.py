@@ -10,7 +10,7 @@ KO 降幅與每期 KO%（`field.ko_step_pct`、`field.ko_levels`）、第 15 項
 
 from __future__ import annotations
 
-from decimal import ROUND_CEILING, ROUND_DOWN, Decimal
+from decimal import ROUND_CEILING, ROUND_DOWN, ROUND_HALF_UP, Decimal
 
 from ..parsers.sg_snowball import SgSnowballTermSheet
 from ..schema import CheckResult, Item
@@ -47,7 +47,7 @@ NOT_COVERED = [
     {
         "rule_id": "doc.snowball_bonus_amounts",
         "description": "每期累積紅利金額不另外計算（Yam 2026-12-03 決定：紅利只比第 8 項的紅利率文字）；情境的剩餘金額（現金交割）"
-        "與持有現金照實際乘積的位數寫（和第 8 項「無條件進入至小數點第二位」不一致）時轉人工覆核",
+        "只寫到 2 位以內、等於四捨五入卻不等於第 8 項「無條件進入至小數點第二位」時轉人工覆核",
     },
     {
         "rule_id": "doc.snowball_skipped",
@@ -391,21 +391,31 @@ def _profit(rid, tag, s, denom, units, total, tenor, k, bonus_pct, maturity_pct,
 
 
 def _cash(w, units: int) -> tuple[list[str], bool]:
-    """剩餘金額與持有現金：（不一致的說明, 是否只是位數寫法和第 8 項公式不同）。"""
+    """剩餘金額與持有現金：（不一致的說明, 是否要轉人工覆核）。剩餘金額 = 收盤價 × 畸零數無條件進入至 2 位（第 8 項的算法），
+    或照實際乘積寫、小數超過 2 位（到文件位數四捨五入或無條件進入；Yam 2026-12-03 決定，SNOW-667-05）都通過；只寫到 2 位以內、
+    等於四捨五入卻不等於無條件進入的寫法沒有決定，轉人工覆核。持有現金 = 剩餘金額 × 單位數（依文件位數四捨五入）。"""
     exact = w.cash_close * w.fraction
     formula = exact.quantize(kit.Q2, ROUND_CEILING)
     issues = []
-    cash_ok = w.cash == formula
-    if not (cash_ok or w.cash == kit.shown(exact, w.cash)):
-        issues.append(f"剩餘金額 {w.cash} 應為 {w.cash_close} × {w.fraction} 無條件進入至 2 位 = {formula}")
+    unit = Decimal(1).scaleb(w.cash.as_tuple().exponent)
+    if unit < kit.Q2:  # 小數超過 2 位：實際乘積的寫法
+        ok = w.cash in (formula, exact.quantize(unit, ROUND_HALF_UP), exact.quantize(unit, ROUND_CEILING))
+        review = False
+    else:
+        ok = w.cash == formula or w.cash == kit.shown(exact, w.cash)
+        review = ok and w.cash != formula
+    if not ok:
+        issues.append(
+            f"剩餘金額 {w.cash} 應為 {w.cash_close} × {w.fraction} = {exact} 無條件進入至 2 位（{formula}），"
+            "或照實際乘積寫到文件位數"
+        )
     if w.total_cash is None:
         issues.append("找不到持有現金")
         return issues, False
     held = w.cash * units
-    total_ok = w.total_cash == held
-    if not (total_ok or w.total_cash == kit.shown(held, w.total_cash)):
+    if not (w.total_cash == held or w.total_cash == kit.shown(held, w.total_cash)):
         issues.append(f"持有現金 {w.total_cash} 應為剩餘金額 {w.cash} × {units} = {held}")
-    return issues, not (cash_ok and total_ok)
+    return issues, review
 
 
 def _worse(rid, tag, s, denom, units, total, tenor) -> list[CheckResult]:
@@ -413,7 +423,7 @@ def _worse(rid, tag, s, denom, units, total, tenor) -> list[CheckResult]:
     應實際交付數；現金結算總報酬率 = 收盤價 ÷ 執行價 − 1，平均年化 = 總報酬率 × 12 ÷ 天期（依顯示位數四捨五入）。收盤價是試算值
     本身不核對；執行價由共用規則 `scenario.strike` 和價格表比。剩餘金額（現金交割）與持有現金：第 8 項寫無條件進入至小數點第二位，
     = 收盤價 × 畸零數無條件進入至 2 位、持有現金 = 剩餘金額 × 單位數 → 通過；照實際乘積的位數四捨五入（樣本寫法：剩餘金額
-    寫 4 位、持有現金 2 或 3 位）→ 轉人工覆核（SNOW-667-05）；其他值 → 不一致。"""
+    寫 4 位、持有現金 2 或 3 位）也通過（Yam 2026-12-03 決定，SNOW-667-05）；其他值 → 不一致（`_cash`）。"""
     w = s.worse
     out = []
     if w is None or w.close is None:
@@ -463,8 +473,8 @@ def _worse(rid, tag, s, denom, units, total, tenor) -> list[CheckResult]:
             issues, review = _cash(w, units)
             if review and not issues:
                 why = (
-                    f"剩餘金額 {w.cash}、持有現金 {w.total_cash}：第 8 項寫無條件進入至小數點第二位，情境照實際乘積的位數寫，"
-                    "和公式不一致，請人工核對（待 Yam 確認）"
+                    f"剩餘金額 {w.cash}：第 8 項寫無條件進入至小數點第二位，情境卻寫成四捨五入到 2 位以內的值，"
+                    "請人工核對"
                 )
                 out.append(_review(rid, f"{tag}_cash", name, why, s))
                 issues = None

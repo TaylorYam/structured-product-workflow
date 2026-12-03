@@ -435,7 +435,7 @@ class BenSpec(Spec):
 @dataclass
 class SnowSpec(Spec):
     """CA Snowball／Snowball_Stepdown 合成規格（docs/checker/templates/ca-zh-snowball.md、ca-zh-snowball-iis.md，workflow #666）：
-    沒有固定配息，`annual` 是年化紅利（存 `Coupon p.a. (%)`）；KO 表每月一列（第 1～天期−1 個月，觀察日 = 發行日 + m 個月遇週末
+    沒有固定配息，`annual` 是年化紅利（存 `Coupon p.a. (%)`）；KO 表每月一列（第 Non-Call～天期−1 個月，觀察日 = 發行日 + m 個月遇週末
     順延、出場日 = 觀察日後 2 天遇週末順延），第 m 列 KO% = `ko` − `step` × (m − 1)（`ko_pcts` 直接指定各列）、紅利欄 = 100% +
     `annual` × m ÷ 12。預設是有樣本的型態（記憶式、KI 期末觀察、3 檔美元、12 個月），條件組合（K%、KI%、紅利、降幅）和真實樣本
     不同。`product` 是參考條件表 Product；`step_cell` 是表上「KO降幅(%)」（"auto"：Snowball_Stepdown 填 `step`、Snowball 空白）。
@@ -1137,7 +1137,7 @@ def _article16_snow(d: FlowDoc, s: SnowSpec) -> None:
     d.section = "art16.table"
     _price_table(d, s, index=False)
     d.section = "art16.s1"
-    total = s.bonus_at(1)
+    total = s.bonus_at(s.months[0])  # 第 1 個觀察日（KO 表第 1 列、第 Non-Call 個月）出場
     a1 = (denom * total / 100).quantize(Q2, ROUND_HALF_UP)
     r1 = (a1 / denom * 100 - 100).quantize(Q2, ROUND_HALF_UP)
     times = f"{total}%" if s.s1_total else f"(100%+{total - 100}%)"

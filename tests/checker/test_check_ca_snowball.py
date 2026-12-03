@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal
 
 import pytest
@@ -13,6 +14,7 @@ import pytest
 from ca_synth import (
     SNOW_CHECKS,
     SNOWBALL_PRODUCT,
+    SNOWBALL_STEPDOWN_PRODUCT,
     BenSpec,
     DacnSpec,
     SbSpec,
@@ -89,33 +91,34 @@ def test_stepdown_step_different_from_the_sheet_is_a_mismatch(tmp_path):
     assert statuses(r, "field.ko_levels") == {S.MISMATCH}
 
 
-@pytest.mark.parametrize("cell", [None, "-"], ids=["blank", "dash"])
-def test_blank_snowball_step_means_no_step_down(tmp_path, cell):
-    """Snowball 表上 KO 降幅空白（或空值寫法）是不降：說明書每期降 → 降幅與每期 KO% 都不一致。"""
-    r = check(tmp_path, SnowSpec(product=SNOWBALL_PRODUCT), **{"KO降幅(%)": cell})
+PRODUCTS = pytest.mark.parametrize("product", [SNOWBALL_PRODUCT, SNOWBALL_STEPDOWN_PRODUCT])
+
+
+@PRODUCTS
+@pytest.mark.parametrize("cell", [None, "-", 0.0], ids=["blank", "dash", "zero"])
+def test_blank_or_zero_step_means_no_step_down_for_both_products(tmp_path, product, cell):
+    """CA 不分 Snowball 與 Snowball_Stepdown（Yam 2026-12-03 決定，#670）：表上 KO 降幅空白、`-` 或 0 都是不降（降幅 0），
+    說明書每期降 → 降幅與每期 KO% 都不一致（不看 Product、不轉人工）。"""
+    r = check(tmp_path, SnowSpec(product=product), **{"KO降幅(%)": cell})
     step = rule(r, "field.ko_step_pct")[0]
-    assert (step.status, step.expected) == (S.MISMATCH, Decimal("0.0000"))
-    assert "視為不降" in step.message
+    assert (step.status, step.expected) == (S.MISMATCH, Decimal("0.0000")), problems(r)
+    assert ("視為不降" in step.message) == (cell != 0.0)
     assert statuses(r, "field.ko_levels") == {S.MISMATCH}
 
 
-def test_blank_snowball_stepdown_step_needs_review(tmp_path):
-    r = check(tmp_path, S0, **{"KO降幅(%)": None})
-    assert statuses(r, "field.ko_step_pct") == {S.REVIEW_REQUIRED}
-    assert statuses(r, "field.ko_levels") == {S.REVIEW_REQUIRED}
+@PRODUCTS
+def test_step_on_the_sheet_is_compared_for_both_products(tmp_path, product):
+    """表上有降幅時兩種 Product 都照數字比：= 說明書通過、不同判不一致。"""
+    spec = SnowSpec(product=product, step_cell=2.0)
+    assert statuses(check(tmp_path, spec), "field.ko_step_pct") == {S.PASS}
+    r = check(tmp_path, spec, **{"KO降幅(%)": 1.5})
+    assert statuses(r, "field.ko_step_pct") == statuses(r, "field.ko_levels") == {S.MISMATCH}
 
 
-def test_zero_snowball_step_is_no_step_down(tmp_path):
-    """Snowball 表上降幅 0 和空白一樣是不降：說明書每期降 → 降幅與每期 KO% 都不一致（期望值 0）。"""
-    r = check(tmp_path, SnowSpec(product=SNOWBALL_PRODUCT), **{"KO降幅(%)": 0.0})
-    step = rule(r, "field.ko_step_pct")[0]
-    assert (step.status, step.expected) == (S.MISMATCH, Decimal("0.0000"))
-    assert statuses(r, "field.ko_levels") == {S.MISMATCH}
-
-
+@PRODUCTS
 @pytest.mark.parametrize("cell", [-1.0, "abc"], ids=["negative", "text"])
-def test_invalid_snowball_step_needs_review(tmp_path, cell):
-    r = check(tmp_path, SnowSpec(product=SNOWBALL_PRODUCT), **{"KO降幅(%)": cell})
+def test_invalid_snowball_step_needs_review(tmp_path, product, cell):
+    r = check(tmp_path, SnowSpec(product=product), **{"KO降幅(%)": cell})
     assert rule(r, "field.ko_step_pct")[0].reason_code == "order_invalid"
     assert statuses(r, "field.ko_step_pct") == statuses(r, "field.ko_levels") == {S.REVIEW_REQUIRED}
 
@@ -130,7 +133,7 @@ def test_sheet_without_ko_step_column_needs_review(tmp_path, spec):
 @pytest.mark.parametrize("product", [SNOWBALL_PRODUCT, "FCN"])
 def test_ko_step_is_silent_when_the_template_has_no_step(product):
     """共用 `reference.ko_step`：說明書範本本身沒有降幅（`ko_step_pct` 不適用）的 Snowball 不產生結果；FCN 也不產生結果。
-    Snowball_Stepdown 一定要有降幅，同樣讀出時仍要核對（轉人工）。"""
+    Snowball_Stepdown 的範本沒有降幅時維持轉人工（#670 只改表上降幅的比法）。"""
     ts = term_sheet(ko_step_pct=standard_fields.absent("ko_step_pct", "KO 降幅"), ko_levels=())
     assert reference.ko_step(context(ts, "CA", product=product, ko_step_pct="-")) == []
     results = reference.ko_step(context(ts, "CA", product="Snowball_Stepdown", ko_step_pct="-"))
@@ -212,14 +215,55 @@ def test_observation_day_far_from_the_month_needs_review(tmp_path):
     assert flagged(r, "schedule.observation_months", S.REVIEW_REQUIRED), problems(r)
 
 
-def test_non_call_other_than_one_needs_review(tmp_path):
-    """觀察月從第 2 個月起（Non-Call 2，沒有樣本）：三個 KO 欄位不合法 → 轉人工覆核，不會整份通過。"""
-    spec = SnowSpec(first_callable=2)
-    ts, iis = check_pair(tmp_path, spec)
-    assert ts.report.status != S.PASS
+@pytest.mark.parametrize("non_call", [2, 3])
+def test_ko_periods_follow_non_call(tmp_path, non_call):
+    """KO 月份從 Non-Call 那個月到天期前一個月（12 個月、Non-Call 3 = 第 3～11 個月；Yam 2026-12-03 決定，#670）：KO 表第 n
+    列 = KO 第 n 期，KO 欄位與比價日照讀照比；Non-Call ≠ 1 沒有樣本，另由型態檢查轉人工，不會整份通過。"""
+    spec = SnowSpec(first_callable=non_call)
+    ts, _ = check_pair(tmp_path, spec)
+    for rid in ("field.ko_step_pct", "field.ko_levels", "field.ko_pct", "doc.scenario_calculations"):
+        assert statuses(ts.report, rid) == {S.PASS}, (rid, problems(ts.report))
+    assert rule(ts.report, "field.first_callable_period")[0].actual == non_call
+    expected = dict(zip((f"比價日_{m}" for m in (*spec.months, spec.tenor)), spec.ends, strict=True))
+    assert compare_dates(ts.report) == expected
+    assert flagged(ts.report, "doc.template_variant", S.REVIEW_REQUIRED)
+    assert f"Non-Call {non_call}" in rule(ts.report, "doc.template_variant")[0].message
+    assert ts.report.status == S.REVIEW_REQUIRED
+
+
+@dataclass
+class GapSpec(SnowSpec):
+    """KO 表少了第 6 個月那一列（觀察月 1～5、7～11）：不是從 Non-Call 起每個月連續到天期前一個月。"""
+
+    @property
+    def months(self) -> list[int]:
+        return [m for m in range(self.first_callable, self.tenor) if m != 6]
+
+
+def test_ko_months_with_a_gap_need_review(tmp_path):
+    r = check(tmp_path, GapSpec())
     for rid in ("field.ko_step_pct", "field.ko_levels", "field.ko_pct"):
-        assert statuses(ts.report, rid) == {S.REVIEW_REQUIRED}, rid
-    assert any("Non-Call 不是 1" in x.message for x in rule(ts.report, "field.ko_levels"))
+        assert statuses(r, rid) == {S.REVIEW_REQUIRED}, rid
+    assert any("不是從 Non-Call（第 1 個月）起每個月連續" in x.message for x in rule(r, "field.ko_levels"))
+
+
+def test_scenario_one_bonus_must_equal_the_ko_table_row(tmp_path):
+    """情境一假設第 k 個觀察日出場：贖回比例要 = KO 表第 k 列的紅利（Yam 2026-12-03 決定，SNOW-04）；對不上轉人工、不判不一致。
+    改成第 2 個觀察日出場（算式照舊）：算式本身仍通過，只有紅利轉人工。"""
+    edit = Edit("假設於第1 個自動提前出場觀察日", "假設於第2 個自動提前出場觀察日", "ts.art16.s1")
+    r = check(tmp_path, S0, edits=[edit])
+    bad = [x for x in rule(r, "doc.scenario_calculations") if x.status != S.PASS]
+    assert [(x.field, x.status, x.reason_code) for x in bad] == [
+        ("情境一_bonus", S.REVIEW_REQUIRED, "document_inconsistent")
+    ], problems(r)
+    assert f"第 2 列的自動提前出場紅利 {S0.bonus_at(2)}%" in bad[0].message
+
+
+def test_scenario_one_after_the_last_ko_row_needs_review(tmp_path):
+    edit = Edit("假設於第1 個自動提前出場觀察日", "假設於第12 個自動提前出場觀察日", "ts.art16.s1")
+    r = check(tmp_path, S0, edits=[edit])
+    s1 = rule(r, "doc.scenario_calculations", "情境一_bonus")[0]
+    assert s1.status == S.REVIEW_REQUIRED and "沒有第 12 列" in s1.message
 
 
 def test_exit_day_before_its_observation_day_is_a_mismatch(tmp_path):

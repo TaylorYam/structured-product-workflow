@@ -20,7 +20,7 @@ from ..investor_sheet import read_iis
 from ..schema import CheckResult, DocKind, Evidence, FieldStatus, Item, OrderValue, ParsedField
 from ..schema import CheckStatus as S
 from ..standard_fields import AGENT_PLACES, GUARANTOR_PLACES, Occurrence, fee_field
-from ..text import compat_standard, full_brackets, nearest, squash, text_fix
+from ..text import compat_standard, full_brackets, nearest, squash, text_fix, without_accents
 from . import product_name
 from .kit import Check, Context, occurrences_of, standard_field
 
@@ -236,11 +236,17 @@ def _level_pattern(text: str, level: str | None, *, capture: bool = False) -> st
     return re.escape(squash(text)).replace(re.escape(RISK_LEVEL), f"({rr})" if capture else rr)
 
 
+def _warning_patterns(warnings: list[str], level: str) -> list[str]:
+    """固定警語各允許寫法的 regex，另加每種寫法少一個 `*` 的版本（Yam 2026-12-03 決定，workflow #670）。"""
+    texts = [v for w in warnings for v in (w, *(w[:i] + w[i + 1 :] for i, c in enumerate(w) if c == "*"))]
+    return [_level_pattern(v, level) for v in dict.fromkeys(texts)]
+
+
 def _fixed_warning(ctx: Context, expected: int | None = None) -> CheckResult:
     """該上手適用的固定風險警語（有上手版本就用，否則用預設）逐字出現的次數 = 審查標準（`expected` 另給時用它）。
 
-    上手另有允許的開頭句寫法（risk.fixed_warning_openings）時，只換開頭句的版本也算一次。警語裡的 {level} 代入
-    RR 核對的期望值（`_expected_level`，#239）；沒有期望值（待算等）時轉人工覆核。
+    上手另有允許的開頭句寫法（risk.fixed_warning_openings）時，只換開頭句的版本也算一次；少一個 `*` 的也算一次（#670）。
+    警語裡的 {level} 代入 RR 核對的期望值（`_expected_level`，#239）；沒有期望值（待算等）時轉人工覆核。
     """
     rid, std = "standard.fixed_warning", ctx.issuer_std
     level = _expected_level(ctx)
@@ -249,7 +255,7 @@ def _fixed_warning(ctx: Context, expected: int | None = None) -> CheckResult:
     if level.value is None:
         return level.unavailable(check, expected=expected)
     ti = ctx.ts.full_text
-    targets = [_level_pattern(w, level.value) for w in std.fixed_warnings]
+    targets = _warning_patterns(std.fixed_warnings, level.value)
     hits = sorted((m for t in targets for m in re.finditer(t, ti.text)), key=lambda m: m.start())
     evidence = [Evidence.of(ti.lines_for(m.start(), m.end())[0]) for m in hits]
     source = "審查標準 risk.level" if level.ov is None else ctx.sheet_source
@@ -259,7 +265,8 @@ def _fixed_warning(ctx: Context, expected: int | None = None) -> CheckResult:
         evidence=evidence,
         reason="occurrence_count",
         tolerance="忽略空白與換行後逐字相等"
-        + ("（另接受審查標準列出的開頭句寫法）" if len(targets) > 1 else "")
+        + ("（另接受審查標準列出的開頭句寫法）" if len(std.fixed_warnings) > 1 else "")
+        + ("；少一個「*」也算" if any("*" in w for w in std.fixed_warnings) else "")
         + f"；警語裡的風險等級為 {level.value}（{source}）",
         message=f"固定風險警語逐字相符 {len(hits)} 次，應為 {expected} 次",
         fail_message="（可能被改字、缺漏或多出）",
@@ -793,12 +800,30 @@ def _issue_price_at(ctx: Context, rid: str, field: str, pf: ParsedField, name: s
 # ---------------------------------------------------------------- 審查標準有該上手分節才核對的固定值（BNP）
 
 
+def _guarantor_text(s: str) -> str:
+    """保證機構名稱比對前的正規化：忽略空白與換行，英文名稱的重音字母視為無重音（Yam 2026-12-03 決定，workflow #670）。"""
+    return without_accents(squash(s))
+
+
+GUARANTOR_TOLERANCE = "忽略空白與換行、英文重音字母視為無重音後逐字相等"
+
+
 def _guarantor_name(ctx: Context) -> list[CheckResult]:
-    """保證機構名稱：審查標準 issuer.<上手>.guarantor_name 列出的每個出處 = 該出處的固定值（三處寫法可不同）；
-    沒有該上手分節的上手不核對（沒有保證機構的範本）。"""
+    """保證機構名稱：審查標準 issuer.<上手>.guarantor_name 列出的每個出處 = 該出處的固定值（三處寫法可不同；英文重音字母
+    視為無重音）；沒有該上手分節的上手不核對（沒有保證機構的範本）。"""
     rid = "standard.guarantor_name"
     return [
-        _fixed_text(rid, field, standard_field(ctx, field), expected, what, name, document=ctx.document)
+        _fixed_text(
+            rid,
+            field,
+            standard_field(ctx, field),
+            expected,
+            what,
+            name,
+            norm=_guarantor_text,
+            tolerance=GUARANTOR_TOLERANCE,
+            document=ctx.document,
+        )
         for place, expected in ctx.issuer_std.guarantor_names.items()
         for field, what, name in (GUARANTOR_PLACES[place],)
     ]
@@ -904,11 +929,13 @@ _IIS_PLACE_NAMES = {
 def _iis_place_names(ctx: Context, name: str) -> list[CheckResult]:
     """投資人須知各處保證機構／總代理人名稱 = 審查標準 issuer.<上手>.guarantor_name／agent_name 某出處的固定值
     （出處見 `_IIS_PLACE_NAMES`）；相關機構的保證機構名稱另接受 issuer.<上手>.guarantor_name_equivalents（SG 英文名沒有括號）。
-    沒有該值時轉人工覆核。"""
+    保證機構名稱的英文重音字母視為無重音（`_guarantor_text`）；總代理人名稱逐字比。沒有該值時轉人工覆核。"""
     std = ctx.issuer_std
     rid, what, table, place, equivalent = _IIS_PLACE_NAMES[name]
-    names = std.guarantor_names if table == "guarantor_name" else std.agent_names
-    listed = {squash(v) for v in std.guarantor_name_equivalents} if equivalent else set()
+    guarantor = table == "guarantor_name"
+    names = std.guarantor_names if guarantor else std.agent_names
+    norm, tolerance = (_guarantor_text, GUARANTOR_TOLERANCE) if guarantor else (squash, None)
+    listed = {norm(v) for v in std.guarantor_name_equivalents} if equivalent else set()
     container = read_iis(ctx.iis, name)
     if not container.ok:
         return [Check(rid, name, Item.standard(what), ctx.document).review(container)]
@@ -923,7 +950,7 @@ def _iis_place_names(ctx: Context, name: str) -> list[CheckResult]:
         ]
     out = []
     for occ in container.value:
-        if occ.value.ok and squash(occ.value.value) in listed:
+        if occ.value.ok and norm(occ.value.value) in listed:
             check = Check(rid, occ.field, Item.standard(occ.name), ctx.document).needs(occ.value)
             source = f"issuer.{ctx.issuer.lower()}.guarantor_name_equivalents"
             out.append(
@@ -936,7 +963,19 @@ def _iis_place_names(ctx: Context, name: str) -> list[CheckResult]:
             )
         else:
             what_here = f"{occ.where}的{what}"
-            out.append(_fixed_text(rid, occ.field, occ.value, expected, what_here, occ.name, document=ctx.document))
+            out.append(
+                _fixed_text(
+                    rid,
+                    occ.field,
+                    occ.value,
+                    expected,
+                    what_here,
+                    occ.name,
+                    norm=norm,
+                    tolerance=tolerance,
+                    document=ctx.document,
+                )
+            )
     return out
 
 
