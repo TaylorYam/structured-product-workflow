@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tkinter import messagebox, ttk
 
+from fcn_checker import error_log
 from fcn_checker.check_config import CONFIG_DIR, DEFAULTS
 from fcn_checker.panel import CheckTab
 from fcn_checker.panel_workflow import DatabaseSource, PanelSession
@@ -285,6 +286,7 @@ class PanelWindow:
             on_saved=self._check_saved,
             login=db.log_in,
             result_folder=self._batch_folder,
+            errors_folder=memory.path.parent / error_log.FOLDER_NAME,  # 非預期錯誤紀錄跟使用紀錄同一層（#627）
         )
         self.check.add_next_step("下一步：放回 →", lambda: self.notebook.select(self.returning.frame))
         self.notebook.add(self.check, text="核對")

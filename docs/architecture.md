@@ -54,7 +54,7 @@ flowchart TD
 | 補價格與比價日 | `sp_workflow.legacy_backfill` | Excel → 資料庫：舊商品缺的各標的價格與比價日，只補缺的（#154、ADR 0020） |
 | 回填（風險等級） | `sp_workflow.risk_level`（`Risk.BACKFILLED`） | 不搬資料：2026-10-30 以前交易、缺資料算不出來的商品填 RR4 的狀態（#238） |
 
-分析與介面輔助：盤勢速報 `sp_workflow.market_brief`（#467、#471、#473）用曝險分析的部位與最差標的判斷（`exposure.load_positions`、`exposure.assess`），只看距執行價，輸出一頁一張投影片的 Excel，表格版面與字型共用 `slide_table`。使用紀錄 `sp_workflow.usage_log`（#479）只在 `app.main` 安裝一次：綁在 Tk 類別上的事件攔下按鈕、分頁切換與表格雙擊，視窗上方選單的指令包一層記錄，各分頁的程式碼不用改；紀錄存在 `.local/usage`，`python -m sp_workflow.usage_log` 彙整。
+分析與介面輔助：盤勢速報 `sp_workflow.market_brief`（#467、#471、#473）用曝險分析的部位與最差標的判斷（`exposure.load_positions`、`exposure.assess`），只看距執行價，輸出一頁一張投影片的 Excel，表格版面與字型共用 `slide_table`。使用紀錄 `sp_workflow.usage_log`（#479）只在 `app.main` 安裝一次：綁在 Tk 類別上的事件攔下按鈕、分頁切換與表格雙擊，視窗上方選單的指令包一層記錄，各分頁的程式碼不用改；紀錄存在 `.local/usage`，`python -m sp_workflow.usage_log` 彙整。非預期錯誤紀錄 `fcn_checker.error_log`（#627）：核對頁 `CheckTab._after` 收到不是 `IngestionError` 的例外、或 `fcn-batch` 的「執行錯誤」時記一筆 traceback 到 `.local/errors`（視窗由外殼傳入跟使用紀錄同一層的資料夾），寫入前遮掉 TDCC 與家目錄，寫不進去就略過。
 
 ### 備援核對入口（`sp_workflow.backup_app`）
 
@@ -107,7 +107,7 @@ Backfill vocabulary (#485): these terms mean different things. Each module name 
 | 補價格與比價日 | `sp_workflow.legacy_backfill` | Excel → database: fill only the missing per-underlying prices and valuation dates of legacy products (#154, ADR 0020) |
 | 回填 (risk level) | `sp_workflow.risk_level` (`Risk.BACKFILLED`) | No data moves: the status of products traded before 2026-10-30 whose data is missing, filled with RR4 (#238) |
 
-Analysis and UI helpers: the market brief `sp_workflow.market_brief` (#467, #471, #473) uses the exposure analysis's positions and worst-performer assessment (`exposure.load_positions`, `exposure.assess`). It looks only at the distance to the strike and writes an Excel workbook with one slide per sheet; table layout and fonts come from `slide_table`. The usage log `sp_workflow.usage_log` (#479) is installed once, only in `app.main`. Events bound on Tk classes catch button presses, tab switches and table double-clicks, and the commands of the window's top menus are wrapped to record their use, so tab code needs no changes. Records go to `.local/usage`; `python -m sp_workflow.usage_log` summarizes them.
+Analysis and UI helpers: the market brief `sp_workflow.market_brief` (#467, #471, #473) uses the exposure analysis's positions and worst-performer assessment (`exposure.load_positions`, `exposure.assess`). It looks only at the distance to the strike and writes an Excel workbook with one slide per sheet; table layout and fonts come from `slide_table`. The usage log `sp_workflow.usage_log` (#479) is installed once, only in `app.main`. Events bound on Tk classes catch button presses, tab switches and table double-clicks, and the commands of the window's top menus are wrapped to record their use, so tab code needs no changes. Records go to `.local/usage`; `python -m sp_workflow.usage_log` summarizes them. The unexpected-error log `fcn_checker.error_log` (#627) records a traceback in `.local/errors` when `CheckTab._after` on the check tab receives an exception other than `IngestionError`, or when `fcn-batch` reports 「執行錯誤」 (the window shell passes the folder next to the usage log). TDCCs and the home folder are masked before writing, and write failures are skipped.
 
 ### Backup check entry (`sp_workflow.backup_app`)
 
