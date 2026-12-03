@@ -936,9 +936,13 @@ def test_version_check_runs_in_the_background(master, tmp_path, monkeypatch) -> 
 
 
 def test_window_without_an_install_root_skips_the_version_check(master, tmp_path, monkeypatch, immediate) -> None:
-    """直接啟動（沒有 --install-root）時不比對。"""
-    asked = folder_at(monkeypatch, PULLED)
-    session = PanelSession(install_root=tmp_path)
-    window = new_window(master, tmp_path, session, background=immediate)
+    """直接啟動（沒有 --install-root）時不比對；走和 main 一樣的 `parse_args` → `build_window`。"""
+    asked: list[Path] = []
+    monkeypatch.setattr(app, "reinstall_needed", lambda root: asked.append(root) or True)
+    monkeypatch.setattr(app, "default_env_path", lambda install_root: tmp_path / ".env")  # 不讀本機真的設定
+    monkeypatch.setattr(app, "_memory_under", lambda install_root: FolderMemory.under(tmp_path))
+    args = app.parse_args([])
+    assert args.install_root is None
+    window = app.build_window(master, args, background=immediate)
 
     assert reinstall_notice(window) is None and asked == []
