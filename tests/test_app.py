@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import runpy
 import threading
 import time
@@ -837,3 +838,107 @@ def test_outdated_schema_is_not_a_login_problem(master, tmp_path, monkeypatch) -
 
     db.after_run(DatabaseError("連不上資料庫 spw_fake"))
     assert db.password is None and db.current() is None
+
+
+INSTALLED, PULLED = "1" * 40, "2" * 40  # 虛構的 commit
+
+
+def installed_at(root: Path, sha: str | None) -> None:
+    """setup_panel.cmd 安裝時記下的版本（`.local/installed.json`）。"""
+    (root / ".local").mkdir(exist_ok=True)
+    (root / ".local" / "installed.json").write_text(json.dumps({"sha": sha}))
+
+
+def folder_at(monkeypatch, head: str | None) -> list[Path]:
+    """專案資料夾現在的 Git HEAD；None 表示取不到（沒有 git、ZIP 安裝）。回傳被查詢過的資料夾。"""
+    asked: list[Path] = []
+
+    def revision(root: Path) -> str | None:
+        asked.append(root)
+        return head
+
+    monkeypatch.setattr("fcn_checker.version.git_revision", revision)
+    return asked
+
+
+def reinstall_notice(window: PanelWindow) -> str | None:
+    """頂端列下方的重新安裝提示條（#628）：顯示中就回傳文字，沒顯示為 None。"""
+    if window.reinstall_notice.winfo_manager() != "pack":
+        return None
+    return "".join(texts(window.reinstall_notice, ttk.Label))
+
+
+def test_pulled_without_reinstalling_shows_the_reinstall_notice(master, tmp_path, monkeypatch, immediate) -> None:
+    installed_at(tmp_path, INSTALLED)
+    asked = folder_at(monkeypatch, PULLED)
+
+    window = new_window(master, tmp_path, background=immediate)
+
+    notice = reinstall_notice(window)
+    assert notice is not None and "setup_panel.cmd" in notice
+    assert notice == app.REINSTALL_NOTICE
+    assert asked == [tmp_path], "比對的是雙擊入口給的專案資料夾"
+    order = master.pack_slaves()
+    assert order.index(window.reinstall_notice) < order.index(window.notebook.master), "在視窗上方、分頁之前"
+    assert str(window.notebook.select()) == str(window.daily.frame), "只提示、不擋功能"
+
+
+def test_reinstalled_version_shows_no_notice(master, tmp_path, monkeypatch, immediate) -> None:
+    installed_at(tmp_path, INSTALLED)
+    folder_at(monkeypatch, INSTALLED)
+
+    assert reinstall_notice(new_window(master, tmp_path, background=immediate)) is None
+
+
+@pytest.mark.parametrize("installed", [None, "missing", "broken"], ids=["zip-install", "no-record", "unreadable"])
+def test_no_installed_version_shows_no_notice(master, tmp_path, monkeypatch, immediate, installed) -> None:
+    if installed == "broken":
+        (tmp_path / ".local").mkdir()
+        (tmp_path / ".local" / "installed.json").write_text("{not json")
+    elif installed is None:
+        installed_at(tmp_path, None)
+    asked = folder_at(monkeypatch, PULLED)
+
+    assert reinstall_notice(new_window(master, tmp_path, background=immediate)) is None
+    assert asked == [], "沒有安裝紀錄就不查 Git"
+
+
+def test_no_git_shows_no_notice(master, tmp_path, monkeypatch, immediate) -> None:
+    installed_at(tmp_path, INSTALLED)
+
+    def no_git(*args, **kwargs):
+        raise FileNotFoundError("git not installed")
+
+    monkeypatch.setattr("fcn_checker.version.subprocess.run", no_git)
+
+    assert reinstall_notice(new_window(master, tmp_path, background=immediate)) is None
+
+
+def test_a_failed_version_check_shows_no_notice(master, tmp_path, monkeypatch, immediate) -> None:
+    def broken(root: Path) -> bool:
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(app, "reinstall_needed", broken)
+
+    assert reinstall_notice(new_window(master, tmp_path, background=immediate)) is None
+
+
+def test_version_check_runs_in_the_background(master, tmp_path, monkeypatch) -> None:
+    """不拖慢啟動：視窗先建好，比對在背景做完才顯示提示條。"""
+    installed_at(tmp_path, INSTALLED)
+    folder_at(monkeypatch, PULLED)
+
+    window = new_window(master, tmp_path, background=HeldBackground)
+
+    assert reinstall_notice(window) is None and len(window.version_check.held) == 1
+    window.version_check.run_all()
+    assert reinstall_notice(window) == app.REINSTALL_NOTICE
+
+
+def test_window_without_an_install_root_skips_the_version_check(master, tmp_path, monkeypatch, immediate) -> None:
+    """直接啟動（沒有 --install-root）時不比對。"""
+    asked = folder_at(monkeypatch, PULLED)
+    session = PanelSession(install_root=tmp_path)
+    window = new_window(master, tmp_path, session, background=immediate)
+
+    assert reinstall_notice(window) is None and asked == []

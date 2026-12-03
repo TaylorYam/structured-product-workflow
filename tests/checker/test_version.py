@@ -1,4 +1,4 @@
-"""程式版本（核對紀錄用）：開發用 Git 的 HEAD，或 setup_panel.cmd 安裝時記錄的版本。"""
+"""程式版本（核對紀錄用）：開發用 Git 的 HEAD，或 setup_panel.cmd 安裝時記錄的版本；啟動時比對要不要重新安裝（#628）。"""
 
 import json
 import shutil
@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from fcn_checker.version import program_commit, record_installation
+from fcn_checker.version import program_commit, record_installation, reinstall_needed
 
 OLD = "1" * 40
 
@@ -72,3 +72,64 @@ def test_installation_revision_supports_chinese_windows_path(tmp_path, monkeypat
     record_installation(root)
     monkeypatch.undo()
     assert program_commit(root, package=root / ".venv" / "fcn_checker") == OLD
+
+
+def git_folder(tmp_path: Path) -> str:
+    """虛構的專案資料夾（Git 工作目錄、一個空 commit），回傳 HEAD。"""
+    if shutil.which("git") is None:
+        pytest.skip("沒有 git")
+    git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+    head = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True)
+    return head.stdout.strip()
+
+
+def test_reinstall_needed_after_git_pull_without_setup(tmp_path):
+    head = git_folder(tmp_path)
+    record_installation(tmp_path)
+    assert reinstall_needed(tmp_path) is False, "剛安裝：版本相同"
+
+    (tmp_path / ".local" / "installed.json").write_text(json.dumps({"sha": OLD}))
+    assert head != OLD
+    assert reinstall_needed(tmp_path) is True, "git pull 後還沒重新安裝"
+
+
+@pytest.mark.parametrize("record", [None, {"sha": None}, {"sha": "../evil"}, "not json"])
+def test_no_usable_installed_record_needs_no_reinstall(tmp_path, monkeypatch, record):
+    if record is not None:
+        (tmp_path / ".local").mkdir()
+        text = record if isinstance(record, str) else json.dumps(record)
+        (tmp_path / ".local" / "installed.json").write_text(text)
+
+    def git(*args, **kwargs):
+        raise AssertionError("沒有可用的安裝紀錄就不查 Git")
+
+    monkeypatch.setattr(subprocess, "run", git)
+    assert reinstall_needed(tmp_path) is False
+
+
+@pytest.mark.parametrize(
+    "failure", [FileNotFoundError("git not installed"), subprocess.TimeoutExpired("git", 10)], ids=["no-git", "timeout"]
+)
+def test_git_unavailable_needs_no_reinstall(tmp_path, monkeypatch, failure):
+    (tmp_path / ".local").mkdir()
+    (tmp_path / ".local" / "installed.json").write_text(json.dumps({"sha": OLD}))
+    timeouts = []
+
+    def git(*args, **kwargs):
+        timeouts.append(kwargs.get("timeout"))
+        raise failure
+
+    monkeypatch.setattr(subprocess, "run", git)
+    assert reinstall_needed(tmp_path) is False
+    assert timeouts and all(timeouts), "Git 查詢有逾時"
+
+
+def test_folder_that_is_not_a_git_checkout_needs_no_reinstall(tmp_path):
+    """ZIP 複製的資料夾（不是 Git 工作目錄），即使有舊的安裝紀錄也不提示。"""
+    if shutil.which("git") is None:
+        pytest.skip("沒有 git")
+    (tmp_path / ".local").mkdir()
+    (tmp_path / ".local" / "installed.json").write_text(json.dumps({"sha": OLD}))
+    assert reinstall_needed(tmp_path) is False
