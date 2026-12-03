@@ -5,7 +5,7 @@
 - 只記非預期錯誤：`IngestionError` 這類給作業人員看的錯誤由呼叫端先接走，不會進來。
 - 存在 `.local/errors/YYYY-MM-DD.jsonl`（跟使用紀錄 `.local/usage/` 同一層），一行一筆：時間（`time`）、哪個動作（`action`，
   例：「載入預覽」「fcn-batch」）、例外類型（`type`）、訊息（`message`）、traceback（`traceback`）、
-  程式版本（`program_commit`，同核對紀錄，取不到時為 null）。
+  程式版本（`program_commit`，同核對紀錄，取不到時為 null；第一次記錄時查一次後沿用，免得每筆都在主執行緒跑 git）。
 - 隱私比照使用紀錄（`sp_workflow.usage_log`、#560）：訊息與 traceback 裡的 TDCC（連續 6 位以上的數字）寫入前換成「＊」，
   使用者家目錄換成「~」（路徑裡不留 Windows 使用者名稱）；不記檔案內容，traceback 也不含變數的值。
 - 寫不進去（資料夾唯讀、磁碟滿）或組紀錄時出錯一律略過，`record` 回傳 False；不能讓畫面另跳錯誤或擋住原本的錯訊。
@@ -36,6 +36,7 @@ class ErrorLog:
         self.folder = folder
         self.root = root
         self.clock = clock
+        self._commit: tuple[str | None] | None = None  # 查過的程式版本（查到 None 也記住）
 
     def record(self, action: str, error: BaseException) -> bool:
         """記一筆 `action` 時發生的 `error`；記好回傳 True，記不了回傳 False（不丟例外）。"""
@@ -47,7 +48,7 @@ class ErrorLog:
                 "type": type(error).__name__,
                 "message": masked(str(error)),
                 "traceback": masked("".join(traceback.format_exception(error))),
-                "program_commit": program_commit(self.root),
+                "program_commit": self._program_commit(),
             }
             self.folder.mkdir(parents=True, exist_ok=True)
             with (self.folder / f"{now:%Y-%m-%d}.jsonl").open("a", encoding="utf-8") as file:
@@ -55,6 +56,11 @@ class ErrorLog:
         except Exception:  # noqa: BLE001 — 紀錄只是輔助，不能另外出錯
             return False
         return True
+
+    def _program_commit(self) -> str | None:
+        if self._commit is None:
+            self._commit = (program_commit(self.root),)
+        return self._commit[0]
 
 
 def masked(text: str) -> str:

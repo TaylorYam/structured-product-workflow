@@ -89,6 +89,16 @@ def test_masked_leaves_short_numbers_alone():
     assert masked("第 12345 列、12 檔、TDCC 0291999900") == "第 12345 列、12 檔、TDCC ＊"
 
 
+def test_program_version_is_looked_up_once(tmp_path, monkeypatch):
+    lookups = []
+    monkeypatch.setattr(fcn_checker.error_log, "program_commit", lambda root: lookups.append(root))
+    log = ErrorLog(tmp_path / "errors", tmp_path)
+    assert log.record("核對", RuntimeError("一")) and log.record("儲存", RuntimeError("二"))
+
+    assert lookups == [tmp_path], "第二筆沿用第一次查到的版本（查到 None 也一樣），不再在主執行緒跑 git"
+    assert [entry["program_commit"] for entry in records(tmp_path / "errors")] == [None, None]
+
+
 def test_unwritable_folder_is_skipped(tmp_path):
     blocked = tmp_path / "errors"
     blocked.write_text("不是資料夾", encoding="utf-8")
