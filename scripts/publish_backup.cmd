@@ -21,17 +21,42 @@ set "dirty="
 for /f "delims=" %%L in ('git status --porcelain') do set "dirty=1"
 if defined dirty goto dirty
 
-echo Switching to main ...
-git switch main
-if errorlevel 1 goto no_switch
-echo Pulling the latest main (fast-forward only) ...
-git pull --ff-only origin main
-if errorlevel 1 goto no_pull
-
-echo Running scripts\build_backup.ps1 %* ...
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "scripts\build_backup.ps1" %*
-set "result=%errorlevel%"
-goto report
+rem git switch or git pull may replace this very file. cmd reads a batch file line by line from a
+rem saved position, so after that it would read the new file at the old position. cmd reads a whole
+rem parenthesized block before running it: everything from here to exit /b is one block, with no
+rem goto or call back into the file.
+(
+    echo Switching to main ...
+    git switch main
+    if errorlevel 1 (
+        echo Could not switch to main ^(see the message above^), so nothing was built or released.
+        echo If main is checked out in another worktree, run scripts\publish_backup.cmd from that folder.
+    ) else (
+        echo Pulling the latest main ^(fast-forward only^) ...
+        git pull --ff-only origin main
+        if errorlevel 1 (
+            echo git pull --ff-only failed ^(see the message above^), so nothing was built or released.
+            echo For example there is no network, or local main has commits that are not on origin/main.
+        ) else (
+            echo Running scripts\build_backup.ps1 %* ...
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File "scripts\build_backup.ps1" %*
+            call set "result=%%errorlevel%%"
+        )
+    )
+    setlocal EnableDelayedExpansion
+    echo.
+    echo Exit code !result!.
+    if "!result!"=="0" echo 0 = finished: released and switched, or built only when no release was asked for ^(see above^).
+    if "!result!"=="1" echo 1 = not released or not switched ^(see above^); the current version did not change.
+    if "!result!"=="2" echo 2 = switched to the new version, but a later step did not finish ^(see above^).
+    if "!result!"=="3" echo 3 = not sure how far it got; check the current version with: build\backup-venv\Scripts\python.exe -m sp_workflow.backup_release list --to "<release folder>"
+    set "known="
+    for %%C in (0 1 2 3) do if "!result!"=="%%C" set "known=1"
+    if not defined known echo Unexpected exit code; treat it as 3 and check the current version with list ^(see above^).
+    echo.
+    pause
+    exit /b !result!
+)
 
 :no_repo
 echo This file must stay in the scripts folder of the git project folder.
@@ -53,24 +78,6 @@ echo The working tree is not clean, so nothing was pulled, built or released:
 git status --short
 echo Commit, move or remove these changes first, then run this file again.
 goto done
-
-:no_switch
-echo Could not switch to main (see the message above), so nothing was built or released.
-echo If main is checked out in another worktree, run scripts\publish_backup.cmd from that folder.
-goto done
-
-:no_pull
-echo git pull --ff-only failed (see the message above), so nothing was built or released.
-echo Local main may have commits that are not on origin/main; fix that by hand first.
-goto done
-
-:report
-echo.
-echo Exit code %result%.
-if "%result%"=="0" echo 0 = finished: released and switched, or built only when no release was asked for (see above).
-if "%result%"=="1" echo 1 = not released: the build failed or the release was refused; the current version did not change.
-if "%result%"=="2" echo 2 = switched to the new version, but a later step did not finish (see above).
-if "%result%"=="3" echo 3 = not sure how far it got; check the current version with: build\backup-venv\Scripts\python.exe -m sp_workflow.backup_release list --to "<release folder>"
 
 :done
 echo.

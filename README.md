@@ -375,7 +375,7 @@ DELETE FROM mailbox.person WHERE name = 'Amy';  -- 她的別名會一起刪除
 一鍵發佈（[#676](https://github.com/TaylorYam/structured-product-workflow/issues/676)）：雙擊專案資料夾裡的 `scripts\publish_backup.cmd`，它依序做上面三步，不必自己打指令：
 
 1. 工作區不乾淨（有未 commit 的修改，或有沒進 Git、也沒被 `.gitignore` 排除的檔案）就列出那些檔案並停下，不 pull、不打包。它不會 stash、merge 或動其他 branch。
-2. 切到 `main`，執行 `git pull --ff-only origin main`。切不過去（例如 `main` 已在另一個 worktree 開著）或不能 fast-forward（本機 `main` 有 `origin/main` 沒有的 commit）就停下，不打包。
+2. 切到 `main`，執行 `git pull --ff-only origin main`。切不過去（例如 `main` 已在另一個 worktree 開著）或不能 pull（例如沒有網路，或本機 `main` 有 `origin/main` 沒有的 commit）就停下，不打包。跑完停在 `main`，不會切回原本的 branch。
 3. 執行 `scripts\build_backup.ps1`，發佈到 `SPW_BACKUP_PUBLISH_DIR`。沒設這個環境變數、也沒給參數時，印出怎麼設定（`setx`，或改給 `-PublishTo`）並停下，不 pull、不打包。檔案裡沒有寫死任何路徑。
 4. 最後顯示結束碼與意義並暫停，看完按任意鍵關閉。
 
@@ -384,9 +384,10 @@ DELETE FROM mailbox.person WHERE name = 'Amy';  -- 她的別名會一起刪除
 | 結束碼 | 意義 |
 | --- | --- |
 | 0 | 完成：已發佈並切換；或沒要求發佈（`-NoPublish`）時只打包 |
-| 1 | 沒有發佈：打包失敗、發佈被拒（例如不是 `origin/main` 最新的 commit），或一鍵檔在打包前就停下；公槽上的目前版本沒有換 |
+| 1 | 沒有發佈或沒有切換：打包失敗、發佈被拒（例如不是 `origin/main` 最新的 commit）、退回（`-UseVersion`）沒切換，或一鍵檔在打包前就停下；公槽上的目前版本沒有換 |
 | 2 | 已切換到新版本，但之後的步驟沒做完（原因見視窗上方） |
 | 3 | 不確定做到哪裡；用下面的 `list` 確認公槽上的目前版本 |
+| 其他 | 預期外的結束碼（例如找不到 `powershell.exe`）；當成 3 處理 |
 
 一鍵檔的訊息只用英文（`.cmd` 只能用 ASCII，cmd 用系統字碼頁讀檔）；`build_backup.ps1` 的訊息照舊是中文。
 
@@ -804,7 +805,7 @@ Update steps (maintainer, in the project folder; needs Python 3.11 or later):
 One-click release ([#676](https://github.com/TaylorYam/structured-product-workflow/issues/676)): double-click `scripts\publish_backup.cmd` in the project folder. It does the three steps above without typing commands:
 
 1. If the working tree is not clean (uncommitted changes, or files that are neither tracked nor excluded by `.gitignore`), it lists those files and stops without pulling or packaging. It never stashes, merges, or touches other branches.
-2. It switches to `main` and runs `git pull --ff-only origin main`. If it cannot switch (for example, `main` is open in another worktree) or cannot fast-forward (local `main` has commits that `origin/main` lacks), it stops without packaging.
+2. It switches to `main` and runs `git pull --ff-only origin main`. If it cannot switch (for example, `main` is open in another worktree) or cannot pull (for example, there is no network, or local `main` has commits that `origin/main` lacks), it stops without packaging. It stays on `main` afterwards and does not switch back to the original branch.
 3. It runs `scripts\build_backup.ps1`, releasing to `SPW_BACKUP_PUBLISH_DIR`. When that environment variable is not set and no arguments are given, it prints how to set it (`setx`, or pass `-PublishTo` instead) and stops without pulling or packaging. No path is hard-coded in the file.
 4. Finally it shows the exit code and its meaning and pauses; press any key to close.
 
@@ -813,9 +814,10 @@ Arguments are passed on to `build_backup.ps1`, for example `scripts\publish_back
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Finished: released and switched; or packaged only when no release was asked for (`-NoPublish`) |
-| 1 | Not released: packaging failed, the release was refused (for example, the commit is not the latest `origin/main`), or the one-click file stopped before packaging; the current version on the shared drive did not change |
+| 1 | Not released or not switched: packaging failed, the release was refused (for example, the commit is not the latest `origin/main`), a rollback (`-UseVersion`) did not switch, or the one-click file stopped before packaging; the current version on the shared drive did not change |
 | 2 | Switched to the new version, but a later step did not finish (reason above in the window) |
 | 3 | Not sure how far it got; check the current version on the shared drive with `list` below |
+| Other | Unexpected exit code (for example, `powershell.exe` was not found); treat it as 3 |
 
 The one-click file's messages are in English only (a `.cmd` file must be ASCII because cmd reads it in the system code page); `build_backup.ps1` still prints its messages in Chinese.
 

@@ -20,11 +20,11 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 WRAPPER = REPO / "scripts" / "publish_backup.cmd"
 
-# 假的 build_backup.ps1：記下目前分支、HEAD 與收到的參數，以 STUB_EXIT 結束
+# 假的 build_backup.ps1：每次呼叫加一筆「目前分支 HEAD 參數;」，以 STUB_EXIT 結束
 STUB = """\
 $branch = (git rev-parse --abbrev-ref HEAD | Out-String).Trim()
 $head = (git rev-parse HEAD | Out-String).Trim()
-[IO.File]::WriteAllText($env:STUB_LOG, ($branch + ' ' + $head + ' ' + ($args -join '|')))
+[IO.File]::AppendAllText($env:STUB_LOG, ($branch + ' ' + $head + ' ' + ($args -join '|') + ';'))
 exit [int]$env:STUB_EXIT
 """
 
@@ -141,9 +141,42 @@ def test_clean_tree_pulls_main_then_runs_the_build_script(project, code) -> None
     finished = run(project, code=code)
 
     assert finished.returncode == code
-    assert project["log"].read_text(encoding="ascii") == f"main {latest} "  # 在最新的 main 上、沒有額外參數
+    assert project["log"].read_text(encoding="ascii") == f"main {latest} ;"  # 在最新的 main 上、沒有額外參數
     assert f"Exit code {code}." in finished.stdout
     assert f"\n{code} = " in finished.stdout
+    assert "Unexpected exit code" not in finished.stdout
+
+
+@windows_only
+@pytest.mark.parametrize("change", ["longer", "shorter"])
+def test_pull_that_replaces_the_wrapper_itself_still_runs_the_build_once(project, change) -> None:
+    """cmd 邊跑邊從檔案讀批次檔：pull 換掉一鍵檔本身時，不能用舊的位置讀新檔（PR #677 審查必修 1）。"""
+    other = project["other"]
+    wrapper = other / "scripts" / "publish_backup.cmd"
+    lines = wrapper.read_bytes().split(b"\r\n")
+    if change == "longer":
+        lines[1:1] = [b"rem synthetic extra comment line that moves every later line further down"] * 6
+    else:
+        del lines[1:6]
+    wrapper.write_bytes(b"\r\n".join(lines))
+    git(other, "commit", "-am", f"wrapper {change}")
+    git(other, "push", "origin", "main")
+    latest = git(other, "rev-parse", "HEAD")
+
+    finished = run(project, code=2)
+
+    assert finished.returncode == 2
+    assert project["log"].read_text(encoding="ascii") == f"main {latest} ;"  # 剛好呼叫一次
+    assert "Exit code 2." in finished.stdout
+    assert "\n2 = " in finished.stdout
+
+
+@windows_only
+def test_unexpected_exit_code_is_explained(project) -> None:
+    finished = run(project, code=7)
+
+    assert finished.returncode == 7
+    assert "Unexpected exit code; treat it as 3" in finished.stdout
 
 
 @windows_only
@@ -153,7 +186,7 @@ def test_arguments_go_to_the_build_script_without_a_release_folder(project) -> N
     finished = run(project, "-NoPublish", publish_dir=False)
 
     assert finished.returncode == 0
-    assert project["log"].read_text(encoding="ascii") == f"main {latest} -NoPublish"
+    assert project["log"].read_text(encoding="ascii") == f"main {latest} -NoPublish;"
 
 
 @windows_only
@@ -169,5 +202,7 @@ def test_diverged_main_is_not_merged(project) -> None:
 
     assert finished.returncode == 1
     assert "git pull --ff-only failed" in finished.stdout
+    assert "Exit code 1." in finished.stdout
+    assert "\n1 = not released or not switched" in finished.stdout
     assert not project["log"].exists()
     assert git(clone, "rev-parse", "HEAD") == local  # 沒有 merge
