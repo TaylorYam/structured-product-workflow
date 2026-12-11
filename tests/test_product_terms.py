@@ -28,13 +28,13 @@ from db_synth import inventory, price, seed_mailbox, seed_products, trade, write
 from fcn_checker.check_config import ConfigPaths
 from order_synth import CONFIG, PREFIXES, A, B, missing_row, open_terms, order_row, sheet_line, write_sheet
 from sp_workflow import database
-from sp_workflow.check_terms import UnderlyingPrice
 from sp_workflow.daily_import import import_daily
 from sp_workflow.import_config import load_import_config
 from sp_workflow.mail_drafts import PENDING as MAIL_PENDING
 from sp_workflow.mail_drafts import create_drafts
 from sp_workflow.order_terms import TDCC_FIELD, OrderRow, collect_orders, describe
-from sp_workflow.product_record import FIELDS, fields_of
+from sp_workflow.product_record import FIELDS, UnderlyingPrice, fields_of
+from sp_workflow.product_store import read_many
 from sp_workflow.product_terms import (
     Draft,
     Mode,
@@ -43,7 +43,6 @@ from sp_workflow.product_terms import (
     locked,
     problems,
     read,
-    read_many,
     write,
     write_batch,
 )

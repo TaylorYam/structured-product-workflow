@@ -15,10 +15,11 @@ import sp_workflow.tabs.orders
 from fcn_checker.ui import Background
 from order_synth import missing_row, order_row
 from sp_workflow.app import PanelWindow
-from sp_workflow.check_terms import DONE, TO_CONFIRM, WAIT_PRICES, CalcLine, CalcReceipt, Difference
+from sp_workflow.check_terms import DONE, TO_CONFIRM, WAIT_PRICES, CalcLine, CalcReceipt
 from sp_workflow.credit_ratings import ISSUER, SP
 from sp_workflow.local_settings import FolderMemory
 from sp_workflow.order_terms import OrderRow
+from sp_workflow.product_store import Difference
 from sp_workflow.product_terms import BatchReceipt, ImportLine
 from sp_workflow.risk_level import RiskDetail, RiskLevel
 from sp_workflow.status import ImportResult, OrderReview, Risk
