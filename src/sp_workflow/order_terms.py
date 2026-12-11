@@ -22,7 +22,8 @@
   （`moved_fields`：BEN 的 KO Barrier (%) 填的是紅利門檻，改放配息門檻、KO% 空白，#406），再套固定值
   （`order_overrides`：BEN 的 Guaranteed Periods (m) = Tenor (m)、KO Type = Period End、Barrier Type = NONE、
   KI Barrier (%) 空白，#373、ADR 0029）。
-  參與率（%）起單建檔沒有這欄，預設值在 `product_terms.draft_from` 帶（資料庫已有的值優先）。
+  參與率（%）起單建檔沒有這欄，預設值在 `product_terms.draft_from` 帶（資料庫已有的值優先）；
+  Product 寫成 `Regular BEN`／`Digital BEN` 時 Product 存 BEN、參與率照型態填 100／0（#678，以起單建檔為準）。
 - 配息門檻（DACN，#367）起單建檔也沒有這欄，預設值在 `product_terms.draft_from` 帶（資料庫已有、不是預設值的值優先）；
   BEN 的 KO 欄空白時同樣帶預設值（執行價）。
 - KO 降幅（Stepdown，#537、ADR 0033）起單建檔也沒有這欄、沒有預設值：Stepdown 在確認視窗填（必填），
@@ -41,7 +42,7 @@ from typing import TYPE_CHECKING
 
 import openpyxl
 
-from fcn_checker.products import ProductRule
+from fcn_checker.products import ProductRule, payoff_product
 from sp_workflow.database import OperatorError
 from sp_workflow.preparation import is_tdcc, parse_tdccs
 from sp_workflow.product_record import (
@@ -256,10 +257,15 @@ def _row_for(
         if note:
             unresolved.add(STRIKE_FIELD)
             notes[STRIKE_FIELD] = note
-    values[PARTICIPATION_FIELD] = None  # 起單建檔沒有這欄；BEN 的預設值在 `product_terms.draft_from` 帶
+    values[PARTICIPATION_FIELD] = (
+        None  # 起單建檔沒有這欄（Product 寫了型態時下面照型態填）；BEN 的預設值在 `draft_from` 帶
+    )
     values[LOOKBACK_FIELD] = None  # 起單建檔沒有這欄；資料庫已有的值由 `product_terms.draft_from` 帶
     values[COUPON_BARRIER_FIELD] = None  # 起單建檔沒有這欄；DACN 的預設值在 `product_terms.draft_from` 帶
     values[KO_STEP_FIELD] = None  # 起單建檔沒有這欄；Stepdown 在確認視窗填（#537），資料庫已有的值由 `draft_from` 帶
+    payoff = payoff_product(values.get("Product"))
+    if payoff is not None:  # 「Regular BEN」「Digital BEN」：Product 存 BEN、參與率照型態（#678）
+        values["Product"], values[PARTICIPATION_FIELD] = payoff
     rule = product_rule(values.get("Product"))
     if rule is not None:
         _apply_rule(rule, values, notes, conflicts)

@@ -227,6 +227,35 @@ def test_ben_rows_get_the_fixed_maturity_only_terms(tmp_path: Path) -> None:
     assert [row.values[name] for name in fixed] == [6, "Period End", "NONE", None, None]
 
 
+@pytest.mark.parametrize(
+    ("product", "participation"),
+    [
+        ("Regular BEN", Decimal(100)),
+        ("Digital BEN", Decimal(0)),
+        ("  digital  ben ", Decimal(0)),
+        ("REGULAR ben", Decimal(100)),
+    ],
+)
+def test_a_payoff_in_front_of_ben_sets_its_participation(tmp_path: Path, product, participation) -> None:
+    """起單建檔的 Product 寫成 `Regular BEN`／`Digital BEN`（#678）：Product 存 BEN、參與率照型態（Regular 100、
+    Digital 0），不分大小寫、不看多的空白；BEN 的固定值照常套用。"""
+    path = write_sheet(tmp_path / "s.xlsx", [sheet_line(A, {"Product": product, "KO Type": "Daily Memory"})])
+
+    (row,) = read(path, A)
+
+    assert (row.status, row.notes) == (READ, {})
+    assert (row.values["Product"], row.values["Participation (%)"]) == ("BEN", participation)
+    assert (row.values["Guaranteed Periods (m)"], row.values["KO Type"]) == (6, "Period End")
+
+
+@pytest.mark.parametrize("product", ["BEN", "Digital Note", "Digital", "Regular FCN", "Digital BEN Note"])
+def test_other_products_keep_their_text_and_no_participation(tmp_path: Path, product) -> None:
+    """只寫 BEN 的參與率照舊留空白（預設值在 draft_from 帶）；`Digital Note` 是另一種商品，其他寫法也不認（#678）。"""
+    (row,) = read(write_sheet(tmp_path / "s.xlsx", [sheet_line(A, {"Product": product})]), A)
+
+    assert (row.values["Product"], row.values["Participation (%)"]) == (product, None)
+
+
 @pytest.mark.parametrize(("ko", "barrier"), [(Decimal(90), Decimal(90)), (None, None)])
 def test_a_ben_ko_column_is_its_bonus_barrier(tmp_path: Path, ko, barrier) -> None:
     """起單建檔 BEN 的 KO Barrier (%) 是紅利門檻（#406、ADR 0029）：放進配息門檻、KO% 空白（預設沒有 KO）；

@@ -55,7 +55,9 @@ FCN_ONESTAR = "FCN_OneStar"
 
 
 _MATURITY_ONLY_CHOICES = {KO_TYPE_FIELD: "Period End", BARRIER_TYPE_FIELD: "NONE"}  # 不會提前出場、沒有 KI
-_DEFAULT_PARTICIPATION = Decimal(100)  # 起單建檔沒有參與率：BEN 預設 100，Digital 由作業人員改 0（#373）
+_DEFAULT_PARTICIPATION = Decimal(100)  # 起單建檔沒有參與率：BEN 預設 100（#373）
+# 起單建檔的 Product 有時把型態寫在商品種類前面（「Regular BEN」「Digital BEN」，#678）：型態 → 參與率
+_PAYOFF_PARTICIPATION = {"REGULAR": _DEFAULT_PARTICIPATION, "DIGITAL": Decimal(0)}
 # 只有某些商品種類有的欄 → 錯訊用的名稱（沒有的商品種類這欄要空白）
 _OPTIONAL_TERMS = {
     PARTICIPATION_FIELD: "參與率",
@@ -269,3 +271,17 @@ def full_coupon_periods(non_call: int) -> int:
 def product_name(text: object) -> str | None:
     """交易明細、起單建檔、參考條件表的 Product → 支援的商品種類的寫法（不分大小寫、不看頭尾空白）；不支援時 None。"""
     return _PRODUCT_NAMES.get(text.strip().upper()) if isinstance(text, str) else None
+
+
+def payoff_product(text: object) -> tuple[str, Decimal] | None:
+    """起單建檔的 Product 寫成「型態 商品種類」（`Regular BEN`、`Digital BEN`；不分大小寫、不看多的空白，#678）→
+    (商品種類, 參與率)：Regular 100、Digital 0，只認有參與率的商品種類。其他寫法 None（照 `product_name`；
+    `Digital Note` 是另一種商品，不認）。"""
+    if not isinstance(text, str):
+        return None
+    payoff, _, rest = text.strip().partition(" ")
+    participation = _PAYOFF_PARTICIPATION.get(payoff.upper())
+    name = product_name(rest)
+    if participation is None or name is None or not PRODUCT_RULES[name].has_term(PARTICIPATION_FIELD):
+        return None
+    return name, participation
