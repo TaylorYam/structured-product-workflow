@@ -3,20 +3,22 @@
 
 和正式的 FCN Workflow（`sp_workflow.app`）同一個外殼與分頁，只放四步，沒有「維護」「分析」選單，正式視窗不變：
 - 視窗標題與頁首寫「FCN 備援核對（不寫資料庫）」，和正式視窗分得開。
-- 最上方兩列：根目錄（同正式視窗）與備援檔。
-- 記住路徑（#633）：根目錄、備援檔、準備頁的輸出位置與寄信草稿頁的結果清單位置，選好就記在每個人本機的設定
+- 最上方三列：根目錄（同正式視窗）、備援檔與價格檔資料夾（#682：股價讀每天早上更新的價格檔，程式依每檔的
+  Strike date／交易日自動找對應日期的那一份；作業人員只選資料夾，不選檔）。
+- 記住路徑（#633）：根目錄、備援檔、價格檔資料夾、準備頁的輸出位置與寄信草稿頁的結果清單位置，選好就記在每個人本機的設定
   （`%APPDATA%\\FCN備援核對\\.local\\`；啟動時有傳 `--install-root` 就放它底下的 `.local/`），下次開視窗自動帶入。
   記住的路徑已經找不到時（搬走、改名、公槽沒連上）那一欄留空、準備頁的提示條請作業人員重選，其他欄照常帶入；
   記住的值不刪，連得上時下次照常帶入。程式不帶任何預設路徑。
-- 核對頁的條件來源固定是備援檔（`BackupChoice` → `backup_source.BackupSource`），不出現「資料庫」選項：沒選備援檔時
-  載入預覽會提示先選；換備援檔時預覽與結果失效（同換檔）；讀不了或格式不對時顯示備援檔讀取（#613）的訊息。
+- 核對頁的條件來源固定是備援檔加價格檔（`BackupChoice` → `backup_source.BackupSource`），不出現「資料庫」選項：
+  沒選備援檔或價格檔資料夾時載入預覽會提示先選；換備援檔或價格檔資料夾時預覽與結果失效（同換檔）；讀不了或格式不對
+  時顯示備援檔讀取（#613）的訊息。載入預覽之後用到的價格檔有變，核對、存檔、回報包前擋下、要求重新載入（同備援檔）。
   存檔照舊存進批次資料夾，不寫回資料庫（畫面寫 `NO_WRITE_BACK`）。風險等級待算的原因寫在核對頁的狀態列。
 - 準備、放回照現行，但從不登入資料庫（`NoDatabase`）：不讀 `.env`、不問密碼、不留步驟紀錄。
 - 放回頁沒有「回填通用」（要連資料庫）；放回完成後把通過的 TDCC 連同放回用的核對結果檔帶到寄信草稿頁（同正式視窗）。
 - 核對存檔後，放回頁與寄信草稿頁的「核對結果檔」都帶入剛存的那份（#633；仍可按「選擇…」換）。剛開視窗、
   還沒核對時寄信草稿頁的核對結果檔是空的，不帶舊檔。
 - 寄信草稿頁（`BackupMailTab`，#617）：寄信條件、收件人與副本、範本填值同正式視窗，商品資料讀核對結果檔「回填後」，
-  FC 與信箱讀最上方的備援檔（`backup_mail`）；範本用內建的，只建草稿、不寄出。
+  FC 與信箱讀最上方的備援檔、風險等級的波動率讀最上方的價格檔資料夾（`backup_mail`）；範本用內建的，只建草稿、不寄出。
 - 打包的執行檔（#612，`sp_workflow.backup_package`）在視窗標題後面加上打包的版本（commit 與打包時間）。
 """
 
@@ -65,19 +67,23 @@ if TYPE_CHECKING:
 
 BACKUP_TITLE = "FCN 備援核對（不寫資料庫）"
 BACKUP_KEY = "backup_book"  # 上次選的備援檔（記在 .local/ 的上次選的資料夾紀錄）
+PRICES_KEY = "price_folder"  # 上次選的價格檔資料夾（#682）
 ROOT_KEY, OUT_KEY, MAIL_OUT_KEY = "root", "out", "mail_out"  # 同正式視窗的根目錄、準備輸出位置、寄信結果清單位置
 # 開視窗時帶入的記住路徑（#633）：(紀錄的名稱, 畫面上的欄名, 要是檔案還是資料夾)
 REMEMBERED = (
     (ROOT_KEY, "根目錄", Path.is_dir),
     (BACKUP_KEY, "備援檔", Path.is_file),
+    (PRICES_KEY, "價格檔資料夾", Path.is_dir),
     (OUT_KEY, "輸出位置", Path.is_dir),
     (MAIL_OUT_KEY, "結果清單位置", Path.is_dir),
 )
 WINDOW_FILE = "backup_window.json"  # 視窗大小；和正式視窗的分開記
 STEP_GROUPS = (("備援流程", 4),)
 MISSING_BACKUP = "請先在視窗最上方按「選擇…」選當天的備援檔，再載入預覽。"
+MISSING_PRICES = "請先在視窗最上方按「選擇…」選價格檔資料夾（每天早上更新的 YYYYMMDD.xlsx 那個資料夾），再載入預覽。"
 CHECK_DESCRIPTION = (
-    "選這批 PDF（同一檔商品的 _TS 與 _IIS 一起選），核對條件從視窗最上方選的備援檔算；先載入預覽確認每份對到的條件，"
+    "選這批 PDF（同一檔商品的 _TS 與 _IIS 一起選），核對條件從視窗最上方選的備援檔與價格檔資料夾算；"
+    "先載入預覽確認每份對到的條件，"
     "再開始核對。上手由 PDF 檔名前三碼決定。按「儲存核對結果」才會寫出核對結果檔；備援核對不寫回資料庫。"
     "錯誤清單上的說明書請交由人工核對。"
 )
@@ -111,30 +117,43 @@ class NoDatabase(DatabaseLogin):
 
 
 class BackupChoice:
-    """視窗最上方選的備援檔，也是核對頁的條件來源（`fcn_checker.panel_workflow.DatabaseSource` 的備援實作）。
+    """視窗最上方選的備援檔與價格檔資料夾，也是核對頁的條件來源（`fcn_checker.panel_workflow.DatabaseSource` 的備援實作）。
 
-    `paths` 給設定檔位置（核對工作階段的 `ConfigPaths`）。開視窗時沿用上次選的備援檔（檔案還在才用）。"""
+    `paths` 給設定檔位置（核對工作階段的 `ConfigPaths`）。開視窗時沿用上次選的備援檔與價格檔資料夾（還在才用）。"""
 
     def __init__(self, memory: FolderMemory, paths: Callable[[], ConfigPaths]) -> None:
         self.memory = memory
         self.paths = paths
-        remembered = memory.load().get(BACKUP_KEY, "")
-        self.path: Path | None = Path(remembered) if remembered and Path(remembered).is_file() else None
+        remembered = memory.load()
+        book, prices = remembered.get(BACKUP_KEY, ""), remembered.get(PRICES_KEY, "")
+        self.path: Path | None = Path(book) if book and Path(book).is_file() else None
+        self.prices: Path | None = Path(prices) if prices and Path(prices).is_dir() else None
 
     def choose(self, path: Path) -> None:
         self.path = path
         self.memory.remember(**{BACKUP_KEY: str(path)})
 
+    def choose_prices(self, folder: Path) -> None:
+        self.prices = folder
+        self.memory.remember(**{PRICES_KEY: str(folder)})
+
     @property
     def text(self) -> str:
         """核對頁「條件來源」那一列與收起時的摘要。"""
-        return f"備援檔：{self.path.name}" if self.path is not None else "備援檔：還沒選（在視窗最上方選）"
+        book = f"備援檔：{self.path.name}" if self.path is not None else "備援檔：還沒選（在視窗最上方選）"
+        folder = self.prices
+        prices = (
+            f"價格檔資料夾：{folder.name or folder}" if folder is not None else "價格檔資料夾：還沒選（在視窗最上方選）"
+        )
+        return f"{book}；{prices}"
 
     def conditions(self, term_sheets: Sequence[Path], fmt: ReferenceFormat) -> ConditionSource:
-        path = self.path  # 背景執行緒讀一次；換備援檔時外殼先確認核對頁沒在處理
+        path, prices = self.path, self.prices  # 背景執行緒讀一次；換檔時外殼先確認核對頁沒在處理
         if path is None:
             raise IngestionError("backup_missing", MISSING_BACKUP)
-        return BackupSource(path, self.paths()).conditions(term_sheets, fmt)
+        if prices is None:
+            raise IngestionError("prices_missing", MISSING_PRICES)
+        return BackupSource(path, prices, self.paths()).conditions(term_sheets, fmt)
 
     def write_back(self, batch: BatchOutcome, receipt: SaveReceipt) -> str:
         return NO_WRITE_BACK
@@ -161,7 +180,7 @@ class BackupMailTab(MailDraftTab):
 
     READY_TEXT = (
         "貼上核對通過的 TDCC，選核對結果檔與結果清單位置，按「建立草稿」（在最上方的根目錄底下找商品資料夾，"
-        "FC 與信箱讀最上方的備援檔）。只建草稿，不會寄出。"
+        "FC 與信箱讀最上方的備援檔，風險等級讀最上方的價格檔資料夾）。只建草稿，不會寄出。"
     )
     DESCRIPTION = "依核對結果檔的商品資料、備援檔的承作 FC 與信箱，在 Outlook 建 TS／IIS 寄信草稿；只建草稿，不會寄出、不寫資料庫。"
     RETURN_PAGE = "3 放回"
@@ -207,12 +226,15 @@ class BackupMailTab(MailDraftTab):
         if paths is None:
             return
         root, out = paths
-        result_text, backup = self.result_var.get().strip(), self.choice.path
+        result_text, backup, prices = self.result_var.get().strip(), self.choice.path, self.choice.prices
         if not result_text:
             messagebox.showerror(BACKUP_TITLE, "請先選擇核對結果檔（商品資料讀它的「回填後」）。", parent=self.master)
             return
         if backup is None:
             messagebox.showerror(BACKUP_TITLE, "請先在視窗最上方按「選擇…」選當天的備援檔。", parent=self.master)
+            return
+        if prices is None:
+            messagebox.showerror(BACKUP_TITLE, "請先在視窗最上方按「選擇…」選價格檔資料夾。", parent=self.master)
             return
         result, config = Path(result_text), self.config_paths()
         question = (  # 同正式視窗：先讓作業人員看到用的是哪兩份檔，確認後才建草稿
@@ -223,7 +245,7 @@ class BackupMailTab(MailDraftTab):
             self.status_var.set("已取消，沒有建立任何草稿。")
             return
         self.runner.run_local(
-            lambda: create_backup_drafts(text, root, out, result, backup, config),
+            lambda: create_backup_drafts(text, root, out, result, backup, prices, config),
             "建立草稿中…（在根目錄底下搜尋商品資料夾）",
             lambda receipt: self.show_receipt(receipt, f"備援檔：{backup.name}；核對結果檔：{result.name}。"),
             before=lambda: self.memory.remember(mail_out=str(out)),
@@ -236,7 +258,7 @@ def _style_backup(master: tk.Misc) -> None:
 
 
 class BackupWindow:
-    """備援核對的整個視窗：頁首兩列（根目錄、備援檔）、步驟欄與準備、核對、放回、寄信草稿四頁。"""
+    """備援核對的整個視窗：頁首三列（根目錄、備援檔、價格檔資料夾）、步驟欄與準備、核對、放回、寄信草稿四頁。"""
 
     def __init__(
         self,
@@ -265,7 +287,7 @@ class BackupWindow:
         top_bar.pack(fill=tk.X)
         top_bar.columnconfigure(1, weight=1)
         ttk.Label(top_bar, text=BACKUP_TITLE, style="BackupTitle.TLabel").grid(
-            row=0, column=0, rowspan=2, sticky="w", padx=(0, pixels(32))
+            row=0, column=0, rowspan=3, sticky="w", padx=(0, pixels(32))
         )
         root_bar = ttk.Frame(top_bar, style="Header.TFrame")
         root_bar.grid(row=0, column=1, sticky="ew")
@@ -276,6 +298,10 @@ class BackupWindow:
         self.backup_var = tk.StringVar(value=str(choice.path) if choice.path is not None else "")
         self.source_text = tk.StringVar(value=choice.text)
         self._build_backup_bar(backup_bar)
+        prices_bar = ttk.Frame(top_bar, style="Header.TFrame")
+        prices_bar.grid(row=2, column=1, sticky="ew", pady=(pixels(6), 0))
+        self.prices_var = tk.StringVar(value=str(choice.prices) if choice.prices is not None else "")
+        self._build_prices_bar(prices_bar)
         tk.Frame(master, height=1, background=BORDER).pack(fill=tk.X)
         body = ttk.Frame(master)
         body.pack(fill=tk.BOTH, expand=True)
@@ -360,10 +386,30 @@ class BackupWindow:
         self.backup_var.trace_add("write", show_missing)
         show_missing()
 
+    def _build_prices_bar(self, bar: ttk.Frame) -> None:
+        """頁首第三列：價格檔資料夾與「選擇…」（#682；只能用按鈕換）；還沒選時旁邊用紅字提醒。"""
+        pixels = self.pixels
+        ttk.Label(bar, text="價格檔資料夾", style="Header.TLabel").pack(side=tk.LEFT)
+        ttk.Entry(bar, textvariable=self.prices_var, state="readonly", style="Path.TEntry").pack(
+            side=tk.LEFT, fill=tk.X, expand=True, padx=pixels(10)
+        )
+        self.prices_button = ttk.Button(bar, text="選擇…", command=self.choose_prices)
+        self.prices_button.pack(side=tk.RIGHT)
+        missing = ttk.Label(bar, text="尚未選擇：股價讀這個資料夾的每日價格檔", style="HeaderWarning.TLabel")
+
+        def show_missing(*_args: object) -> None:
+            if self.prices_var.get():
+                missing.pack_forget()
+            else:
+                missing.pack(side=tk.RIGHT, padx=(0, pixels(10)))
+
+        self.prices_var.trace_add("write", show_missing)
+        show_missing()
+
     def _prefill(self, remembered: Mapping[str, str]) -> None:
         """開視窗時帶入記住的路徑（#633）：找不到的那幾欄留空、準備頁的提示條請作業人員重選，其他欄照常帶入。
-        記住的值不刪（公槽暫時沒連上時，下次開還會帶入）。之後輸出位置與結果清單位置一改就記住（根目錄與備援檔
-        由「變更…」「選擇…」記住）。"""
+        記住的值不刪（公槽暫時沒連上時，下次開還會帶入）。之後輸出位置與結果清單位置一改就記住（根目錄、備援檔與
+        價格檔資料夾由「變更…」「選擇…」記住）。"""
         stale = stale_remembered(remembered)
         fields = {ROOT_KEY: self.root_folder.var, OUT_KEY: self.prepare.out_var, MAIL_OUT_KEY: self.mail.out_var}
         for key in stale:
@@ -401,6 +447,38 @@ class BackupWindow:
         if not chosen:
             return
         self.use_backup(Path(chosen))
+
+    def choose_prices(self) -> None:
+        """換價格檔資料夾（#682）：同換備援檔，核對頁在處理時不換；換了之後核對頁的預覽與結果失效。"""
+        if self.check.working:
+            messagebox.showinfo(BACKUP_TITLE, "核對頁正在處理，價格檔資料夾沒有換；處理完後再選。", parent=self.master)
+            return
+        current = self.choice.prices
+        chosen = filedialog.askdirectory(
+            parent=self.master,
+            title="選擇價格檔資料夾（每天早上更新的 YYYYMMDD.xlsx）",
+            initialdir=str(current) if current is not None else None,
+            mustexist=True,
+        )
+        if not chosen:
+            return
+        self.use_prices(Path(chosen))
+
+    def use_prices(self, folder: Path) -> bool:
+        """改用 `folder` 這個價格檔資料夾（選資料夾對話框選好之後）；回傳是否換了。"""
+        if self.session.has_unsaved_result and not messagebox.askyesno(
+            BACKUP_TITLE,
+            "核對頁還有沒存檔的核對結果，換價格檔資料夾會清掉它。\n\n要換嗎？",
+            icon=messagebox.WARNING,
+            default=messagebox.NO,
+            parent=self.master,
+        ):
+            return False
+        self.choice.choose_prices(folder)
+        self.prices_var.set(str(folder))
+        self.source_text.set(self.choice.text)
+        self.check.condition_source_changed()
+        return True
 
     def use_backup(self, path: Path) -> bool:
         """改用 `path` 這份備援檔（選檔對話框選好之後）；回傳是否換了。"""

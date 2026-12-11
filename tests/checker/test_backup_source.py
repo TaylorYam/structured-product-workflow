@@ -1,10 +1,13 @@
 """備援核對的條件來源（#614、ADR 0035）：從備援檔算出核對條件，不連資料庫、不寫回。
 
-- `fcn-batch --backup` 跑完預覽、核對、存檔（沒有 `.env`、不連資料庫），結果檔名與核對紀錄的來源。
-- 明日開盤價取「日股開盤」、日期不等於 Strike date 時不產生列；收盤價、開盤價取 BBG_DATA，VWAP 留空。
+- `fcn-batch --backup --price-folder` 跑完預覽、核對、存檔（沒有 `.env`、不連資料庫），結果檔名與核對紀錄的來源
+  （備援檔與用到的每一份價格檔的檔名、sha256）。
+- 股價讀價格檔（#682）：收盤價、開盤價取 Strike date 之後第一份存在的檔（那一列的昨日價格日期要等於 Strike date）；
+  明日開盤價取檔名等於 Strike date 那份的今日開盤價；找不到檔、日期不符、缺代碼、值衝突時不產生列、寫出原因；
+  VWAP 留空。風險等級的波動率取交易日那一份。
 - 交叉比對有差異、缺必填欄、缺股價等的那一檔不核對，原因在配對結果，同批其他照常。
 - 同一組資料放進資料庫與備援檔，兩邊排出的核對條件列逐欄相同（`db` 測試）。
-資料全部虛構（tests/checker/barc_synth.py、tests/backup_synth.py）。
+資料全部虛構（tests/checker/barc_synth.py、tests/backup_synth.py、tests/price_synth.py）。
 """
 
 from __future__ import annotations
@@ -18,7 +21,8 @@ from pathlib import Path
 import pytest
 
 import barc_synth
-from backup_synth import open_line, write_backup
+import price_synth
+from backup_synth import write_backup
 from barc_synth import build_pdf
 from db_synth import price, trade, write_daily
 from fcn_checker.batch import Category, check_batch, preview_batch
@@ -40,10 +44,11 @@ from harness import CONFIG, ROOT, cli_root, load_record, with_iis
 from order_synth import sheet_line, write_sheet
 from reference_synth import UL, Ratings
 from sp_workflow.backup_book import read_backup
-from sp_workflow.backup_source import NO_WRITE_BACK, BackupSource, conditions
+from sp_workflow.backup_source import NO_WRITE_BACK, BackupSource, conditions, risk_of
 from sp_workflow.check_source import CheckSourceError, write_back
 from sp_workflow.file_tools import sha256_file
 from sp_workflow.import_config import load_import_config
+from sp_workflow.price_files import PriceFolder
 from sp_workflow.product_record import same_value
 from sp_workflow.reference_values import ko_type
 
@@ -62,8 +67,10 @@ PATHS = ConfigPaths(
 )
 IMPORT = load_import_config(PATHS)
 TRADE_DAY = dt.date(2026, 11, 5)  # 星期四；美股、日股都開市（2026-10-30 之後：風險等級算不出來時是待算）
-PRICE_DAY = dt.datetime(2026, 11, 6)  # 備援檔那一天：BBG_DATA 的取價日（交易日的下一天）
-NEXT_DAY = dt.datetime(2026, 11, 6)  # 明日開盤價的 Strike date（交易日之後下一個日股營業日）
+BEFORE_DAY = dt.date(2026, 11, 4)  # 交易日那份價格檔的昨日價格日期
+PRICE_DAY = dt.date(2026, 11, 6)  # 交易日的下一份價格檔（昨日價格日期是交易日）
+NEXT_DAY = dt.date(2026, 11, 6)  # 明日開盤價的 Strike date（交易日之後下一個日股營業日）
+PRICE_DIR = "價格檔"  # 合成價格檔資料夾（備援檔旁邊）
 UF = Decimal("1.59")  # 交易明細的 UF 是比例 0.0159；起單建檔放 100 − UF
 OTHER = "029199990002"
 THIRD = "029199990003"
@@ -113,21 +120,43 @@ def trade_line(tdcc: str, amount: int = 1000000, **changes: object) -> dict:
 
 
 def bbg_lines(*specs: barc_synth.Spec) -> list[tuple]:
-    """BBG_DATA：每個標的最新收盤價 = 合成說明書的期初價。"""
+    """每日匯入的 BBG_Data（資料庫那一邊）：每個標的最新收盤價 = 合成說明書的期初價。"""
     found = {u.ticker: u.initial for s in specs for u in s.underlyings}
     return [price(code, float(initial)) for code, initial in found.items()]
 
 
-def backup_of(tmp_path: Path, *specs: barc_synth.Spec, name: str = "備援檔.xlsx", **kw) -> Path:
-    """和合成說明書一致的備援檔：起單建檔、交易明細、BBG_DATA、評等。`kw` 覆寫 `write_backup` 的參數。"""
+def price_lines(*specs: barc_synth.Spec, last: dt.date = TRADE_DAY, **kw: object) -> list[tuple]:
+    """價格檔的列：每個標的昨日收盤價 = 合成說明書的期初價，昨日價格日期是 `last`。"""
+    found = {u.ticker: u.initial for s in specs for u in s.underlyings}
+    return [price_synth.line(code, float(initial), last=last, **kw) for code, initial in found.items()]
+
+
+def default_files(*specs: barc_synth.Spec) -> dict[dt.date, list[tuple]]:
+    """交易日那份（波動率）與下一份（交易日的收盤價），同每天早上更新的價格檔。"""
+    return {TRADE_DAY: price_lines(*specs, last=BEFORE_DAY), PRICE_DAY: price_lines(*specs)}
+
+
+def prices_of(book: Path) -> Path:
+    """備援檔旁邊的合成價格檔資料夾。"""
+    return book.parent / PRICE_DIR
+
+
+def backup_of(
+    tmp_path: Path,
+    *specs: barc_synth.Spec,
+    name: str = "備援檔.xlsx",
+    files: dict[dt.date, list[tuple]] | None = None,
+    **kw,
+) -> Path:
+    """和合成說明書一致的備援檔（起單建檔、交易明細、評等），旁邊的 `價格檔` 資料夾放合成價格檔（`files`：
+    日期 → 列，預設 `default_files`；已經有的同名檔照樣覆寫）。`kw` 覆寫 `write_backup` 的參數。"""
     options = {
         "order_lines": [order_line(s) for s in specs],
         "trades": [trade_line(s.product_code) for s in specs],
-        "prices": bbg_lines(*specs),
-        "price_date": PRICE_DAY,
         "ratings": RATING_LINES,
         **kw,
     }
+    price_synth.write_folder(tmp_path / PRICE_DIR, default_files(*specs) if files is None else files)
     return write_backup(tmp_path / name, **options)
 
 
@@ -136,7 +165,8 @@ def pdfs_of(tmp_path: Path, *specs: barc_synth.Spec) -> list[Path]:
 
 
 def from_backup(path: Path, *tdccs: str) -> ConditionSource:
-    return conditions(read_backup(path), tdccs, FMT, IMPORT, digest=sha256_file(path))
+    prices = PriceFolder(prices_of(path))
+    return conditions(read_backup(path), prices, tdccs, FMT, IMPORT, digest=sha256_file(path))
 
 
 def row_of(source: ConditionSource, tdcc: str):
@@ -149,7 +179,7 @@ def value(record, key: str):
     return None if cell is None else cell.value
 
 
-# ---------- fcn-batch --backup ----------
+# ---------- fcn-batch --backup --price-folder ----------
 
 
 def test_cli_checks_pdfs_from_the_backup_without_a_database(tmp_path, monkeypatch, capsys) -> None:
@@ -166,7 +196,10 @@ def test_cli_checks_pdfs_from_the_backup_without_a_database(tmp_path, monkeypatc
     root = cli_root(tmp_path, monkeypatch)  # 執行目錄沒有 .env
     assert not (root / ".env").exists()
 
-    code = cli.main(["--backup", str(book), *map(str, pdfs), "--out", str(tmp_path / "out")])
+    folder = prices_of(book)
+    code = cli.main(
+        ["--backup", str(book), "--price-folder", str(folder), *map(str, pdfs), "--out", str(tmp_path / "out")]
+    )
 
     out = capsys.readouterr().out
     assert code == cli.EXIT[CheckStatus.PASS], out
@@ -175,6 +208,21 @@ def test_cli_checks_pdfs_from_the_backup_without_a_database(tmp_path, monkeypatc
     assert NO_WRITE_BACK in out
     source = load_record(root)["metadata"]["inputs"]["reference_sheet"]
     assert source["source"] == BACKUP and source["file"] == book.name and source["sha256"] == sha256_file(book)
+    used = [folder / "20261105.xlsx", folder / "20261106.xlsx"]  # 交易日那份（波動率）、下一份（收盤價）
+    assert source["price_files"] == [{"file": p.name, "sha256": sha256_file(p)} for p in used]
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [([], "要用 --price-folder 指定價格檔資料夾"), (["--database", "--price-folder", "x"], "只和 --backup 一起用")],
+)
+def test_cli_price_folder_goes_with_backup_only(tmp_path, capsys, extra, message) -> None:
+    from fcn_checker import cli
+
+    backup = [] if "--database" in extra else ["--backup", str(tmp_path / "備援檔.xlsx")]
+    with pytest.raises(SystemExit):
+        cli.main([*backup, *extra, str(tmp_path / f"{OTHER}_TS.pdf")])
+    assert message in capsys.readouterr().err
 
 
 def test_cli_backup_and_database_cannot_be_used_together(tmp_path) -> None:
@@ -191,7 +239,17 @@ def test_cli_unreadable_backup_is_a_whole_batch_error_naming_the_file(tmp_path, 
     broken = tmp_path / "壞掉的備援檔.xlsx"
     broken.write_text("不是 Excel", encoding="utf-8")
 
-    code = cli.main(["--backup", str(broken), str(tmp_path / f"{OTHER}_TS.pdf"), "--out", str(tmp_path / "out")])
+    code = cli.main(
+        [
+            "--backup",
+            str(broken),
+            "--price-folder",
+            str(tmp_path),
+            str(tmp_path / f"{OTHER}_TS.pdf"),
+            "--out",
+            str(tmp_path / "out"),
+        ]
+    )
 
     out = capsys.readouterr()
     assert code == cli.EXIT[CheckStatus.ERROR]
@@ -199,49 +257,85 @@ def test_cli_unreadable_backup_is_a_whole_batch_error_naming_the_file(tmp_path, 
     assert not (tmp_path / "out").exists()
 
 
-# ---------- 股價 ----------
+# ---------- 股價（價格檔，#682） ----------
 
 
-def test_next_open_products_price_from_the_opening_page(tmp_path) -> None:
-    s = spec(underlyings=(UL("虛構日股", "東京證券交易所", "1111 JT", Decimal("1500")),))
-    book = backup_of(
-        tmp_path,
-        s,
-        order_lines=[order_line(s, **{"期初價格": "明日開盤價"})],
-        prices=[price("1111 JT", 1500.0, open_=1490.0)],  # BBG_DATA 的價格不用
-        opens=[open_line("1111 JT", 1234.5, day=NEXT_DAY)],
-    )
+JP = UL("虛構日股", "東京證券交易所", "1111 JT", Decimal("1500"))
+
+
+def next_open_backup(tmp_path: Path, files: dict[dt.date, list[tuple]], **changes) -> tuple[barc_synth.Spec, Path]:
+    s = spec(underlyings=(JP,), **changes)
+    book = backup_of(tmp_path, s, order_lines=[order_line(s, **{"期初價格": "明日開盤價"})], files=files)
+    return s, book
+
+
+def test_next_open_products_price_from_the_strike_date_file(tmp_path) -> None:
+    files = {
+        TRADE_DAY: [price_synth.line("1111 JT", 1500.0, last=BEFORE_DAY)],
+        NEXT_DAY: [
+            price_synth.line("1111 JT", 1500.0, last=TRADE_DAY, open_=1490.0, today=NEXT_DAY, today_open=1234.5)
+        ],
+    }
+    s, book = next_open_backup(tmp_path, files)
 
     record = row_of(from_backup(book, s.product_code), s.product_code)
 
-    assert value(record, price_key(1, "initial")) == Decimal("1234.5000")
+    assert value(record, price_key(1, "initial")) == Decimal("1234.5000")  # 今日開盤價，不是昨日的收盤或開盤
     assert value(record, price_key(1, "strike")) == Decimal("864.1500")  # 1234.5 × 70%
     assert value(record, price_key(1, "ko")) == Decimal("1234.5000")  # 1234.5 × 100%
     assert value(record, "initial_pricing") == "開盤價"
 
 
-@pytest.mark.parametrize(
-    ("opens", "reason"),
-    [
-        (
-            [open_line("1111 JT", 1234.5, day=dt.datetime(2026, 11, 9))],
-            "的日期 2026-11-09 不等於 Strike date 2026-11-06（例如交易日隔天休市），算不出進場價；"
-            "請在 Strike date 日股開盤後，在這份備援檔重貼「日股開盤(需要再貼)」再重新載入",
-        ),
-        ([], "沒有開盤價；日股開盤後貼上再核對"),
-        ([open_line("2222 JT", 99, day=NEXT_DAY)], "UL_1 1111 JT 沒有開盤價"),
-        ([open_line("1111 JT", 1, day=NEXT_DAY), open_line("1111 JT", 2, day=NEXT_DAY)], "有好幾列、開盤價不同"),
-    ],
-)
-def test_next_open_products_without_a_usable_open_get_no_row(tmp_path, opens, reason) -> None:
-    s = spec(underlyings=(UL("虛構日股", "東京證券交易所", "1111 JT", Decimal("1500")),))
+def test_next_open_after_a_japanese_holiday_needs_no_repaste(tmp_path) -> None:
+    """交易日 11/2 的隔天 11/3 日本休市：Strike date 是 11/4，11/4 那份價格檔一出來就能核對（不用重貼）。"""
+    trade_day, strike = dt.date(2026, 11, 2), dt.date(2026, 11, 4)
+    files = {
+        trade_day: [price_synth.line("1111 JT", 1500.0, last=dt.date(2026, 10, 30))],
+        strike: [price_synth.line("1111 JT", 1500.0, last=trade_day, today=strike, today_open=1222)],
+    }
+    s = spec(underlyings=(JP,)).with_(trade_date=trade_day)
     book = backup_of(
         tmp_path,
         s,
         order_lines=[order_line(s, **{"期初價格": "明日開盤價"})],
-        prices=[price("1111 JT", 1500.0)],
-        opens=opens,
+        trades=[trade_line(s.product_code, 交易日期=dt.datetime.combine(trade_day, dt.time()))],
+        files=files,
     )
+
+    record = row_of(from_backup(book, s.product_code), s.product_code)
+
+    assert value(record, price_key(1, "initial")) == Decimal("1222.0000")
+
+
+@pytest.mark.parametrize(
+    ("files", "reason"),
+    [
+        (
+            {TRADE_DAY: [price_synth.line("1111 JT", last=BEFORE_DAY)]},
+            "期初價格是明日開盤價（Strike date 2026-11-06）：找不到 20261106.xlsx（價格檔資料夾：",
+        ),
+        (
+            {NEXT_DAY: [price_synth.line("1111 JT", last=TRADE_DAY, today=dt.date(2026, 11, 5), today_open=1)]},
+            "價格檔 20261106.xlsx：UL_1 1111 JT：今日價格日期是 2026-11-05，不是 2026-11-06，算不出進場價",
+        ),
+        ({NEXT_DAY: [price_synth.line("2222 JT", last=TRADE_DAY)]}, "UL_1 1111 JT：沒有這個代碼"),
+        (
+            {NEXT_DAY: [price_synth.line("1111 JT", last=TRADE_DAY, today=NEXT_DAY, today_open=None)]},
+            "UL_1 1111 JT：今日開盤價空白",
+        ),
+        (
+            {
+                NEXT_DAY: [
+                    price_synth.line("1111 JT", last=TRADE_DAY, today=NEXT_DAY, today_open=1),
+                    price_synth.line("1111 JT", last=TRADE_DAY, today=NEXT_DAY, today_open=2),
+                ]
+            },
+            "UL_1 1111 JT：有 2 列、今日價格日期或今日開盤價不同",
+        ),
+    ],
+)
+def test_next_open_products_without_a_usable_open_get_no_row(tmp_path, files, reason) -> None:
+    s, book = next_open_backup(tmp_path, files)
 
     source = from_backup(book, s.product_code)
 
@@ -253,7 +347,7 @@ def test_next_open_products_without_a_usable_open_get_no_row(tmp_path, opens, re
     ("pricing", "initial"),
     [("收盤價", Decimal("123.4500")), ("開盤價", Decimal("99.2500")), ("VWAP", None)],
 )
-def test_other_products_price_from_bbg_data_and_vwap_stays_blank(tmp_path, pricing, initial) -> None:
+def test_other_products_price_from_the_next_file_and_vwap_stays_blank(tmp_path, pricing, initial) -> None:
     s = spec()
     book = backup_of(tmp_path, s, order_lines=[order_line(s, **{"期初價格": pricing})])
 
@@ -261,6 +355,68 @@ def test_other_products_price_from_bbg_data_and_vwap_stays_blank(tmp_path, prici
 
     assert value(record, price_key(1, "initial")) == initial
     assert value(record, "initial_pricing") == pricing
+
+
+def test_vwap_products_need_no_price_file(tmp_path) -> None:
+    s = spec()
+    book = backup_of(tmp_path, s, order_lines=[order_line(s, **{"期初價格": "VWAP"})], files={})
+
+    record = row_of(from_backup(book, s.product_code), s.product_code)
+
+    assert value(record, price_key(1, "initial")) is None
+    assert value(record, "risk_level") == RISK_LEVEL_PENDING  # 交易日那份不在：風險等級待算（另寫原因）
+
+
+def test_a_missing_next_file_takes_the_first_later_one(tmp_path) -> None:
+    """Strike date 11/5，11/6 的檔不存在、11/9 存在：取 11/9 那份（那一列的昨日價格日期是 11/5）。"""
+    s = spec()
+    later = dt.date(2026, 11, 9)
+    files = {TRADE_DAY: price_lines(s, last=BEFORE_DAY), later: price_lines(s)}
+
+    record = row_of(from_backup(backup_of(tmp_path, s, files=files), s.product_code), s.product_code)
+
+    assert value(record, price_key(1, "initial")) == Decimal("123.4500")
+
+
+@pytest.mark.parametrize(
+    ("files", "reason"),
+    [
+        (
+            {TRADE_DAY: "BEFORE", dt.date(2026, 11, 9): dt.date(2026, 11, 6)},
+            "價格檔 20261109.xlsx：UL_1 {code}：昨日價格日期是 2026-11-06，不是 2026-11-05",
+        ),
+        (
+            {TRADE_DAY: "BEFORE", PRICE_DAY: dt.date(2022, 3, 1)},  # 日期停在很久以前的 ETF
+            "價格檔 20261106.xlsx：UL_1 {code}：昨日價格日期是 2022-03-01，不是 2026-11-05",
+        ),
+        (
+            {TRADE_DAY: "BEFORE"},
+            "期初價格是收盤價（Strike date 2026-11-05）：找不到 20261106.xlsx，也沒有更晚的價格檔（價格檔資料夾：",
+        ),
+    ],
+)
+def test_closing_prices_from_a_file_with_the_wrong_date_get_no_row(tmp_path, files, reason) -> None:
+    s = spec()
+    files = {day: price_lines(s, last=BEFORE_DAY if last == "BEFORE" else last) for day, last in files.items()}
+
+    source = from_backup(backup_of(tmp_path, s, files=files), s.product_code)
+
+    assert not source.sheet.rows
+    assert reason.format(code=s.underlyings[0].ticker) in source.sheet.absent[s.product_code]
+
+
+def test_a_conflicting_price_names_the_underlying_and_file(tmp_path) -> None:
+    s = spec()
+    first = s.underlyings[1].ticker
+    lines = [*price_lines(s), price_synth.line(first, 1.0, last=TRADE_DAY)]
+    files = {TRADE_DAY: price_lines(s, last=BEFORE_DAY), PRICE_DAY: lines}
+
+    source = from_backup(backup_of(tmp_path, s, files=files), s.product_code)
+
+    assert (
+        f"價格檔 20261106.xlsx：UL_2 {first}：有 2 列、昨日價格日期或昨日收盤價不同"
+        in source.sheet.absent[s.product_code]
+    )
 
 
 # ---------- 不核對的原因 ----------
@@ -287,7 +443,7 @@ def test_problem_products_are_not_checked_and_the_rest_of_the_batch_is(tmp_path)
             trade_line(priceless),
             trade_line(absent_order),
         ],
-        prices=bbg_lines(good),
+        files=default_files(good),
     )
 
     source = from_backup(book, good.product_code, OTHER, THIRD, priceless, absent_order, absent_trade)
@@ -296,7 +452,7 @@ def test_problem_products_are_not_checked_and_the_rest_of_the_batch_is(tmp_path)
     absent = source.sheet.absent
     assert "待確認" in absent[OTHER] and "幣別" in absent[OTHER], absent[OTHER]
     assert "Coupon p.a. (%)：必填" in absent[THIRD]
-    assert "NOP UN：股價檔（取價日 2026-11-06）沒有這個代碼" in absent[priceless]
+    assert "價格檔 20261106.xlsx：UL_1 NOP UN：沒有這個代碼，算不出進場價" in absent[priceless]
     assert absent[absent_order] == "備援檔的「起單建檔」沒有這檔，不核對"
     assert absent[absent_trade] == "備援檔的「交易明細」沒有這檔，不核對"
 
@@ -340,7 +496,7 @@ def test_cancelled_trades_and_blocked_trade_rows_are_reasons(tmp_path) -> None:
 # ---------- 風險等級、評等 ----------
 
 
-def test_risk_level_uses_the_backup_prices_and_rating_sheet(tmp_path) -> None:
+def test_risk_level_uses_the_trade_date_file_and_rating_sheet(tmp_path) -> None:
     s = spec()
     rated = from_backup(backup_of(tmp_path, s), s.product_code)
     unrated = from_backup(backup_of(tmp_path, s, name="沒有評等.xlsx", ratings=[]), s.product_code)
@@ -354,6 +510,53 @@ def test_risk_level_uses_the_backup_prices_and_rating_sheet(tmp_path) -> None:
     assert note.startswith(f"{s.product_code} 風險等級待算（RR 轉人工覆核）：") and "評等" in note, note
 
 
+def test_volatility_comes_from_the_trade_date_file_not_the_next_one(tmp_path) -> None:
+    """同資料庫的正式算法（#682）：波動率取檔名等於交易日的那一份，不是收盤價用的下一份。"""
+    s = spec()
+    folder = price_synth.write_folder(
+        tmp_path, {TRADE_DAY: price_lines(s, last=BEFORE_DAY, vol=12.5), PRICE_DAY: price_lines(s, vol=90.0)}
+    )
+    columns = {f"underlying_{n}": u.ticker for n, u in enumerate(s.underlyings, 1)} | {"tenor_months": s.tenor}
+    ratings = read_backup(backup_of(tmp_path / "備援", s)).ratings
+
+    risk = risk_of(s.product_code, columns, TRADE_DAY, PriceFolder(folder), ratings, IMPORT)
+
+    assert risk.price_date == TRADE_DAY and risk.detail is not None
+    assert risk.detail.average_volatility == Decimal("12.50")
+
+
+@pytest.mark.parametrize(
+    ("files", "reason"),
+    [
+        ({PRICE_DAY: "ALL"}, "波動率要用交易日那一份價格檔，找不到 20261105.xlsx（價格檔資料夾："),
+        ({TRADE_DAY: "NONE", PRICE_DAY: "ALL"}, "UL_1 {code}：價格檔 20261105.xlsx 沒有這個代碼"),
+        ({TRADE_DAY: "BLANK", PRICE_DAY: "ALL"}, "UL_1 {code}：價格檔 20261105.xlsx 沒有 200 日波動率"),
+        ({TRADE_DAY: "TWICE", PRICE_DAY: "ALL"}, "UL_1 {code}：價格檔 20261105.xlsx 這個代碼有好幾列、值不同"),
+    ],
+)
+def test_a_pending_volatility_names_the_trade_date_file(tmp_path, files, reason) -> None:
+    s = spec()
+    code = s.underlyings[0].ticker
+    others = price_lines(s, last=BEFORE_DAY)[1:]
+    kinds = {
+        "ALL": price_lines(s),
+        "NONE": others,
+        "BLANK": [price_synth.line(code, last=BEFORE_DAY, vol=None), *others],
+        "TWICE": [
+            price_synth.line(code, last=BEFORE_DAY, vol=1),
+            price_synth.line(code, last=BEFORE_DAY, vol=2),
+            *others,
+        ],
+    }
+
+    source = from_backup(backup_of(tmp_path, s, files={d: kinds[k] for d, k in files.items()}), s.product_code)
+
+    assert value(row_of(source, s.product_code), "risk_level") == RISK_LEVEL_PENDING
+    [note] = source.notes
+    assert reason.format(code=code) in note, note
+    assert "交易日之後也還沒有" not in note
+
+
 def test_cli_prints_why_the_risk_level_is_pending(tmp_path, monkeypatch, capsys) -> None:
     from fcn_checker import cli
 
@@ -361,7 +564,18 @@ def test_cli_prints_why_the_risk_level_is_pending(tmp_path, monkeypatch, capsys)
     book = backup_of(tmp_path, s, ratings=[])
     cli_root(tmp_path, monkeypatch)
 
-    cli.main(["--backup", str(book), *map(str, pdfs_of(tmp_path, s)), "--out", str(tmp_path / "out")])
+    folder = str(prices_of(book))
+    cli.main(
+        [
+            "--backup",
+            str(book),
+            "--price-folder",
+            folder,
+            *map(str, pdfs_of(tmp_path, s)),
+            "--out",
+            str(tmp_path / "out"),
+        ]
+    )
 
     assert f"{s.product_code} 風險等級待算（RR 轉人工覆核）：" in capsys.readouterr().out
 
@@ -372,12 +586,15 @@ def test_cli_prints_why_the_risk_level_is_pending(tmp_path, monkeypatch, capsys)
 def test_backup_source_writes_nothing_back(tmp_path) -> None:
     s = spec()
     book = backup_of(tmp_path, s)
-    source = BackupSource(book, PATHS)
+    folder = prices_of(book)
+    source = BackupSource(book, folder, PATHS)
     conditions_ = source.conditions(pdfs_of(tmp_path, s), FMT)
     outcome, receipt = run_batch(CONFIG, conditions_, pdfs_of(tmp_path, s), tmp_path / "out", root=tmp_path)
 
     assert conditions_.name == BACKUP and not conditions_.is_database
-    assert conditions_.files == () and conditions_.hashed == ((book, sha256_file(book)),)  # 讀取前取的 sha256
+    used = [folder / "20261105.xlsx", folder / "20261106.xlsx"]
+    assert conditions_.files == ()
+    assert conditions_.hashed == ((book, sha256_file(book)), *((p, sha256_file(p)) for p in used))  # 讀取前取的
     assert source.write_back(outcome, receipt) == NO_WRITE_BACK
     with pytest.raises(CheckSourceError, match="不是資料庫來源"):
         write_back(None, outcome, receipt, FMT, prefixes=IMPORT.issuer_prefixes)  # 資料庫寫回也不收備援檔來源
@@ -386,7 +603,7 @@ def test_backup_source_writes_nothing_back(tmp_path) -> None:
 def test_unreadable_backup_is_an_ingestion_error_naming_only_the_file(tmp_path) -> None:
     missing = tmp_path / "沒有這個檔.xlsx"
     with pytest.raises(IngestionError) as raised:
-        BackupSource(missing, PATHS).conditions([tmp_path / f"{OTHER}_TS.pdf"], FMT)
+        BackupSource(missing, tmp_path, PATHS).conditions([tmp_path / f"{OTHER}_TS.pdf"], FMT)
 
     message = str(raised.value)
     assert raised.value.reason_code == "backup_unavailable"
@@ -399,8 +616,8 @@ def test_a_backup_changed_after_reading_stops_the_check(tmp_path) -> None:
     s = spec()
     book = backup_of(tmp_path, s)
     pdfs = pdfs_of(tmp_path, s)
-    source = BackupSource(book, PATHS).conditions(pdfs, FMT)
-    backup_of(tmp_path, s, trades=[trade_line(s.product_code, 2000000)])  # 同一個檔名，內容不同
+    source = BackupSource(book, prices_of(book), PATHS).conditions(pdfs, FMT)
+    write_backup(book, trades=[trade_line(s.product_code, 2000000)])  # 同一個檔名，內容不同
 
     preview = preview_batch(CONFIG, source, pdfs)
 
@@ -410,19 +627,31 @@ def test_a_backup_changed_after_reading_stops_the_check(tmp_path) -> None:
     assert raised.value.reason_code == "source_changed"
 
 
-def test_bbg_data_from_the_trade_date_asks_for_the_next_days_pull_in_this_backup(tmp_path) -> None:
-    """BBG_DATA 取價日等於交易日（交易當天取價，價格是前一天收盤）：停在等股價，提示在同一份備援檔貼交易日隔天取價的
-    BBG_DATA（一個交易日一份備援檔，#614 定案；不是換另一份備援檔，那份的交易明細沒有這檔，#618）。"""
+def test_a_price_file_changed_after_loading_stops_the_check(tmp_path) -> None:
+    """載入預覽之後用到的價格檔有變（例如當天早上又更新了）：核對前擋下、要求重新載入（同備援檔，#682）。"""
     s = spec()
-    book = backup_of(tmp_path, s, price_date=dt.datetime.combine(TRADE_DAY, dt.time()))
+    book = backup_of(tmp_path, s)
+    pdfs = pdfs_of(tmp_path, s)
+    source = BackupSource(book, prices_of(book), PATHS).conditions(pdfs, FMT)
+    price_synth.write_prices(prices_of(book), PRICE_DAY, price_lines(s, open_=1.0))  # 同一個檔名，內容不同
 
-    source = from_backup(book, s.product_code)
+    preview = preview_batch(CONFIG, source, pdfs)
 
-    assert not source.sheet.rows
-    assert source.sheet.absent[s.product_code] == (
-        "備援檔「BBG_DATA」的取價日 2026-11-05 沒有晚於 Strike date 2026-11-05，還算不出進場價；"
-        "請在這份備援檔貼交易日隔天取價的「BBG_DATA」，再重新載入"
-    )
+    assert not preview.snapshot.still_valid()
+    with pytest.raises(IngestionError) as raised:
+        check_batch(preview)
+    assert raised.value.reason_code == "source_changed"
+
+
+def test_a_price_file_that_appears_later_does_not_stop_the_check(tmp_path) -> None:
+    """沒用到的價格檔（載入之後才出現的更晚的那份）不在來源快照：不擋核對。"""
+    s = spec()
+    book = backup_of(tmp_path, s)
+    pdfs = pdfs_of(tmp_path, s)
+    source = BackupSource(book, prices_of(book), PATHS).conditions(pdfs, FMT)
+    price_synth.write_prices(prices_of(book), dt.date(2026, 11, 9), price_lines(s, last=PRICE_DAY))
+
+    assert preview_batch(CONFIG, source, pdfs).snapshot.still_valid()
 
 
 def test_loading_does_not_pull_in_psycopg() -> None:
@@ -454,6 +683,11 @@ def test_backup_rows_equal_database_rows_for_the_same_data(pg, tmp_path) -> None
     ]
     trades = [trade_line(close.product_code), trade_line(OTHER, 500000), trade_line(THIRD), trade_line(OTHER, 20000)]
     prices = [*bbg_lines(close), price("1111 JT", 1500.0, open_=1490.0)]
+    jp_line = {"open_": 1490.0, "today": NEXT_DAY, "today_open": 1234.5}
+    files = {  # 價格檔：交易日那份（波動率）、下一份（交易日的收盤價；日股另有 Strike date 的今日開盤價）
+        TRADE_DAY: [*price_lines(close, last=BEFORE_DAY), price_synth.line("1111 JT", 1500.0, last=BEFORE_DAY)],
+        PRICE_DAY: [*price_lines(close), price_synth.line("1111 JT", 1500.0, last=TRADE_DAY, **jp_line)],
+    }
     ratings = load_rows(pg)  # 兩邊同一份評等：資料庫的初始評等表寫進備援檔的評等分頁
     names = {e.key: e.name for e in ratings.entities}
     rating_lines = [
@@ -472,14 +706,13 @@ def test_backup_rows_equal_database_rows_for_the_same_data(pg, tmp_path) -> None
         tmp_path,
         order_lines=lines,
         trades=trades,
-        prices=prices,
-        opens=[open_line("1111 JT", 1234.5, day=NEXT_DAY)],
+        files=files,
         ratings=rating_lines,
     )
     # 資料庫：交易日那一份股價檔（風險等級用）、備援檔那天的 BBG_Data、明日開盤價那天之後的 BBG_Data（最新開盤價 1234.5）
     for day, rows in (
         (dt.datetime.combine(TRADE_DAY, dt.time()), prices),
-        (PRICE_DAY, prices),
+        (dt.datetime.combine(PRICE_DAY, dt.time()), prices),
         (dt.datetime(2026, 11, 9), [*bbg_lines(close), price("1111 JT", 1300.0, open_=1234.5)]),
     ):
         daily = write_daily(tmp_path / f"每日更新_{day:%Y%m%d}.xlsx", trades, rows, price_date=day)
