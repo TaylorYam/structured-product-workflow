@@ -4,10 +4,10 @@
   核對通過後「5 放回」是「已在」。
 - 備援放回了 `_待確認` 那一檔：正式流程照「重新核對上手修正版」處理（有修正版用修正版、排除舊版；還沒有就沿用同一版）。
 - 備援與正式兩次核對同一批 PDF：核對結果檔「回填後」的值（ISIN、發行日、比價日、明日開盤價與 VWAP 的價格）相同；
-  風險等級不同時，正式的核對顯示出來（`db` 測試）。
+  風險等級的波動率兩邊都取交易日那一份（#682），算出的等級相同（`db` 測試）。
 
 準備與放回不看條件來源，前兩個情況的正式核對沿用備援檔算出的條件（同一組資料在資料庫與備援檔排出的列逐欄相同，
-見 test_backup_source 的 `db` 測試）；第三個情況正式核對讀資料庫。資料全部虛構（barc_synth、backup_synth）。
+見 test_backup_source 的 `db` 測試）；第三個情況正式核對讀資料庫。資料全部虛構（barc_synth、backup_synth、price_synth）。
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ import openpyxl
 import pytest
 
 import barc_synth
-from backup_synth import open_line
+import price_synth
 from barc_synth import build_iis_pdf, build_pdf
 from db_synth import price, write_daily
 from fcn_checker.batch import BatchOutcome, Category
@@ -39,6 +39,7 @@ from sp_workflow.returning import (
     return_to_folders,
 )
 from test_backup_source import (
+    BEFORE_DAY,
     FMT,
     IMPORT,
     NEXT_DAY,
@@ -51,6 +52,7 @@ from test_backup_source import (
     bbg_lines,
     from_backup,
     order_line,
+    price_lines,
     spec,
     trade_line,
 )
@@ -245,7 +247,7 @@ def into_database(
 
     for day, rows in (
         (dt.datetime.combine(TRADE_DAY, dt.time()), trade_day_prices),
-        (PRICE_DAY, backup_prices),
+        (dt.datetime.combine(PRICE_DAY, dt.time()), backup_prices),
         (dt.datetime(2026, 11, 9), open_prices),
     ):
         daily = write_daily(tmp_path / f"每日更新_{day:%Y%m%d}.xlsx", trades, rows, price_date=day)
@@ -282,14 +284,12 @@ def test_backup_and_rerun_check_of_the_same_pdfs_backfill_the_same_values(pg, tm
     for s in (close, opening, vwap):
         product_folder(root, s)
     tdccs = [s.product_code for s in (close, opening, vwap)]
-    book = backup_of(
-        tmp_path,
-        order_lines=lines,
-        trades=trades,
-        prices=prices,
-        opens=[open_line("1111 JT", float(JP.initial), day=NEXT_DAY)],
-        ratings=RATING_LINES,
-    )
+    jp = {"open_": 1290.0, "today": NEXT_DAY, "today_open": float(JP.initial)}  # Strike date 那份的今日開盤價
+    files = {
+        TRADE_DAY: [*price_lines(close, vwap, last=BEFORE_DAY), price_synth.line("1111 JT", 1300.0, last=BEFORE_DAY)],
+        PRICE_DAY: [*price_lines(close, vwap), price_synth.line("1111 JT", 1300.0, last=TRADE_DAY, **jp)],
+    }
+    book = backup_of(tmp_path, order_lines=lines, trades=trades, files=files, ratings=RATING_LINES)
 
     backup = backup_day(root, tmp_path, book, tdccs)
     assert set(categories(backup).values()) == {Category.PASSED}, categories(backup)
@@ -329,16 +329,18 @@ def volatile(rows: list[tuple], volatility: float) -> list[tuple]:
 
 
 @pytest.mark.db
-def test_a_different_risk_level_in_the_rerun_shows_in_the_check(pg, tmp_path) -> None:
+def test_backup_and_rerun_take_the_risk_level_from_the_same_trade_date_volatility(pg, tmp_path) -> None:
+    """#682：備援與正式的波動率都取交易日那一份。交易日那天的 200 日波動率低很多（隔天那份照常）時，兩邊都算出 RR3，
+    說明書寫 RR4，兩次核對都顯示同一句「風險等級對不起來」。以前備援用隔天那份算出 RR4、正式算出 RR3（ADR 0035
+    已知差一天），這個差異已經消失。"""
     s = spec(underlyings=spec().underlyings[:1])  # 一檔標的：總分 3.26 + 波動度分 / 10，落在 RR3／RR4 邊界附近
     lines, trades, prices = [order_line(s)], [trade_line(s.product_code)], bbg_lines(s)
     root = tmp_path / "FCN"
     product_folder(root, s)
-    book = backup_of(tmp_path, s)
+    files = {TRADE_DAY: price_lines(s, last=BEFORE_DAY, vol=10.0), PRICE_DAY: price_lines(s)}
+    book = backup_of(tmp_path, s, files=files)
     backup = backup_day(root, tmp_path, book, [s.product_code])
-    assert set(categories(backup).values()) == {Category.PASSED}, "備援用備援檔那天的波動率：RR4，和說明書相同"
 
-    # 正式算法取交易日那一份股價檔，那天的 200 日波動率低很多
     into_database(
         pg,
         tmp_path,
@@ -351,15 +353,9 @@ def test_a_different_risk_level_in_the_rerun_shows_in_the_check(pg, tmp_path) ->
     )
     rerun = run_day(root, tmp_path, "正式", [s.product_code], database_source(pg), now=RERUN_AT)
 
-    items = {i.term_sheet.name: i for i in rerun.outcome.items}
-    for kind, document in (("TS", "說明書"), ("IIS", "投資人須知")):
-        item = items[f"{s.product_code}_{kind}.pdf"]
-        assert item.category != Category.PASSED
-        assert f"風險等級對不起來：參考條件表 RR3／{document} RR4" in item.problem_messages, item.problem_messages
-    done = returned(rerun, s.product_code)
-    assert (done.ts, done.iis) == (PENDING_RETURNED, PENDING_RETURNED), "沒通過：以 `_待確認` 放回，等人判斷"
-    tdcc = s.product_code
-    folder = root / tdcc
-    for kind in ("TS", "IIS"):  # 備援放回的標準名檔還在，和這次的待確認檔並存；放回清單提醒標準名檔不是這次確認的版本
-        assert (folder / f"{tdcc}_{kind}.pdf").is_file() and (folder / f"{tdcc}_{kind}_待確認.pdf").is_file()
-        assert f"資料夾已有標準檔名的 {tdcc}_{kind}.pdf，不是這次核對確認的版本" in done.reason, done.reason
+    for day in (backup, rerun):
+        items = {i.term_sheet.name: i for i in day.outcome.items}
+        for kind, document in (("TS", "說明書"), ("IIS", "投資人須知")):
+            item = items[f"{s.product_code}_{kind}.pdf"]
+            assert item.category != Category.PASSED
+            assert f"風險等級對不起來：參考條件表 RR3／{document} RR4" in item.problem_messages, item.problem_messages

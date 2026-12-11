@@ -38,7 +38,7 @@ from sp_workflow.backup_package import (
     packaged_argv,
     read_build_info,
 )
-from test_backup_source import backup_of, pdfs_of, spec
+from test_backup_source import backup_of, pdfs_of, prices_of, spec
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
 EXE_ENV = "SPW_BACKUP_EXE"
@@ -240,12 +240,17 @@ def sample(tmp_path: Path) -> tuple[Path, list[Path]]:
     return backup_of(inputs, s), pdfs_of(inputs, s)
 
 
+def prices(book: Path) -> list[str]:
+    """`--price-folder`：備援檔旁邊的合成價格檔資料夾（#682）。"""
+    return ["--price-folder", str(prices_of(book))]
+
+
 def run_from_source(tmp_path: Path, book: Path, pdfs: list[Path]) -> tuple[int, Path]:
     """原始碼執行（設定檔用專案的 config/，即原始碼執行時的打包資料夾）；核對紀錄寫在 `--install-root`。"""
     run = tmp_path / "原始碼"
     run.mkdir()
     code = backup_package.check_backup(
-        [str(book), *map(str, pdfs), "--out", str(run / "out"), "--install-root", str(run)], ROOT
+        [str(book), *map(str, pdfs), *prices(book), "--out", str(run / "out"), "--install-root", str(run)], ROOT
     )
     return code, run
 
@@ -269,7 +274,9 @@ def test_check_backup_record_goes_to_the_windows_default_folder_not_the_working_
     monkeypatch.chdir(working)
     monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
 
-    code = backup_package.check_backup([str(book), *map(str, pdfs), "--out", str(tmp_path / "out")], ROOT)
+    code = backup_package.check_backup(
+        [str(book), *map(str, pdfs), *prices(book), "--out", str(tmp_path / "out")], ROOT
+    )
 
     assert code == EXIT[CheckStatus.PASS]
     assert load_record(tmp_path / "Roaming" / APP_NAME)["metadata"]["inputs"]["reference_sheet"]["file"] == book.name
@@ -281,7 +288,9 @@ def test_check_backup_with_an_unreadable_backup_is_an_error(tmp_path, monkeypatc
     missing = tmp_path / "沒有這份.xlsx"
     monkeypatch.chdir(tmp_path)
 
-    code = backup_package.check_backup([str(missing), *map(str, pdfs), "--out", str(tmp_path / "out")], ROOT)
+    code = backup_package.check_backup(
+        [str(missing), *map(str, pdfs), *prices(missing), "--out", str(tmp_path / "out")], ROOT
+    )
 
     assert code == EXIT[CheckStatus.ERROR]
     assert not (tmp_path / "out").exists()
@@ -295,7 +304,15 @@ def test_packaged_executable_checks_the_same_as_the_source(tmp_path) -> None:
     packaged, working = tmp_path / "打包", tmp_path / "執行目錄"
     packaged.mkdir()
     working.mkdir()
-    arguments = [str(book), *map(str, pdfs), "--out", str(packaged / "out"), "--install-root", str(packaged)]
+    arguments = [
+        str(book),
+        *map(str, pdfs),
+        *prices(book),
+        "--out",
+        str(packaged / "out"),
+        "--install-root",
+        str(packaged),
+    ]
 
     finished = subprocess.run([str(exe), backup_package.CHECK_BACKUP, *arguments], cwd=working, timeout=300)
 

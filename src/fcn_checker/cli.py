@@ -2,8 +2,9 @@
 
 `--database`（#68）：不給參考條件表，改依 PDF 檔名的 TDCC 從流程資料庫產生（連線設定讀 `.env`），
 核對結果檔存好後寫回資料庫；寫回失敗只提示，核對結果檔照樣保留。
-`--backup <備援檔.xlsx>`（#614、ADR 0035）：不連資料庫（沒有 `.env` 也能跑），依 PDF 檔名的 TDCC 從備援檔算出核對條件
-（`sp_workflow.backup_source`），不寫回資料庫。參考條件表、`--database`、`--backup` 三選一。
+`--backup <備援檔.xlsx> --price-folder <價格檔資料夾>`（#614、#682、ADR 0035）：不連資料庫（沒有 `.env` 也能跑），
+依 PDF 檔名的 TDCC 從備援檔與價格檔算出核對條件（`sp_workflow.backup_source`），不寫回資料庫。
+參考條件表、`--database`、`--backup` 三選一；`--price-folder` 只和 `--backup` 一起用，而且一定要給。
 結束碼：0 = 整體 PASS；1 = 有 MISMATCH 或 REVIEW_REQUIRED（含未支援上手）；2 = ERROR。
 非預期錯誤（「執行錯誤」）畫面只印一行，完整 traceback 記在執行目錄的 `.local/errors/`（同視窗，`error_log`，#627）。
 """
@@ -53,7 +54,14 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         metavar="備援檔",
-        help="條件從備援檔（.xlsx）算（依 PDF 檔名的 TDCC，不連資料庫、不寫回資料庫）",
+        help="條件從備援檔（.xlsx）算（依 PDF 檔名的 TDCC，不連資料庫、不寫回資料庫）；要同時給 --price-folder",
+    )
+    p.add_argument(
+        "--price-folder",
+        type=Path,
+        default=None,
+        metavar="價格檔資料夾",
+        help="用 --backup 時股價讀這個資料夾裡的每日價格檔（YYYYMMDD.xlsx），依 Strike date／交易日自動找對應的那一份",
     )
     p.add_argument("--env-file", type=Path, default=None, help="資料庫連線設定檔（預設同 FCN Workflow 視窗）")
     p.add_argument(
@@ -131,13 +139,17 @@ def _backup_source(args: argparse.Namespace):
     """備援檔的來源（sp_workflow，#614）：不讀 `.env`、不連資料庫；條件在讀預覽時從備援檔算。"""
     from sp_workflow.backup_source import BackupSource
 
-    return BackupSource(args.backup, _config_paths(args))
+    return BackupSource(args.backup, args.price_folder, _config_paths(args))
 
 
 def main(argv: list[str] | None = None) -> int:
     _utf8_console()
     parser = _parser()
     args = parser.parse_args(argv)
+    if args.backup is not None and args.price_folder is None:
+        parser.error("用 --backup 時要用 --price-folder 指定價格檔資料夾（股價讀每日價格檔）")
+    if args.backup is None and args.price_folder is not None:
+        parser.error("--price-folder 只和 --backup 一起用")
     if args.database or args.backup is not None:
         args.reference_sheet, args.term_sheets = None, args.paths
     elif len(args.paths) < 2:

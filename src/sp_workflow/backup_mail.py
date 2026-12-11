@@ -6,8 +6,8 @@
   發行機構）取備援檔起單建檔照起單資料匯入規則排出的值（`product_terms.import_columns`，同核對）；起單建檔沒有這檔或
   有問題時空白，必填的會寫在原因。
   「回填後」沒有這檔（沒通過核對、或不是這一批的核對結果檔）或同一檔好幾列、值不同時，那一檔待處理。
-- 風險等級：「回填後」沒有風險等級欄（匯入格式不含），用核對時同一個算法在這份備援檔重算（`backup_source.risk_of`）；
-  待算時草稿寫「待確認」，同正式視窗。
+- 風險等級：「回填後」沒有風險等級欄（匯入格式不含），用核對時同一個算法重算（`backup_source.risk_of`：波動率取
+  價格檔資料夾裡交易日那一份，#682；評等取備援檔的評等分頁）；待算時草稿寫「待確認」，同正式視窗。
 - FC1、FC2：備援檔的交易明細（取消的列不算，同每日匯入；PB 由 `mail_drafts` 略過），順序同現行；交易明細這檔被擋下時
   寫出原因。不支援的商品：交易明細略過的（`DailyFile.other_products`）。
 - 信箱與固定副本：備援檔的信箱分頁。沒有固定副本時每一檔待處理、原因寫進結果清單（`no_fixed_cc`），其他原因照列。
@@ -44,6 +44,7 @@ from sp_workflow.mail_drafts import (
     draft_from,
 )
 from sp_workflow.order_terms import orders_from
+from sp_workflow.price_files import PriceFolder
 from sp_workflow.product_record import PRODUCT_COLUMNS
 from sp_workflow.product_terms import import_columns
 from sp_workflow.reference_values import cell_value, sheet_columns, sheet_underlying
@@ -65,14 +66,16 @@ def create_backup_drafts(
     out_parent: Path,
     result: Path,
     backup: Path,
+    prices: Path,
     paths: ConfigPaths,
     *,
     drafter: Drafter | None = None,
     now: dt.datetime | None = None,
     template_path: Path | None = BUNDLED_MAIL_TEMPLATE,
 ) -> DraftReceipt:
-    """備援視窗的寄信草稿：商品資料讀核對結果檔 `result`，收件人讀備援檔 `backup`，不連資料庫（模組說明）。"""
-    source = BackupMail(result, backup, paths)
+    """備援視窗的寄信草稿：商品資料讀核對結果檔 `result`，收件人讀備援檔 `backup`，風險等級的波動率讀價格檔資料夾
+    `prices`（#682），不連資料庫（模組說明）。"""
+    source = BackupMail(result, backup, prices, paths)
     return draft_from(source, text, root, out_parent, drafter=drafter, now=now, template_path=template_path)
 
 
@@ -88,6 +91,7 @@ class ResultRow:
 @dataclass(frozen=True)
 class _Loaded:
     book: BackupBook
+    prices: PriceFolder
     config: ImportConfig
     rows: dict[str, list[ResultRow]]
 
@@ -95,9 +99,10 @@ class _Loaded:
 class BackupMail:
     """`mail_drafts.MailSource` 的備援實作（#617）：`batch` 讀一次設定檔、備援檔與核對結果檔，`facts` 每檔從讀好的資料取。"""
 
-    def __init__(self, result: Path, backup: Path, paths: ConfigPaths) -> None:
+    def __init__(self, result: Path, backup: Path, prices: Path, paths: ConfigPaths) -> None:
         self.result = Path(result)
         self.backup = Path(backup)
+        self.prices = Path(prices)
         self.paths = paths
         self._loaded: _Loaded | None = None
 
@@ -114,7 +119,7 @@ class BackupMail:
             raise MailDraftError(f"{exc}{NOTHING_DRAFTED}") from exc
         book, backup_digest = self._snapshot(self.backup, "備援檔", read_backup)
         rows, result_digest = self._snapshot(self.result, "核對結果檔", lambda path: result_rows(path, fmt))
-        self._loaded = _Loaded(book, config, rows)
+        self._loaded = _Loaded(book, PriceFolder(self.prices), config, rows)
         skipped = [str(p) for p in book.problems if p.sheet == book.sheets[MAILBOX_SHEET]]
         info = (
             ("備援檔", self.backup.name),
@@ -162,7 +167,9 @@ class BackupMail:
             product = {**_order_columns(tdcc, book, config), **found[0].columns}
             branches, prices = found[0].branches, found[0].prices
         trade_date = None if product is None else product.get("trade_date")
-        risk = risk_of(tdcc, product, trade_date, book, config) if isinstance(trade_date, dt.date) else None
+        risk = None
+        if isinstance(trade_date, dt.date):
+            risk = risk_of(tdcc, product, trade_date, loaded.prices, book.ratings, config)
         fc_names, no_trades = _fc_names(tdcc, book)
         return MailFacts(
             product=product,
