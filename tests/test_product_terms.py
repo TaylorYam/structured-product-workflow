@@ -16,6 +16,7 @@ import dataclasses
 import datetime as dt
 import os
 import time
+import types
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from pathlib import Path
@@ -37,6 +38,7 @@ from sp_workflow.product_record import FIELDS, fields_of
 from sp_workflow.product_terms import (
     Draft,
     Mode,
+    draft_from,
     drafts_from,
     locked,
     problems,
@@ -218,6 +220,23 @@ def test_a_ben_draft_starts_with_a_participation_of_100() -> None:
     """起單建檔沒有參與率（#373）：BEN 的草稿預設 100，其他商品空白。"""
     assert draft_of(order_row(changes=BEN_TERMS | {"Participation (%)": None})).values["Participation (%)"] == 100
     assert draft_of(order_row()).values["Participation (%)"] is None
+
+
+def test_a_digital_ben_on_the_order_sheet_overrides_the_stored_participation() -> None:
+    """起單建檔寫 `Digital BEN`（#678，讀出參與率 0）：以起單建檔為準，資料庫已有的 100 不帶入、差異照常顯示；
+    只寫 BEN（參與率空白）時資料庫已有的值優先（#373）。"""
+
+    def stored(participation: int) -> types.SimpleNamespace:  # draft_from 只看 fields 與 locked_reason
+        return types.SimpleNamespace(
+            fields={**BEN_TERMS, "Participation (%)": Decimal(participation)}, locked_reason=""
+        )
+
+    digital = order_row(changes=BEN_TERMS | {"Participation (%)": Decimal(0)})
+    plain_ben = order_row(changes=BEN_TERMS | {"Participation (%)": None})
+
+    draft = draft_from(digital, stored(100), CONFIG)  # type: ignore[arg-type]
+    assert (draft.original["Participation (%)"], draft.values["Participation (%)"]) == (0, 0)
+    assert draft_from(plain_ben, stored(0), CONFIG)  # type: ignore[arg-type].values["Participation (%)"] == 0
 
 
 def test_conflicting_duplicate_fields_must_be_filled() -> None:
