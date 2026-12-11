@@ -15,7 +15,7 @@
 
 - 期初價格維持 開盤價／收盤價／VWAP 三選一；另加 **Strike date**（期初定價日），存在 `workflow.product.strike_date`。
 - Strike date 正常等於 Trade date。期初價格寫「明日開盤價」時，期初價格記成開盤價，Strike date = 交易日之後標的市場的下一個營業日（`config/exchange_holidays.toml`，跳過週末與任一標的交易所的休市日）。
-- 假日表確定不了（標的交易所不在表上、日期超出範圍）、或好幾列的 Trade date／期初價格不同時，Strike date 留空標紅，由作業人員填；Strike date 不能早於 Trade date。
+- 假日表確定不了（標的交易所不在表上、日期超出範圍）時，Strike date 留空標紅（同一檔好幾列已改成整檔報錯，#680），由作業人員填；Strike date 不能早於 Trade date。
 - migration 0008 加欄位，已有的商品補成交易日。
 - #88 用 Strike date（不是 Trade date）找股價檔。核對時怎麼比 TS 上的定價日由 #68 處理。
 
@@ -41,7 +41,7 @@ The order sheet's 期初價格 sometimes says 明日開盤價: the open on the d
 
 - 期初價格 stays 開盤價, 收盤價, or VWAP; a new **Strike date** (initial pricing date) is stored in `workflow.product.strike_date`.
 - Strike date normally equals Trade date. When 期初價格 says 明日開盤價, 期初價格 becomes 開盤價 and Strike date is the underlyings' next business day after the trade date (`config/exchange_holidays.toml`, skipping weekends and any underlying exchange's holidays).
-- When the calendar cannot tell (an exchange not listed, a date outside its range) or duplicate rows differ in Trade date or 期初價格, Strike date stays blank and red for the operator; Strike date may not be earlier than Trade date.
+- When the calendar cannot tell (an exchange not listed, a date outside its range), Strike date stays blank and red for the operator (a TDCC on several rows is now an error for the whole product, #680); Strike date may not be earlier than Trade date.
 - Migration 0008 adds the column and fills existing products with their trade date.
 - #88 finds the price file by Strike date rather than Trade date. How checking compares the TS pricing date is left to #68.
 

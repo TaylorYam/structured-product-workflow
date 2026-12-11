@@ -13,7 +13,8 @@
 - 選項不分大小寫（`DAILY MEMORY` 就是 Daily Memory，Barrier Type 的 `None` 就是 NONE）。
 - `UF (%)` 欄放的是價格（例：97.14；舊表頭叫 `Upfront / NotePrice (%)`），畫面上叫 Upfront / NotePrice (%)，
   寫進資料庫時才換成 UF = 100 − 價格（`product_record`）。
-- 同一檔 TDCC 有好幾列：內容一樣就用；不一樣的欄留空並寫出各列的值（`OrderRow.conflicts`），由作業人員填好才能匯入。
+- 同一檔 TDCC 只能有一列（#680）：有好幾列時（內容一樣也算）這檔待確認、寫出列號，不產生確認資料、不能匯入，
+  改好起單建檔後重新讀取。
 - 上手依 TDCC 前三碼（上手編號對照 `config/issuer_prefixes.toml`）。
 - Strike date（期初定價日，#101）起單建檔沒有這欄，由期初價格推：期初價格寫「明日開盤價」時，期初價格記成開盤價、
   Strike date = 交易日之後標的市場的下一個營業日（交易所假日表）；其他情況 Strike date = Trade date。
@@ -33,7 +34,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
@@ -116,19 +117,13 @@ class OrderRow:
     issuer: str = ""
     values: dict[str, object] = field(default_factory=dict)  # 欄位 → 值；空白或讀不到的是 None
     notes: dict[str, str] = field(default_factory=dict)  # 欄位 → 讀檔時的問題
-    conflicts: frozenset[str] = frozenset()  # 好幾列不同、留空要由作業人員填的欄
     source: Path | None = None
     lines: tuple[int, ...] = ()
-    unresolved: frozenset[str] = frozenset()  # 起單建檔算不出來、留空要由作業人員填的欄（例：Strike date）
+    unresolved: frozenset[str] = frozenset()  # 起單建檔算不出來、要作業人員填、不用資料庫的值補的欄（例：Strike date）
 
     @property
     def found(self) -> bool:
         return bool(self.lines)
-
-    @property
-    def must_fill(self) -> frozenset[str]:
-        """一定要作業人員填、不用資料庫的值補的欄。"""
-        return self.conflicts | self.unresolved
 
 
 def collect_orders(
@@ -224,71 +219,50 @@ def _row_for(
     issuer = issuer_prefixes.get(tdcc[:3], "")
     if not lines:
         return OrderRow(tdcc, NOT_FOUND, issuer, notes={TDCC_FIELD: f"{path.name} 裡沒有這檔"}, source=path)
-    numbers = tuple(number for number, _ in lines)
-    parsed = [_parse_line(cells) for _, cells in lines]
+    if len(lines) > 1:  # 同一檔只能有一列（#680）：不合併、不產生確認資料，改好起單建檔後重新讀取
+        return OrderRow(tdcc, PENDING, issuer, notes={TDCC_FIELD: _repeated_rows(n for n, _ in lines)}, source=path)
+    ((number, cells),) = lines
     values: dict[str, object] = {}
     notes: dict[str, str] = {}
-    conflicts: set[str] = set()
-    for name in SHEET_FIELDS:
-        keys = {_compare_key(name, line[name], cells.get(name)) for line, (_, cells) in zip(parsed, lines, strict=True)}
-        if len(keys) > 1:
-            conflicts.add(name)
-            values[name] = None
-            shown = [_shown(cells.get(name)) for _, cells in lines]
-            listed = "、".join(f"第 {n} 列「{s or '空白'}」" for n, s in zip(numbers, shown, strict=True))
-            notes[name] = f"這檔有 {len(lines)} 列，這欄不同：{listed}；請填正確的值"
-            continue
-        values[name], note = parsed[0][name]
+    for name, (value, note) in _parse_line(cells).items():
+        values[name] = value
         if note:
             notes[name] = note
     unresolved: set[str] = set()
-    next_open = is_next_open(lines[0][1].get(PRICING_FIELD))
-    if conflicts & {TRADE_FIELD, PRICING_FIELD}:
-        conflicts.add(STRIKE_FIELD)
-        values[STRIKE_FIELD] = None
-        notes[STRIKE_FIELD] = "Trade date 或期初價格好幾列不同，算不出來；請填正確的值"
-    elif next_open and conflicts & set(UNDERLYINGS):
+    values[STRIKE_FIELD], note = _strike_date(values, is_next_open(cells.get(PRICING_FIELD)), calendar)
+    if note:
         unresolved.add(STRIKE_FIELD)
-        values[STRIKE_FIELD] = None
-        notes[STRIKE_FIELD] = f"期初價格是{NEXT_OPEN}，BBG Code 好幾列不同，算不出來；請填下一個營業日"
-    else:
-        values[STRIKE_FIELD], note = _strike_date(values, next_open, calendar)
-        if note:
-            unresolved.add(STRIKE_FIELD)
-            notes[STRIKE_FIELD] = note
+        notes[STRIKE_FIELD] = note
     values[PARTICIPATION_FIELD] = None  # 起單建檔沒有這欄；BEN 的預設值在 `product_terms.draft_from` 帶
     values[LOOKBACK_FIELD] = None  # 起單建檔沒有這欄；資料庫已有的值由 `product_terms.draft_from` 帶
     values[COUPON_BARRIER_FIELD] = None  # 起單建檔沒有這欄；DACN 的預設值在 `product_terms.draft_from` 帶
     values[KO_STEP_FIELD] = None  # 起單建檔沒有這欄；Stepdown 在確認視窗填（#537），資料庫已有的值由 `draft_from` 帶
     rule = product_rule(values.get("Product"))
     if rule is not None:
-        _apply_rule(rule, values, notes, conflicts)
+        _apply_rule(rule, values, notes)
     if not issuer:
         notes[TDCC_FIELD] = unknown_issuer(tdcc)
     status = PENDING if notes else READ
-    return OrderRow(tdcc, status, issuer, values, notes, frozenset(conflicts), path, numbers, frozenset(unresolved))
+    return OrderRow(tdcc, status, issuer, values, notes, path, (number,), frozenset(unresolved))
 
 
-def _apply_rule(rule: ProductRule, values: dict[str, object], notes: dict[str, str], conflicts: set[str]) -> None:
-    """商品規則指定的欄一律照規則填，起單建檔的值與問題都不算：要搬的欄（BEN 的 KO Barrier (%) 是紅利門檻）連同讀不懂、
-    好幾列不同的問題搬過去（#406），再套固定值（BEN 不會提前出場、沒有 KI，#373）。"""
+def _apply_rule(rule: ProductRule, values: dict[str, object], notes: dict[str, str]) -> None:
+    """商品規則指定的欄一律照規則填，起單建檔的值與問題都不算：要搬的欄（BEN 的 KO Barrier (%) 是紅利門檻）連同讀不懂的
+    問題搬過去（#406），再套固定值（BEN 不會提前出場、沒有 KI，#373）。"""
     for source, target in rule.moved_fields().items():
-        _move(source, target, values, notes, conflicts)
-    # 天期好幾列不同時是空白，Non-Call 跟著空白，天期填好前要作業人員填
+        values[target], values[source] = values.get(source), None
+        if source in notes:
+            notes[target] = notes.pop(source)
+    # 天期讀不懂時是空白，Non-Call 跟著空白，天期填好前要作業人員填
     for name, value in rule.order_overrides(values.get("Tenor (m)")).items():
         values[name] = value
         notes.pop(name, None)
-        conflicts.discard(name)
 
 
-def _move(source: str, target: str, values: dict[str, object], notes: dict[str, str], conflicts: set[str]) -> None:
-    """把一欄的值與問題搬到另一欄，原本那欄空白、沒有問題。"""
-    values[target], values[source] = values.get(source), None
-    if source in notes:
-        notes[target] = notes.pop(source)
-    if source in conflicts:
-        conflicts.discard(source)
-        conflicts.add(target)
+def _repeated_rows(numbers: Iterable[int]) -> str:
+    """同一檔 TDCC 在起單建檔有好幾列時的說明（#680；`numbers` 是 Excel 列號）。"""
+    listed = "、".join(str(n) for n in numbers)
+    return f"起單建檔裡這檔有好幾列（第 {listed} 列），同一檔只能有一列，請改成一列"
 
 
 def unknown_issuer(tdcc: str) -> str:
@@ -299,17 +273,6 @@ def unknown_issuer(tdcc: str) -> str:
 def describe(problems: Mapping[str, str]) -> str:
     """{欄位: 問題} → 一行說明（讀取時的問題 `OrderRow.notes` 與 `product_terms.problems` 共用）。"""
     return "；".join(f"{name}：{text}" for name, text in problems.items())
-
-
-def _compare_key(name: str, parsed: tuple[object, str], raw: object) -> object:
-    """重複列比較用：比解讀後的值（`DAILY MEMORY` 和 `Daily Memory` 一樣）；讀不到的比原本的字；
-    期初價格的明日開盤價和開盤價不同。"""
-    value, note = parsed
-    if note:
-        return ("", _shown(raw))
-    if name == PRICING_FIELD:
-        return (value, is_next_open(raw))
-    return value
 
 
 def _strike_date(values: Mapping[str, object], next_open: bool, calendar: TradingCalendar) -> tuple[object, str]:

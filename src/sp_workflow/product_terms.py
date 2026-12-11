@@ -113,7 +113,6 @@ _TYPES: dict[FieldKind, tuple[type, ...]] = {
     FieldKind.DATE: (dt.date,),
 }
 
-_CONFLICT = "起單建檔裡這檔有好幾列、這欄不同，要填正確的值（正確是空白的話請改起單建檔後重新讀取）"
 # 人工維護可以空白的必填欄（#115）：任一商品種類的必填欄（含配息門檻、KO 降幅，#367、#537）；資料庫的商品種類不可空白（ADR 0016）
 _BLANK_ALLOWED = frozenset(LISTED) - {"Product"}
 REOPEN = "請再按一次「打開」重讀這一檔"  # 人工維護存檔被擋時；人工核對（`manual_check`）共用（#558）
@@ -226,7 +225,7 @@ class Draft:
         if name == TRADE_FIELD and follow:
             strike = self.values.get(STRIKE_FIELD)
             same = strike is not None and same_value(strike, self.values.get(TRADE_FIELD))
-            if same or (strike is None and STRIKE_FIELD not in self.row.must_fill):
+            if same or (strike is None and STRIKE_FIELD not in self.row.unresolved):
                 self.values[STRIKE_FIELD] = value
                 followed.append(STRIKE_FIELD)
         barrier = self.values.get(COUPON_BARRIER_FIELD)
@@ -272,7 +271,7 @@ def draft_from(
     """讀到的一檔 → 可以編輯的確認資料。`stored` 是 `read` 讀到的資料庫這檔（沒有時 None）。
 
     `row` 是起單建檔讀到的列（找到的才有草稿，呼叫端先看 `OrderRow.found`）：資料庫已有、還沒鎖住的商品，
-    起單建檔空白的欄帶入資料庫的值；好幾列不同、或起單建檔算不出來的欄（`OrderRow.must_fill`）不帶入，一定要
+    起單建檔空白的欄帶入資料庫的值；起單建檔算不出來的欄（`OrderRow.unresolved`）不帶入，一定要
     作業人員填。`checked` 是 False 時表示沒連資料庫看過（`stored` 是 None），匯入時不覆蓋資料庫裡的這檔。
 
     `row` 是 TDCC 時是人工維護打開這檔：資料庫有商品條件的帶出目前的值（已鎖住的照更正的規則）；沒有的是
@@ -286,7 +285,7 @@ def draft_from(
     values = dict(original)
     if fields is not None and not reason:
         for name, value in fields.items():
-            if values.get(name) is None and value is not None and name not in row.must_fill:
+            if values.get(name) is None and value is not None and name not in row.unresolved:
                 values[name] = value
     _default_participation(values)
     if original.get(COUPON_BARRIER_FIELD) is None:
@@ -379,9 +378,7 @@ def _value_problems(
     for name in FIELDS:
         value = values.get(name)
         if value is None:
-            if name in draft.row.conflicts:
-                problems[name] = _CONFLICT
-            elif name in draft.row.unresolved:
+            if name in draft.row.unresolved:
                 problems[name] = "起單建檔算不出來，要填"
             elif name in required and not (allow_blank and name in _BLANK_ALLOWED):
                 problems[name] = "必填"
@@ -616,7 +613,7 @@ def import_columns(row: OrderRow, config: ImportConfig) -> tuple[dict[str, objec
     不連資料庫；有擋匯入的問題時回傳 (None, {欄位: 問題})。
 
     和 `_import_one` 對資料庫沒有的商品同一套：`draft_from` 帶預設值（參與率、配息門檻），`problems` 檢查
-    （必填欄、好幾列不同、算不出來的 Strike date、商品規則、上手），`_product_for` 組欄（UF 換算、KO／KI 代碼、
+    （必填欄、算不出來的 Strike date、商品規則、上手），`_product_for` 組欄（UF 換算、KO／KI 代碼、
     單位面額預設、發行機構寫法）。備援核對（`backup_source`，#614）用。"""
     draft = draft_from(row, None, config, checked=False)
     found = problems(draft, config)
@@ -628,7 +625,7 @@ def import_columns(row: OrderRow, config: ImportConfig) -> tuple[dict[str, objec
 def _keep_database_values(draft: Draft, stored: Stored | None) -> dict[str, object]:
     """起單資料匯入：空白的欄不蓋掉資料庫的值，除非作業人員在畫面上看過那個值、刻意清空（打開時資料庫就有）。
 
-    好幾列不同、或起單建檔算不出來的欄（`OrderRow.must_fill`）一定要作業人員填，不用資料庫的值補。
+    起單建檔算不出來的欄（`OrderRow.unresolved`）一定要作業人員填，不用資料庫的值補。
     """
     values = dict(draft.values)
     if stored is None:
@@ -639,7 +636,7 @@ def _keep_database_values(draft: Draft, stored: Stored | None) -> dict[str, obje
             values.get(name) is None
             and value is not None
             and seen.get(name) is None
-            and name not in draft.row.must_fill
+            and name not in draft.row.unresolved
         ):
             values[name] = value
     return values
