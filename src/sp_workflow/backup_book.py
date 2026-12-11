@@ -1,23 +1,22 @@
-"""備援檔（#613、ADR 0035、路線圖 #611）：一個交易日一份的 Excel，讀成型別化的資料，不連資料庫、不 import `psycopg`。
+"""備援檔（#613、#683、ADR 0035、路線圖 #611）：人維護、不用每天動的固定 Excel（信箱、評等），讀成型別化的資料，
+不連資料庫、不 import `psycopg`。
 
-對外是 `read_backup`（讀一份備援檔）與 `write_template`（寫一份空白範本，只有表頭）。四個分頁：
+對外是 `read_backup`（讀一份備援檔）與 `write_template`（寫一份空白範本，只有表頭）。兩個分頁：
 
 | 分頁 | 讀法 |
 | --- | --- |
-| 交易明細 | 同每日更新的交易明細（`daily_import.read_daily_sheets`：新舊版面、取消列、FC1／FC2） |
-| 起單建檔 | 同每天的起單建檔（`order_terms.sheet_rows`）；`BackupBook.order_rows` 解讀成 `OrderRow` |
-| 信箱（範本隱藏） | 第 1 列表頭 `MAILBOX_HEADERS`，一人一列 → `mailbox.Mailbox`；檢查同 `person_from`／`alias_from` |
-| 評等（範本隱藏） | 第 1 列表頭 `RATING_HEADERS`，一個機構一個生效日一列 → `credit_ratings.RatingRows`；檢查同 `entity_from`／`rating_from` |
+| 信箱 | 第 1 列表頭 `MAILBOX_HEADERS`，一人一列 → `mailbox.Mailbox`；檢查同 `person_from`／`alias_from` |
+| 評等 | 第 1 列表頭 `RATING_HEADERS`，一個機構一個生效日一列 → `credit_ratings.RatingRows`；檢查同 `entity_from`／`rating_from` |
 
 規則：
 - 整份不能用時丟 `BackupBookError`（`OperatorError`），訊息寫出哪一頁、缺什麼：打不開、缺分頁（一次列出全部）、
-  同一個分頁有兩種寫法、表頭不對、交易明細照每日匯入整份不匯入的情況、起單建檔找不到表頭或少欄。
-- 個別列的問題不讓整份失敗：交易明細的照每日匯入記在 `DailyFile`（擋下、取消）；起單建檔的格子讀不懂記在
-  `OrderRow.notes`；信箱、評等的記在 `BackupBook.problems`，那一列（或那個別名）不讀。
-- 正式分頁名稱是範本上的名稱（使用者 2026-12-01 定案）：交易明細、起單建檔、信箱、評等。比對時前後空白、全半形與
-  大小寫都不管。信箱、評等在範本裡隱藏（`HIDDEN_SHEETS`）；讀取時隱藏的分頁照讀。表頭後面多出的欄不讀、不算錯。
-- 股價不在備援檔（#682）：改讀價格檔資料夾（`sp_workflow.price_files`）。以前的 BBG_DATA、日股開盤(需要再貼) 兩頁
-  拿掉、不留備案（使用者 2026-12-11 定案）；舊備援檔多這兩頁時照樣讀，那兩頁和其他不認得的分頁一樣不讀。
+  同一個分頁有兩種寫法、表頭不對。
+- 個別列的問題不讓整份失敗：記在 `BackupBook.problems`，那一列（或那個別名）不讀。
+- 正式分頁名稱是範本上的名稱（使用者 2026-12-01 定案）：信箱、評等。比對時前後空白、全半形與大小寫都不管。
+  隱藏的分頁照讀。表頭後面多出的欄不讀、不算錯。
+- 交易明細、起單建檔不在備援檔（#683，使用者 2026-12-11 定案）：改在備援視窗貼上、存在批次資料夾
+  （`sp_workflow.backup_paste`）。股價也不在備援檔（#682）：改讀價格檔資料夾（`sp_workflow.price_files`）。
+  舊備援檔多出的交易明細、起單建檔、BBG_DATA、日股開盤(需要再貼) 等分頁照樣讀，那幾頁和其他不認得的分頁一樣不讀。
 """
 
 from __future__ import annotations
@@ -28,35 +27,24 @@ import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import openpyxl
 from openpyxl.utils import get_column_letter
 
 from fcn_checker.rating_formats import GUARANTOR
-from sp_workflow import credit_ratings, daily_import, order_terms, sheet_cells
+from sp_workflow import credit_ratings, sheet_cells
 from sp_workflow.credit_ratings import INITIAL, CreditRatingError, Entity, Rating, RatingRows
-from sp_workflow.daily_import import TRADE_HEADERS, DailyFile, DailyImportError
 from sp_workflow.database import OperatorError
 from sp_workflow.mailbox import Mailbox, MailboxError, Person, alias_from, name_key, person_from
-from sp_workflow.order_terms import SHEET_HEADERS as ORDER_HEADERS
-from sp_workflow.order_terms import OrderHeaderError, OrderRow
 
-if TYPE_CHECKING:
-    from fcn_checker.trading_calendar import TradingCalendar
-
-TRADE_SHEET = daily_import.TRADE_SHEET  # 交易明細
-ORDER_SHEET = "起單建檔"
 MAILBOX_SHEET = "信箱"
 RATING_SHEET = "評等"
 # 分頁 → 接受的名稱：第一個是正式名稱、範本印的（使用者 2026-12-01 定案）
 SHEET_NAMES: Mapping[str, tuple[str, ...]] = {
-    TRADE_SHEET: (TRADE_SHEET,),
-    ORDER_SHEET: (ORDER_SHEET,),
     MAILBOX_SHEET: (MAILBOX_SHEET,),
     RATING_SHEET: (RATING_SHEET,),
 }
-HIDDEN_SHEETS = (MAILBOX_SHEET, RATING_SHEET)  # 人維護的兩頁，範本裡隱藏（使用者 2026-12-01 定案）
 
 # 信箱：一人一列，同信箱維護畫面的欄；別名用「、」「,」「;」或換行分開
 MAILBOX_HEADERS = ("名字", "信箱", "單位", "固定副本", "別名")
@@ -94,15 +82,9 @@ class BackupBook:
 
     path: Path
     sheets: Mapping[str, str]  # 分頁（`SHEET_NAMES` 的鍵）→ 檔案裡實際的名稱
-    daily: DailyFile  # 交易明細（沒有股價：`daily.prices` 是 None；股價讀價格檔，#682）
-    orders: Mapping[str, list[tuple[int, dict[str, object]]]]  # 起單建檔的原始格子，同 `order_terms.read_sheet`
     mailbox: Mailbox
     ratings: RatingRows
     problems: tuple[BookProblem, ...] = ()  # 信箱、評等的個別列問題
-
-    def order_rows(self, issuer_prefixes: Mapping[str, str], calendar: TradingCalendar) -> tuple[OrderRow, ...]:
-        """起單建檔每一檔的解讀結果（同 `order_terms.collect_orders`），依起單建檔上第一次出現的順序。"""
-        return order_terms.orders_from(tuple(self.orders), self.orders, self.path, issuer_prefixes, calendar)
 
 
 def read_backup(path: Path) -> BackupBook:
@@ -113,36 +95,21 @@ def read_backup(path: Path) -> BackupBook:
         raise BackupBookError(f"打不開備援檔：{path}（{exc}）") from exc
     try:
         sheets = _find_sheets(wb.sheetnames)
-        try:
-            daily = daily_import.read_daily_sheets(wb[sheets[TRADE_SHEET]], None)
-        except DailyImportError as exc:
-            raise BackupBookError(f"備援檔不能用：{exc}") from exc
-        try:
-            orders = order_terms.sheet_rows(_rows(wb[sheets[ORDER_SHEET]]), sheets[ORDER_SHEET])
-        except OrderHeaderError as exc:
-            raise BackupBookError(f"備援檔「{sheets[ORDER_SHEET]}」{exc.detail}，整份不讀") from exc
         problems: list[BookProblem] = []
         mailbox = _read_mailbox(sheets[MAILBOX_SHEET], _rows(wb[sheets[MAILBOX_SHEET]]), problems)
         ratings = _read_ratings(sheets[RATING_SHEET], _rows(wb[sheets[RATING_SHEET]]), problems)
     finally:
         wb.close()
-    return BackupBook(path, sheets, daily, orders, mailbox, ratings, tuple(problems))
+    return BackupBook(path, sheets, mailbox, ratings, tuple(problems))
 
 
 def write_template(path: Path) -> Path:
-    """寫一份空白的備援檔範本：四個分頁用正式名稱、只有表頭（同 `read_backup` 認的位置），沒有任何資料；
-    信箱、評等兩頁隱藏（`HIDDEN_SHEETS`）。股價不在備援檔（#682）。"""
+    """寫一份空白的備援檔範本：信箱、評等兩個分頁用正式名稱、只有表頭（同 `read_backup` 認的位置），沒有任何資料。
+    交易明細、起單建檔在備援視窗貼上（#683），股價讀價格檔（#682），都不在範本。"""
     wb = openpyxl.Workbook()
-    trades = wb.active
-    trades.title = TRADE_SHEET
-    trades.append(list(TRADE_HEADERS))
-    orders = wb.create_sheet(ORDER_SHEET)  # 同每天的起單建檔：第 2 列表頭、從 B 欄開始
-    orders.append([])
-    orders.append([None, *ORDER_HEADERS])  # 只放讀的欄（`order_terms.SHEET_HEADERS`），跟著讀取端改
+    wb.remove(wb.active)
     for name, headers in ((MAILBOX_SHEET, MAILBOX_HEADERS), (RATING_SHEET, RATING_HEADERS)):
         wb.create_sheet(name).append(list(headers))
-    for name in HIDDEN_SHEETS:
-        wb[name].sheet_state = "hidden"
     wb.save(path)
     return path
 

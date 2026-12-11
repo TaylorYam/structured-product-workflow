@@ -38,7 +38,7 @@ from sp_workflow.backup_package import (
     packaged_argv,
     read_build_info,
 )
-from test_backup_source import backup_of, pdfs_of, prices_of, spec
+from test_backup_source import backup_of, pasted_of, pdfs_of, prices_of, spec
 
 SHA = "0123456789abcdef0123456789abcdef01234567"
 EXE_ENV = "SPW_BACKUP_EXE"
@@ -241,8 +241,9 @@ def sample(tmp_path: Path) -> tuple[Path, list[Path]]:
 
 
 def prices(book: Path) -> list[str]:
-    """`--price-folder`：備援檔旁邊的合成價格檔資料夾（#682）。"""
-    return ["--price-folder", str(prices_of(book))]
+    """`--trades`、`--orders`：備援檔旁邊存的貼上內容（#683）；`--price-folder`：旁邊的合成價格檔資料夾（#682）。"""
+    trades, orders = pasted_of(book)
+    return ["--trades", str(trades), "--orders", str(orders), "--price-folder", str(prices_of(book))]
 
 
 def run_from_source(tmp_path: Path, book: Path, pdfs: list[Path]) -> tuple[int, Path]:

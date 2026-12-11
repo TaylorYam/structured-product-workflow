@@ -1,6 +1,6 @@
 # 0035: 不需資料庫的備援核對／Database-Free Backup Check
 
-- 狀態／Status: Accepted（已實作：備援檔讀取 #613、核對條件與 `fcn-batch --backup` #614、入口視窗 `spw-backup` #615、回填通用 #616、寄信草稿 #617、打包與發佈 #612、作業說明與回來重跑的驗證 #618、股價改讀每日價格檔 #682；公司電腦從公槽執行的實測仍待 #612，備援視窗放回頁還沒有「回填通用」按鈕／implemented: reading the backup workbook (#613), check terms with `fcn-batch --backup` (#614), the `spw-backup` entry window (#615), the generic backfill (#616), mail drafts (#617), packaging and release (#612), the operator guide with rerun verification (#618), and prices from the daily price files (#682); running from the shared drive on company computers is still to be tested in #612, and the backup window's return tab has no 回填通用 button yet）
+- 狀態／Status: Accepted（已實作：備援檔讀取 #613、核對條件與 `fcn-batch --backup` #614、入口視窗 `spw-backup` #615、回填通用 #616、寄信草稿 #617、打包與發佈 #612、作業說明與回來重跑的驗證 #618、股價改讀每日價格檔 #682、交易明細與起單建檔改在視窗貼上 #683；公司電腦從公槽執行的實測仍待 #612，備援視窗放回頁還沒有「回填通用」按鈕／implemented: reading the backup workbook (#613), check terms with `fcn-batch --backup` (#614), the `spw-backup` entry window (#615), the generic backfill (#616), mail drafts (#617), packaging and release (#612), the operator guide with rerun verification (#618), prices from the daily price files (#682), and trade rows and the order sheet pasted in the window (#683); running from the shared drive on company computers is still to be tested in #612, and the backup window's return tab has no 回填通用 button yet）
 - 日期／Date: 2026-11-30
 - 追蹤／Tracking: #608（提案／proposal）、#611（施作路線／implementation roadmap）
 - 補充／Completes: [ADR 0001](0001-postgresql-workflow-storage.md)（公司伺服器上線前的備援）、[ADR 0013](0013-check-from-database.md)（資料庫是正式紀錄）／ADR 0001 (a fallback until the company server exists) and ADR 0013 (the database is the record of truth)
@@ -78,6 +78,16 @@
 - 核對紀錄記用到的每一份價格檔（檔名、sha256）；載入之後用到的價格檔有改變，核對、存檔與回報包前要求重新載入（同備援檔）。
 - 讀價格檔是獨立的模組（`sp_workflow.price_files`），不綁備援檔的分頁，之後在視窗貼交易明細與起單建檔（#683）沿用。平常的每日匯入（資料庫、BBG_Data）不變。
 
+### 補充（2026-12-11，#683）
+
+使用者 2026-12-11 決定：交易明細、起單建檔**改在備援視窗貼上**，備援檔只剩信箱、評等，變成不用每天動的固定檔。上面「輸入是一份 Excel」與 2026-12-01 補充裡「備援檔一個交易日一份、貼那天的交易明細與起單建檔」的做法改成：
+
+- 「2 核對」多兩個貼上區（交易明細、起單建檔），從交易清單、起單建檔的 Excel 複製（含表頭列）貼上；欄名與讀取規則同以前備援檔那兩頁（`daily_import.read_daily_sheets`、`order_terms.sheet_rows`），新舊交易明細版面都收。只貼表頭、少了表頭、貼錯區、空白、表頭不對時整份不讀、訊息寫出是哪一格。
+- 按「載入預覽」時兩格的內容原樣存進這批的批次資料夾（`交易明細_貼上.txt`、`起單建檔_貼上.txt`，UTF-8）；核對、寄信草稿、回填通用與 `fcn-batch --backup --trades --orders` 都讀這兩份。核對紀錄的來源多記這兩份的檔名與 sha256（`pasted_files`）；載入之後檔案被改過，同備援檔與價格檔，核對、存檔前擋下要求重新載入。改了畫面上的貼上區時預覽失效。重開視窗時從記住的批次資料夾帶回兩格。
+- Excel 複製出來的純文字是畫面顯示的樣子（`2026/12/10`、`3,000,000`、`85%`），顯示的位數也可能比格子少。督導 2026-12-12 定案：貼上時優先讀剪貼簿的 XML Spreadsheet 格式（格子存的值），轉成同樣的 tab 分隔文字放進貼上區；剪貼簿沒有這個格式時照純文字讀，視窗明確提示「這次貼上的是畫面顯示的文字，小數位可能被四捨五入」。兩種文字都用同一套規則把每一格換回 Excel 格子的值（日期、千分位、百分比、會計格式的負數、代號），所以同一天的資料用貼上與用舊備援檔算出的核對條件逐欄相同（#571 的教訓）。
+- 備援檔範本只剩信箱、評等兩頁；Excel 至少要有一頁看得到，所以兩頁都不隱藏（以前隱藏）。以前多交易明細、起單建檔幾頁的備援檔照樣讀、那幾頁不讀（同 #682 拿掉的兩頁）。
+- 寄信草稿的 FC 讀核對結果檔那個批次資料夾裡存下來的交易明細，信箱仍讀備援檔；回填通用判斷明日開盤價的 Strike date 讀存下來的起單建檔。平常的每日匯入、起單資料不變。
+
 ## English
 
 ### Context
@@ -150,3 +160,13 @@ Decided by the user on 2026-12-11: prices **come from the price files updated da
 - A date mismatch, a missing code, a code with several differing rows, a blank price, or a missing file: that product is not checked, with a reason naming UL_n, the code, and the file; the rest of the batch goes on.
 - The check record lists every price file used (name, sha256); if a price file used changes after loading, checking, saving, and the report bundle require a reload (as for the backup workbook).
 - Reading price files is a separate module (`sp_workflow.price_files`), not tied to the backup workbook's sheets, for reuse when trade rows and the order sheet are pasted in the window (#683). The regular daily import (database, BBG_Data) is unchanged.
+
+### Addendum (2026-12-11, #683)
+
+Decided by the user on 2026-12-11: the trade rows and order sheet **are pasted in the backup window**, and the backup workbook keeps only the mailbox and ratings, becoming a fixed file not touched daily. This replaces "the input is one Excel workbook" above and "one backup workbook per trade date holding that day's trade rows and order sheet" in the 2026-12-01 addendum:
+
+- 「2 核對」 gets two paste areas (交易明細 and 起單建檔); operators copy from the trade list and order sheet workbooks (header row included) and paste. Column names and reading rules are those of the former two workbook sheets (`daily_import.read_daily_sheets`, `order_terms.sheet_rows`), new and legacy trade layouts alike. Headers only, a missing header, the wrong area, blank, or wrong headers reject the whole paste with a message naming the area.
+- On 「載入預覽」 both areas are saved verbatim into the batch folder (`交易明細_貼上.txt`, `起單建檔_貼上.txt`, UTF-8); checking, mail drafts, the generic backfill, and `fcn-batch --backup --trades --orders` read those two files. The check record's source also lists their names and sha256 (`pasted_files`); if either file changes after loading, checking and saving stop and ask for a reload, as for the workbook and price files. Editing a paste area on screen invalidates the preview. Reopening the window restores both areas from the remembered batch folder.
+- Plain text copied from Excel is what the screen shows (`2026/12/10`, `3,000,000`, `85%`), possibly with fewer digits than the cell holds. Decided by the supervisor on 2026-12-12: pasting prefers the clipboard's XML Spreadsheet format (the values the cells hold) and turns it into the same tab-separated text in the paste area; when the clipboard lacks that format the plain text is read and the window says clearly 「這次貼上的是畫面顯示的文字，小數位可能被四捨五入」 ("this paste is the displayed text; decimals may be rounded"). Both kinds of text go through one set of rules that turns each cell back into the Excel cell value (dates, thousands separators, percentages, accounting negatives, codes), so the same day's data pasted or in an old backup workbook gives identical check terms column by column (the #571 lesson).
+- The backup workbook template has only the 信箱 and 評等 sheets; Excel needs at least one visible sheet, so neither is hidden (they used to be). An older workbook with the extra 交易明細 and 起單建檔 sheets still reads, and those sheets are not read (like the two sheets #682 removed).
+- Mail drafts read the FCs from the trade rows saved in the result workbook's batch folder, and the mailbox still from the backup workbook; the generic backfill reads the 明日開盤價 Strike date from the saved order sheet. The regular daily import and order data are unchanged.

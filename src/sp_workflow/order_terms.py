@@ -85,8 +85,6 @@ _OFF_SHEET = (
 )  # 起單建檔沒有的欄
 SHEET_FIELDS = tuple(name for name in FIELDS if name not in _OFF_SHEET)  # 起單建檔上有的欄
 _UF_HEADER = "UF (%)"  # 2026 年起起單建檔上 Upfront / NotePrice (%) 的表頭
-# 起單建檔現在的表頭寫法（讀的欄，備援檔範本用，#613）
-SHEET_HEADERS = tuple(_UF_HEADER if name == UPFRONT_FIELD else name for name in (TDCC_FIELD, *SHEET_FIELDS))
 # 起單建檔的表頭（不分大小寫）→ 欄位；舊的 Upfront / NotePrice (%) 也收
 _HEADERS = {name.casefold(): name for name in (TDCC_FIELD, *SHEET_FIELDS)} | {_UF_HEADER.casefold(): UPFRONT_FIELD}
 _HEADER_ROWS = 5  # 表頭在前幾列找

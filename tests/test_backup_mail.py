@@ -1,5 +1,5 @@
-"""備援的寄信草稿（#617、ADR 0035）：不連資料庫，商品資料讀核對結果檔「回填後」，FC 與信箱讀備援檔，
-風險等級的波動率讀價格檔資料夾裡交易日那一份（#682）。
+"""備援的寄信草稿（#617、ADR 0035）：不連資料庫，商品資料讀核對結果檔「回填後」，FC 讀核對結果檔同一個批次資料夾
+裡存下來的交易明細（#683），信箱讀備援檔，風險等級的波動率讀價格檔資料夾裡交易日那一份（#682）。
 
 - 寄信條件、收件人與副本規則、範本填值、結果清單和正式視窗同一份（`mail_drafts.draft_from`），草稿用假的建立器。
 - 信箱分頁沒有固定副本、FC 名字對不到、核對結果檔沒有這檔時，原因寫進結果清單，其他檔照常。
@@ -20,12 +20,13 @@ import openpyxl
 import pytest
 
 import price_synth
-from backup_synth import person, rating, write_backup
+from backup_synth import ORDER_LINES, person, rating, write_backup, write_pasted
 from db_synth import inventory, price, seed_mailbox, seed_observable, seed_products, trade, write_daily
 from order_synth import A, B, sheet_line
 from sp_workflow import backup_mail
 from sp_workflow.backup_book import MAILBOX_SHEET, read_backup
 from sp_workflow.backup_mail import NO_FIXED_CC, NOT_IN_RESULT, REPEATED_IN_RESULT, create_backup_drafts
+from sp_workflow.backup_paste import TRADE_FILE, files_in, read_pasted
 from sp_workflow.backup_source import risk_of
 from sp_workflow.check_source import IssuerCodes, RatingColumns, condition_row
 from sp_workflow.daily_import import import_daily
@@ -134,10 +135,18 @@ def prices_of(backup: Path) -> Path:
     return folder
 
 
+def backup_with(path: Path, *, trades=(), order_lines=ORDER_LINES, **kw) -> Path:
+    """備援檔（信箱、評等）；同一個資料夾存貼上的交易明細與起單建檔（同核對頁載入預覽存進批次資料夾，#683）。"""
+    write_pasted(path.parent, trades=trades, order_lines=order_lines)
+    return write_backup(path, **kw)
+
+
 def run(text: str, root: Path, out: Path, result: Path, backup: Path, prices: Path | None = None):
+    """同視窗：交易明細、起單建檔讀核對結果檔那個資料夾裡存下來的兩份。"""
     drafter = FakeDrafter()
     folder = prices_of(backup) if prices is None else prices
-    receipt = create_backup_drafts(text, root, out, result, backup, folder, PATHS, drafter=drafter, now=NOW)
+    pasted = files_in(result.parent)
+    receipt = create_backup_drafts(text, root, out, result, backup, pasted, folder, PATHS, drafter=drafter, now=NOW)
     return receipt, drafter
 
 
@@ -146,9 +155,9 @@ def source_sheet(receipt) -> list[tuple]:
 
 
 def test_drafts_read_the_result_file_and_the_backup(tmp_path: Path, root: Path, out: Path) -> None:
-    """商品欄位與分公司讀「回填後」、FC1／FC2 讀交易明細、收件人與固定副本讀信箱分頁；範本用內建的。"""
+    """商品欄位與分公司讀「回填後」、FC1／FC2 讀存下來的交易明細、收件人與固定副本讀信箱分頁；範本用內建的。"""
     trades = [trade(A, "Amy", "北區", 300000, fc2="Ben"), trade(A, "PB", "南區", 100000, number=None)]
-    backup = write_backup(tmp_path / "備援檔.xlsx", trades=trades, people=PEOPLE, ratings=RATINGS)
+    backup = backup_with(tmp_path / "備援檔.xlsx", trades=trades, people=PEOPLE, ratings=RATINGS)
     result = write_result(tmp_path / "核對結果.xlsx", [result_line(A)])
     folder = passed_folder(root, A)
 
@@ -172,10 +181,12 @@ def test_drafts_read_the_result_file_and_the_backup(tmp_path: Path, root: Path, 
     level = risk_of(A, draft.template_product, TRADE_DAY, prices, book.ratings, load_import_config(PATHS))
     assert level.level and draft.risk_level == level.level, "風險等級用核對時同一個算法重算（交易日那份價格檔）"
     assert receipt.last_import is None
-    assert source_sheet(receipt)[0] == ("備援檔", "備援檔.xlsx") and source_sheet(receipt)[2] == (
-        "核對結果檔",
-        "核對結果.xlsx",
-    )
+    sources = dict(source_sheet(receipt))
+    assert (sources["備援檔"], sources["核對結果檔"]) == ("備援檔.xlsx", "核對結果.xlsx")
+    pasted = read_pasted(*files_in(tmp_path))
+    assert [(sources[what], sources[f"{what} SHA-256"]) for what in ("交易明細檔", "起單建檔檔")] == [
+        (path.name, digest) for path, digest in pasted.digests
+    ]
 
 
 def test_reasons_go_to_the_list_and_other_products_carry_on(tmp_path: Path, root: Path, out: Path) -> None:
@@ -188,7 +199,7 @@ def test_reasons_go_to_the_list_and_other_products_carry_on(tmp_path: Path, root
         trade(d, "Amy", "北區", 1),
         trade(f, "Amy", "北區", 1, product="Range Accrual"),
     ]
-    backup = write_backup(tmp_path / "備援檔.xlsx", trades=trades, people=PEOPLE, ratings=RATINGS)
+    backup = backup_with(tmp_path / "備援檔.xlsx", trades=trades, people=PEOPLE, ratings=RATINGS)
     rows = [result_line(A), result_line(C), result_line(d), result_line(d, **{"K(%)": 75}), result_line(e)]
     result = write_result(tmp_path / "核對結果.xlsx", rows)
     for tdcc in (A, B, C, d, e):
@@ -201,7 +212,7 @@ def test_reasons_go_to_the_list_and_other_products_carry_on(tmp_path: Path, root
     assert reasons[B] == (PENDING, NOT_IN_RESULT)
     assert reasons[C] == (PENDING, "名字對不到信箱：Zoe")
     assert reasons[d] == (PENDING, REPEATED_IN_RESULT)
-    assert reasons[e] == (PENDING, "備援檔的「交易明細」沒有這檔")
+    assert reasons[e] == (PENDING, "貼上的「交易明細」沒有這檔")
     assert reasons[f][0] == PENDING and reasons[f][1].startswith("不支援的商品類型：Range Accrual")
     assert [d.tdcc for d in drafter.drafts] == [A]
     listed = list(openpyxl.load_workbook(receipt.list_path).active.iter_rows(min_row=2, values_only=True))
@@ -211,7 +222,7 @@ def test_reasons_go_to_the_list_and_other_products_carry_on(tmp_path: Path, root
 def test_blocked_and_cancelled_trade_rows_are_reasons(tmp_path: Path, root: Path, out: Path) -> None:
     """交易明細這檔被擋下（金額沒有值）或列都已取消：沒有 FC，原因分別寫出來（同核對）。"""
     trades = [{**trade(A, "Amy", "北區", 1), "備註": "Cancel"}, {**trade(B, "Amy", "北區", 1), "金額": None}]
-    backup = write_backup(tmp_path / "備援檔.xlsx", trades=trades, people=PEOPLE, ratings=RATINGS)
+    backup = backup_with(tmp_path / "備援檔.xlsx", trades=trades, people=PEOPLE, ratings=RATINGS)
     result = write_result(tmp_path / "核對結果.xlsx", [result_line(A), result_line(B)])
     for tdcc in (A, B):
         passed_folder(root, tdcc)
@@ -219,14 +230,14 @@ def test_blocked_and_cancelled_trade_rows_are_reasons(tmp_path: Path, root: Path
     receipt, drafter = run(f"{A} {B}", root, out, result, backup)
 
     reasons = {o.tdcc: (o.status, o.reason) for o in receipt.outcomes}
-    assert reasons[A] == (PENDING, "備援檔的「交易明細」這檔的列都已取消")
-    assert reasons[B][0] == PENDING and reasons[B][1].startswith("備援檔的「交易明細」這檔有問題：")
+    assert reasons[A] == (PENDING, "貼上的「交易明細」這檔的列都已取消")
+    assert reasons[B][0] == PENDING and reasons[B][1].startswith("貼上的「交易明細」這檔有問題：")
     assert "金額" in reasons[B][1] and drafter.drafts == []
 
 
 def test_a_file_changed_while_reading_stops_the_batch(tmp_path: Path, root: Path, out: Path, monkeypatch) -> None:
     """同核對：備援檔、核對結果檔讀前讀後的 SHA-256 不同（讀的時候被改過）就整批不做。"""
-    backup = write_backup(tmp_path / "備援檔.xlsx", trades=[trade(A, "Amy", "北區", 1)], people=PEOPLE)
+    backup = backup_with(tmp_path / "備援檔.xlsx", trades=[trade(A, "Amy", "北區", 1)], people=PEOPLE)
     result = write_result(tmp_path / "核對結果.xlsx", [result_line(A)])
     passed_folder(root, A)
     for changed in (backup, result):
@@ -248,7 +259,7 @@ def test_a_file_changed_while_reading_stops_the_batch(tmp_path: Path, root: Path
 def test_without_a_fixed_cc_every_product_waits_with_the_reason(tmp_path: Path, root: Path, out: Path) -> None:
     """信箱分頁沒有固定副本：每一檔待處理、原因寫進結果清單（其他原因照列），不建任何草稿；略過的信箱列寫在資料來源頁。"""
     people = [person("Amy", "amy@example.com", "FC"), person("Pat", "不是信箱", "PM", "是")]
-    backup = write_backup(tmp_path / "備援檔.xlsx", trades=[trade(A, "Amy", "北區", 1)], people=people)
+    backup = backup_with(tmp_path / "備援檔.xlsx", trades=[trade(A, "Amy", "北區", 1)], people=people)
     result = write_result(tmp_path / "核對結果.xlsx", [result_line(A)])
     passed_folder(root, A)
 
@@ -256,7 +267,7 @@ def test_without_a_fixed_cc_every_product_waits_with_the_reason(tmp_path: Path, 
 
     assert [(o.status, o.reason) for o in receipt.outcomes] == [
         (PENDING, NO_FIXED_CC),
-        (PENDING, f"{NOT_IN_RESULT}；備援檔的「交易明細」沒有這檔；根目錄底下找不到商品資料夾；{NO_FIXED_CC}"),
+        (PENDING, f"{NOT_IN_RESULT}；貼上的「交易明細」沒有這檔；根目錄底下找不到商品資料夾；{NO_FIXED_CC}"),
     ]
     assert drafter.drafts == [] and receipt.list_path.exists()
     skipped = [value for key, value in source_sheet(receipt) if key == "信箱分頁略過"]
@@ -264,24 +275,19 @@ def test_without_a_fixed_cc_every_product_waits_with_the_reason(tmp_path: Path, 
 
 
 def test_terms_missing_from_the_result_file_come_from_the_order_sheet(tmp_path: Path, root: Path, out: Path) -> None:
-    """DACN 的配息門檻不在「回填後」：取備援檔起單建檔排出的值（同核對）；起單建檔沒有這檔時寫出缺的欄。"""
+    """DACN 的配息門檻不在「回填後」：取貼上的起單建檔排出的值（同核對）；起單建檔沒有這檔時寫出缺的欄。"""
     dacn = {"Product": "DACN"}
-    with_order = write_backup(
-        tmp_path / "有起單.xlsx",
-        trades=[trade(A, "Amy", "北區", 1, product="DACN")],
-        order_lines=[sheet_line(A, {"Product": "DACN"})],
-        people=PEOPLE,
-        ratings=RATINGS,
-    )
-    without_order = write_backup(
-        tmp_path / "沒起單.xlsx", trades=[trade(A, "Amy", "北區", 1, product="DACN")], order_lines=[], people=PEOPLE
-    )
-    result = write_result(tmp_path / "核對結果.xlsx", [result_line(A, **dacn)])
+    trades = [trade(A, "Amy", "北區", 1, product="DACN")]
+    backup = write_backup(tmp_path / "備援檔.xlsx", people=PEOPLE, ratings=RATINGS)
+    results = []
+    for name, lines in (("有起單", [sheet_line(A, {"Product": "DACN"})]), ("沒起單", [sheet_line(B)])):
+        write_pasted(tmp_path / name, trades=trades, order_lines=lines)  # 兩個批次資料夾
+        results.append(write_result(tmp_path / name / "核對結果.xlsx", [result_line(A, **dacn)]))
     passed_folder(root, A)
 
-    drafted, _ = run(A, root, out, result, with_order)
+    drafted, _ = run(A, root, out, results[0], backup)
     (out / "第二次").mkdir()
-    waiting, _ = run(A, root, out / "第二次", result, without_order)
+    waiting, _ = run(A, root, out / "第二次", results[1], backup)
 
     assert drafted.outcomes[0].status == DRAFTED, drafted.outcomes[0].reason
     assert waiting.outcomes[0].status == PENDING
@@ -289,8 +295,11 @@ def test_terms_missing_from_the_result_file_come_from_the_order_sheet(tmp_path: 
 
 
 def test_unusable_files_stop_the_batch_naming_only_the_file(tmp_path: Path, root: Path, out: Path) -> None:
-    backup = write_backup(tmp_path / "備援檔.xlsx", people=PEOPLE)
+    backup = backup_with(tmp_path / "備援檔.xlsx", trades=[trade(A, "Amy", "北區", 1)], people=PEOPLE)
     result = write_result(tmp_path / "核對結果.xlsx", [result_line(A)])
+    elsewhere = tmp_path / "別的資料夾"
+    elsewhere.mkdir()
+    unpasted = write_result(elsewhere / "核對結果.xlsx", [result_line(A)])
     other = write_result(tmp_path / "別的.xlsx", [result_line(A)], title="工作表1")
     (tmp_path / "壞.xlsx").write_text("不是 Excel", encoding="utf-8")
     missing = write_backup(tmp_path / "缺頁.xlsx", drop=[MAILBOX_SHEET])
@@ -299,6 +308,7 @@ def test_unusable_files_stop_the_batch_naming_only_the_file(tmp_path: Path, root
         (result, missing, f"缺少分頁：{MAILBOX_SHEET}"),
         (tmp_path / "沒有.xlsx", backup, "找不到核對結果檔 沒有.xlsx"),
         (other, backup, "別的.xlsx 的第一張工作表是「工作表1」不是「回填後」"),
+        (unpasted, backup, f"讀不到交易明細檔 {TRADE_FILE}"),
     ]
     for result_path, backup_path, what in cases:
         with pytest.raises(MailDraftError, match=re.escape(what)) as caught:
@@ -333,7 +343,7 @@ def test_database_and_backup_build_the_same_drafts(pg, tmp_path: Path, root: Pat
         inventory(C, [("北區", 1)]),
     ]
     prices = [price("AAA UW"), price("BBB UN", 50.0)]
-    backup = write_backup(tmp_path / "備援檔.xlsx", trades=trades, people=PEOPLE, ratings=RATINGS)
+    backup = backup_with(tmp_path / "備援檔.xlsx", trades=trades, people=PEOPLE, ratings=RATINGS)
     book, config, folder = read_backup(backup), load_import_config(PATHS), PriceFolder(prices_of(backup))
     seed_mailbox(pg)
     import_daily(write_daily(tmp_path / "每日更新.xlsx", trades, prices), pg)

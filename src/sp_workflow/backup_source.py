@@ -1,16 +1,17 @@
-"""備援核對的條件來源（#614、ADR 0035、路線圖 #611）：從備援檔與價格檔在記憶體裡算出核對條件，不連資料庫、
-不 import `psycopg`。
+"""備援核對的條件來源（#614、ADR 0035、路線圖 #611）：從備援檔、貼上的交易明細與起單建檔、價格檔在記憶體裡算出
+核對條件，不連資料庫、不 import `psycopg`。
 
 `BackupSource` 是 `fcn_checker.panel_workflow.DatabaseSource` 的另一個實作，`fcn-batch --backup` 用它：
-- `conditions`：依 PDF 檔名的 TDCC，從備援檔（`backup_book.read_backup`，#613）與價格檔資料夾（`price_files`，#682）
-  排出 `ConditionSource`，列與欄同資料庫來源（`check_source.conditions`）；來源名稱「備援檔」，核對結果檔檔名開頭
-  `參考條件表_備援`，核對紀錄的來源記備援檔與用到的每一份價格檔的檔名與 sha256。
+- `conditions`：依 PDF 檔名的 TDCC，從備援檔（信箱、評等：`backup_book.read_backup`，#613）、貼上存下來的交易明細檔與
+  起單建檔檔（`backup_paste.read_pasted`，#683）與價格檔資料夾（`price_files`，#682）排出 `ConditionSource`，列與欄同
+  資料庫來源（`check_source.conditions`）；來源名稱「備援檔」，核對結果檔檔名開頭 `參考條件表_備援`，核對紀錄的來源記
+  備援檔、兩份貼上檔與用到的每一份價格檔的檔名與 sha256。
 - `write_back`：什麼都不寫（`NO_WRITE_BACK`）；資料庫仍是唯一的正式紀錄，使用者回來後照平常流程重跑。
 
 每一檔走和資料庫一樣的路，規則與公式都呼叫現有的，不複製：
 1. 商品條件：起單建檔那一列照起單資料匯入的規則（`product_terms.import_columns`：商品規則、必填欄、Strike date、
    單位面額預設、UF 換算），排成資料庫商品條件的欄。
-2. 核對條件：`check_terms.calculate`（進場價、執行價、下限價、KO 價、分公司配置、交叉比對），交易明細取備援檔的
+2. 核對條件：`check_terms.calculate`（進場價、執行價、下限價、KO 價、分公司配置、交叉比對），交易明細取貼上的
    交易明細（取消的列不算，同每日匯入），沒有放行過的差異（備援核對不做放行）。股價讀價格檔（#682，使用者 2026-12-11
    定案的取價規則）：
    - 期初價格是收盤價、開盤價：從 Strike date 的下一天往後找第一份存在的價格檔（通常是隔一個營業日），取昨日收盤價
@@ -28,13 +29,13 @@
    風險等級待算的那幾檔，原因寫進條件來源的補充說明（`ConditionSource.notes`，#615），核對頁與 `fcn-batch` 照原樣顯示：
    備援核對沒有進度、人工維護畫面可以查原因。
 
-表上沒有列的原因（`absent`；那一份不核對、需人工覆核、不能人工放行，同資料庫來源）：備援檔的起單建檔沒有這檔、
+表上沒有列的原因（`absent`；那一份不核對、需人工覆核、不能人工放行，同資料庫來源）：貼上的起單建檔沒有這檔、
 起單建檔有問題（缺必填欄、同一檔好幾列…）、交易明細沒有這檔或這檔的交易列有問題、價格檔取不到價格（找不到檔、
 日期不符、缺代碼、值衝突、價格空白）、核對條件不是「完成」（交叉比對有差異、假日表…）。
 
 回填通用（#616）：`fill_generic` 以 TDCC 從核對結果檔「回填後」回填 ELN 通用回補格式（`generic_backfill`，
 `ResultFileValues`），每格的決策和正式視窗同一份。核對結果檔沒有 Strike date，明日開盤價的 Strike date 照起單資料匯入的
-規則從備援檔的起單建檔算（`later_strikes`，同 `order_terms.orders_from`）。
+規則從貼上存下來的起單建檔算（`later_strikes`，同 `order_terms.orders_from`；#683）。
 """
 
 from __future__ import annotations
@@ -48,6 +49,7 @@ from typing import TYPE_CHECKING
 from fcn_checker.condition_source import ConditionSource
 from fcn_checker.orders.reference import Table
 from sp_workflow.backup_book import BackupBook, BackupBookError, read_backup
+from sp_workflow.backup_paste import ORDERS, TRADES, Pasted, PasteError, read_orders_file, read_pasted
 from sp_workflow.check_source import IssuerCodes, RatingColumns, condition_row
 from sp_workflow.check_terms import (
     CHECK_TRADE_COLUMNS,
@@ -79,11 +81,13 @@ if TYPE_CHECKING:
     from fcn_checker.saving import SaveReceipt
 
 NO_WRITE_BACK = "備援核對不寫回資料庫"
+FIX_PASTE = "改好後重新貼上、重新載入預覽"  # 貼上的資料有問題時怎麼辦
 _NEXT_DAY = dt.timedelta(days=1)  # 價格當成 Strike date 下一天的股價檔交給 `calculate`（每一列的日期已核對過）
 
 
 def conditions(
     book: BackupBook,
+    pasted: Pasted,
     prices: PriceFolder,
     tdccs: Sequence[str],
     fmt: ReferenceFormat,
@@ -91,15 +95,17 @@ def conditions(
     *,
     digest: str,
 ) -> ConditionSource:
-    """依 TDCC 從備援檔與價格檔排出核對條件（每檔一列，欄位照匯入格式；不寫檔），連同沒有列的 TDCC → 原因。
+    """依 TDCC 從備援檔、貼上的交易明細與起單建檔、價格檔排出核對條件（每檔一列，欄位照匯入格式；不寫檔），
+    連同沒有列的 TDCC → 原因。
 
-    `digest` 是讀備援檔之前取的 sha256（核對紀錄的憑證）；用到的價格檔記在 `prices.used`。"""
+    `digest` 是讀備援檔之前取的 sha256（核對紀錄的憑證）；貼上的兩份檔的 sha256 在 `pasted.digests`；用到的價格檔記在
+    `prices.used`。"""
     codes = list(dict.fromkeys(tdccs))
-    orders = orders_from(codes, book.orders, book.path, config.issuer_prefixes, config.calendar)
+    orders = orders_from(codes, pasted.orders, pasted.order_file, config.issuer_prefixes, config.calendar)
     ratings = RatingColumns(book.ratings, IssuerCodes.of(config.issuer_prefixes, fmt))
     rows, absent, notes = [], {}, []
     for row in orders:
-        found = _stored(row, book, prices, config)
+        found = _stored(row, pasted, prices, config)
         if isinstance(found, str):
             absent[row.tdcc] = found
             continue
@@ -108,7 +114,9 @@ def conditions(
         if risk.status == PENDING:
             notes.append(pending_note(row.tdcc, risk.reason))
     table = Table.of(fmt, rows)
-    return ConditionSource.from_backup(fmt, table, absent, book.path, digest, notes, price_files=prices.used)
+    return ConditionSource.from_backup(
+        fmt, table, absent, book.path, digest, notes, price_files=prices.used, pasted_files=pasted.digests
+    )
 
 
 def pending_note(tdcc: str, reason: str) -> str:
@@ -116,21 +124,21 @@ def pending_note(tdcc: str, reason: str) -> str:
     return f"{tdcc} 風險等級待算（RR 轉人工覆核）：{reason}；備援檔或價格檔補齊後重新載入預覽"
 
 
-def _stored(row: OrderRow, book: BackupBook, prices: PriceFolder, config: ImportConfig) -> Stored | str:
+def _stored(row: OrderRow, pasted: Pasted, prices: PriceFolder, config: ImportConfig) -> Stored | str:
     """一檔 → 排列用的商品（同資料庫讀到的 `Stored`：沒有鎖住、沒有 ISIN、比價日）；不能核對時回傳原因。"""
     tdcc = row.tdcc
     if row.status is NOT_FOUND:
-        return "備援檔的「起單建檔」沒有這檔，不核對"
+        return f"貼上的「{ORDERS}」沒有這檔，不核對"
     if not row.found:  # 同一檔好幾列（#680）
-        return f"備援檔的「起單建檔」這檔有問題：{describe(row.notes)}；改好備援檔再核對"
+        return f"貼上的「{ORDERS}」這檔有問題：{describe(row.notes)}；{FIX_PASTE}"
     columns, problems = import_columns(row, config)
     if columns is None:
-        return f"備援檔的「起單建檔」這檔有問題：{describe(problems)}；改好備援檔再核對"
-    trades = _trades(tdcc, book)
+        return f"貼上的「{ORDERS}」這檔有問題：{describe(problems)}；{FIX_PASTE}"
+    trades = _trades(tdcc, pasted)
     if isinstance(trades, str):
         return trades
     product = terms_of(tdcc, columns)
-    next_open = is_next_open(book.orders[tdcc][0][1].get(PRICING_FIELD))  # 讀得到的這檔只有一列（#680）
+    next_open = is_next_open(pasted.orders[tdcc][0][1].get(PRICING_FIELD))  # 讀得到的這檔只有一列（#680）
     found = _prices(product, next_open, prices)
     if isinstance(found, str):
         return found
@@ -138,7 +146,7 @@ def _stored(row: OrderRow, book: BackupBook, prices: PriceFolder, config: Import
     calc = calculate(product, trades, price_dates, quotes, (), config.calendar)
     if calc.status != DONE:
         why = f"（{calc.reason}）" if calc.reason else ""
-        return f"從備援檔算的核對條件不是「{DONE}」：{calc.status}{why}；改好備援檔或價格檔再核對"
+        return f"備援算出的核對條件不是「{DONE}」：{calc.status}{why}；改好貼上的資料或價格檔再核對"
     return Stored(
         tdcc=tdcc,
         columns=columns,
@@ -153,16 +161,16 @@ def _stored(row: OrderRow, book: BackupBook, prices: PriceFolder, config: Import
     )
 
 
-def _trades(tdcc: str, book: BackupBook) -> list[TradeRow] | str:
-    """備援檔交易明細裡這檔的交易列（取消的不算，同每日匯入）；沒有或有問題時回傳原因。"""
-    daily = book.daily
+def _trades(tdcc: str, pasted: Pasted) -> list[TradeRow] | str:
+    """貼上的交易明細裡這檔的交易列（取消的不算，同每日匯入）；沒有或有問題時回傳原因。"""
+    daily = pasted.daily
     blocked = [line.detail for line in daily.blocked if line.tdcc == tdcc]
     if blocked:
-        return f"備援檔的「交易明細」這檔有問題：{'；'.join(blocked)}；改好備援檔再核對"
+        return f"貼上的「{TRADES}」這檔有問題：{'；'.join(blocked)}；{FIX_PASTE}"
     found = daily.trades.get(tdcc)
     if not found:
         why = "這檔的列都已取消" if daily.fcn_tdccs.get(tdcc) is False else "沒有這檔"
-        return f"備援檔的「交易明細」{why}，不核對"
+        return f"貼上的「{TRADES}」{why}，不核對"
     return [TradeRow(*(trade[column] for column in CHECK_TRADE_COLUMNS)) for trade in found]
 
 
@@ -246,13 +254,16 @@ def _in_file(reason: str, day: dt.date) -> str:
 
 
 class BackupSource:
-    """`fcn_checker.panel_workflow.DatabaseSource` 的備援實作（#614）：條件從備援檔與價格檔算，不連資料庫、不寫回。
+    """`fcn_checker.panel_workflow.DatabaseSource` 的備援實作（#614）：條件從備援檔、貼上的兩份檔與價格檔算，
+    不連資料庫、不寫回。
 
-    `book` 是備援檔；`prices` 是價格檔資料夾（#682）；`paths` 是設定檔位置（審查標準、參考條件表格式、上手編號對照、
-    交易所假日表、風險等級設定）。"""
+    `book` 是備援檔（信箱、評等）；`trades`、`orders` 是貼上存下來的交易明細檔與起單建檔檔（#683）；`prices` 是
+    價格檔資料夾（#682）；`paths` 是設定檔位置（審查標準、參考條件表格式、上手編號對照、交易所假日表、風險等級設定）。"""
 
-    def __init__(self, book: Path, prices: Path, paths: ConfigPaths) -> None:
+    def __init__(self, book: Path, trades: Path, orders: Path, prices: Path, paths: ConfigPaths) -> None:
         self.book = Path(book)
+        self.trades = Path(trades)
+        self.orders = Path(orders)
         self.prices = Path(prices)
         self.paths = paths
 
@@ -261,20 +272,24 @@ class BackupSource:
         from fcn_checker.ingestion import IngestionError
 
         tdccs = [code for code in (file_code(Path(p)) for p in term_sheets) if code]
+        reading = self.book
         try:
             config = load_import_config(self.paths)
             digest = sha256_file(self.book)
             book = read_backup(self.book)
             if sha256_file(self.book) != digest:
                 raise IngestionError("source_changed", "讀取期間備援檔已變更，請重新載入預覽。")
+            reading = self.trades
+            pasted = read_pasted(self.trades, self.orders)
         except (BackupBookError, ImportConfigError) as exc:
             raise IngestionError("backup_unavailable", f"從備援檔讀核對條件失敗：{exc}") from exc
+        except PasteError as exc:
+            raise IngestionError("backup_unavailable", f"讀貼上的交易明細、起單建檔失敗：{exc}") from exc
         except OSError as exc:
             why = exc.strerror or type(exc).__name__  # 只寫檔名與原因，不印完整路徑
-            raise IngestionError(
-                "backup_unavailable", f"從備援檔讀核對條件失敗：讀不到 {self.book.name}（{why}）"
-            ) from exc
-        return conditions(book, PriceFolder(self.prices), tdccs, fmt, config, digest=digest)
+            name = Path(exc.filename).name if exc.filename else reading.name
+            raise IngestionError("backup_unavailable", f"從備援檔讀核對條件失敗：讀不到 {name}（{why}）") from exc
+        return conditions(book, pasted, PriceFolder(self.prices), tdccs, fmt, config, digest=digest)
 
     def write_back(self, batch: BatchOutcome, receipt: SaveReceipt) -> str:
         """備援核對不寫資料庫（ADR 0035）：什麼都不做，回一句給作業人員看的話。"""
@@ -284,39 +299,42 @@ class BackupSource:
 # ---------- 回填通用（#616） ----------
 
 
-def later_strikes(book: BackupBook, config: ImportConfig) -> dict[str, dt.date | None]:
-    """備援檔起單建檔裡每一檔 → Strike date 和 Trade date 不同時（明日開盤價，#598）的 Strike date，其他 None；
-    同資料庫的判斷（`generic_backfill._later_strike`）。Strike date 照起單資料匯入的規則算（`order_terms.orders_from`：
-    交易所假日表）；算不出來（Trade date 空白、同一檔好幾列、假日表沒涵蓋）的那一檔不在結果裡（看不出是不是明日開盤價）。"""
+def later_strikes(
+    orders: Mapping[str, list[tuple[int, dict[str, object]]]], order_file: Path, config: ImportConfig
+) -> dict[str, dt.date | None]:
+    """貼上的起單建檔（原始格子，#683）裡每一檔 → Strike date 和 Trade date 不同時（明日開盤價，#598）的 Strike date，
+    其他 None；同資料庫的判斷（`generic_backfill._later_strike`）。Strike date 照起單資料匯入的規則算
+    （`order_terms.orders_from`：交易所假日表）；算不出來（Trade date 空白、同一檔好幾列、假日表沒涵蓋）的那一檔
+    不在結果裡（看不出是不是明日開盤價）。"""
     out: dict[str, dt.date | None] = {}
-    for row in book.order_rows(config.issuer_prefixes, config.calendar):
+    for row in orders_from(tuple(orders), orders, order_file, config.issuer_prefixes, config.calendar):
         strike, trade = row.values.get(STRIKE_FIELD), row.values.get(TRADE_FIELD)
         if isinstance(strike, dt.date) and isinstance(trade, dt.date):
             out[row.tdcc] = strike if strike != trade else None
     return out
 
 
-def fill_generic(source: Path, result: Path, backup: Path, target: Path, paths: ConfigPaths) -> GenericReceipt:
+def fill_generic(source: Path, result: Path, orders: Path, target: Path, paths: ConfigPaths) -> GenericReceipt:
     """回填通用，不連資料庫（#616、ADR 0035）：ELN 通用回補格式 `source` 以 TDCC 從核對結果檔 `result` 的「回填後」
-    回填，寫到 `target`；明日開盤價看備援檔 `backup` 的起單建檔。設定檔、備援檔或核對結果檔讀不了時整份不處理
-    （`GenericBackfillError`）。"""
+    回填，寫到 `target`；明日開盤價看貼上存下來的起單建檔檔 `orders`（#683）。設定檔、起單建檔檔或核對結果檔讀不了時
+    整份不處理（`GenericBackfillError`）。"""
     from fcn_checker.config import load_reference_format
     from fcn_checker.ingestion import IngestionError
 
     try:
         fmt = load_reference_format(paths.reference_format)
         config = load_import_config(paths)
-        book = read_backup(backup)
+        cells, _digest = read_orders_file(orders)
     except IngestionError as exc:
         raise GenericBackfillError(f"{str(exc).splitlines()[0]}，整份不處理") from exc
-    except BackupBookError as exc:
-        raise GenericBackfillError(f"{book_problem(exc, backup)}，整份不處理") from exc
+    except PasteError as exc:
+        raise GenericBackfillError(f"{exc}，整份不處理") from exc
     except ImportConfigError as exc:
         raise GenericBackfillError(f"{exc}，整份不處理") from exc
     except OSError as exc:
         why = exc.strerror or type(exc).__name__  # 只寫檔名與原因，不印完整路徑
-        raise GenericBackfillError(f"讀不到備援檔 {backup.name}（{why}），整份不處理") from exc
-    return backfill(ResultFileValues(result, fmt, later_strikes(book, config)), source, target, fmt)
+        raise GenericBackfillError(f"讀不到起單建檔檔 {orders.name}（{why}），整份不處理") from exc
+    return backfill(ResultFileValues(result, fmt, later_strikes(cells, orders, config)), source, target, fmt)
 
 
 def book_problem(exc: BackupBookError, backup: Path) -> str:
