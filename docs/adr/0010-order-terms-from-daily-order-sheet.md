@@ -16,7 +16,7 @@
 - **頁面名稱**：分頁已經跟 Order 沒有關係，「2 Order 條件」改名為「2 起單資料」（畫面文字與文件；程式內部名稱與資料庫的值 `Order` 不改）。
 - **來源**：「2 起單資料」改成作業人員選一份起單建檔，只讀這一份；貼的 TDCC 不在這份裡就標「找不到」。只讀、不修改。
 - **讀法**：欄位依表頭文字對（不分大小寫、不看位置）。`UF (%)` 那欄放的是價格（舊表頭 `Upfront / NotePrice (%)`），寫進資料庫時 UF = 100 − 價格。選項不分大小寫；認不得的值留空、標紅並寫出讀到的值，不猜值。沒有資料庫欄位的欄（No.、Observation Frequency、OTC、Funding Spread、Effective Date Offset、起單FC）不讀。選到的檔不是每日起單建檔（好幾張工作表、找不到表頭、少欄）時整批不開始。
-- **重複列**：同一檔 TDCC 有好幾列，內容一樣就用；不同的欄留空並寫出各列的值，作業人員在畫面上填好才可以匯入（正確是空白時改起單建檔後重讀）。
+- **重複列**：~~同一檔 TDCC 有好幾列，內容一樣就用；不同的欄留空並寫出各列的值，作業人員在畫面上填好才可以匯入。~~ 2026-12-11 改（#680，使用者決定）：同一檔只能有一列，有好幾列時（內容一樣也算）這檔待確認、寫出列號，不能匯入，改好起單建檔後重讀。真實起單建檔很少出現，出現時各列內容都不同，是打錯，不該由程式合併。
 - **上手**：依 TDCC 前三碼查上手編號對照（`config/issuer_prefixes.toml`），和核對共用一份。
 - **承作金額**：起單建檔沒有，畫面拿掉；資料庫 `order_amount` 不再寫入，金額以交易明細為準。ADR 0006「交易明細與 Order 的金額不一致標待確認」因此不做。
 - **不再匯出 Excel**：只剩「匯入資料庫」；ADR 0009 的確認畫面（標紅、標黃、帶入資料庫的值、鎖住範圍、人工修改紀錄）照舊。匯入紀錄的 `source_mail` 欄改寫起單建檔檔名與列號。
@@ -45,7 +45,7 @@ Every day operators fill `起單建檔_YYYYMMDD.xlsm` in `G:\Bond Data\PM事項\
 - **Page name**: the tab no longer has anything to do with Orders, so "2 Order 條件" is renamed "2 起單資料" (screen text and docs; internal names and the database value `Order` stay).
 - **Source**: on "2 起單資料" the operator picks one daily order sheet and only that file is read; pasted TDCCs missing from it are marked 找不到. The sheet is read-only.
 - **Reading**: columns match by header text (case-insensitive, any position). The `UF (%)` column holds the price (older header `Upfront / NotePrice (%)`), and the database gets UF = 100 − price. Choices ignore case; unknown values stay blank, highlighted red with the value read, never guessed. Columns without a database field (No., Observation Frequency, OTC, Funding Spread, Effective Date Offset, 起單FC) are not read. A file that is not a daily order sheet (several sheets, no header, missing columns) stops the whole batch.
-- **Duplicate rows**: when a TDCC has several rows, identical rows are used; differing fields stay blank with every row's value shown, and the operator must fill them before importing (if blank is right, fix the sheet and read again).
+- **Duplicate rows**: ~~when a TDCC has several rows, identical rows are used; differing fields stay blank with every row's value shown, and the operator must fill them before importing.~~ Changed 2026-12-11 (#680, user decision): a TDCC may have only one row; with several rows (even identical ones) it is 待確認 with the row numbers shown and cannot be imported until the sheet is fixed and read again. Real order sheets rarely have them, and when they do the rows differ: they are typos the program should not merge.
 - **Issuer**: looked up from the TDCC's first three digits in `config/issuer_prefixes.toml`, shared with the checker.
 - **Order amount**: not in the sheet, so it is removed from the screen; `order_amount` is no longer written and amounts come from the trade rows. ADR 0006's amount mismatch check between trade rows and the Order is therefore dropped.
 - **No Excel export**: only "匯入資料庫" remains; ADR 0009's confirmation screen (red, yellow, database fill-in, lock scope, manual-edit log) is unchanged. The import log's `source_mail` column now holds the sheet file name and row numbers.

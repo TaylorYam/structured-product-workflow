@@ -50,7 +50,6 @@ from sp_workflow.product_terms import (
 from sp_workflow.status import CheckTerms, ImportResult, OrderReview
 
 BUILTIN = ConfigPaths.with_fallback(Path(__file__).resolve().parents[1] / "config" / "review_standard.toml")
-CONFLICT = "起單建檔裡這檔有好幾列、這欄不同，要填正確的值（正確是空白的話請改起單建檔後重新讀取）"
 
 
 def draft_of(row: OrderRow, conn=None):
@@ -238,15 +237,6 @@ def test_a_digital_ben_on_the_order_sheet_overrides_the_stored_participation() -
     assert (draft.original["Participation (%)"], draft.values["Participation (%)"]) == (0, 0)
     kept = draft_from(plain_ben, stored(0), CONFIG)  # type: ignore[arg-type]
     assert (kept.original["Participation (%)"], kept.values["Participation (%)"]) == (None, 0)
-
-
-def test_conflicting_duplicate_fields_must_be_filled() -> None:
-    changes = {"Coupon p.a. (%)": None, "BBG Code 3": None}
-    draft = draft_of(order_row(changes=changes, conflicts=("Coupon p.a. (%)", "BBG Code 3")))
-
-    assert problems(draft, CONFIG) == {"BBG Code 3": CONFLICT, "Coupon p.a. (%)": CONFLICT}
-    draft.values.update({"Coupon p.a. (%)": Decimal(13), "BBG Code 3": "CCC UQ"})
-    assert problems(draft, CONFIG) == {}
 
 
 def test_unresolved_strike_date_must_be_filled() -> None:
@@ -601,16 +591,6 @@ def test_reimporting_over_partial_database_terms(pg) -> None:
 
 
 @pytest.mark.db
-def test_conflicting_fields_are_not_filled_from_the_database(pg) -> None:
-    write_batch(pg, [draft_of(order_row(), pg)], CONFIG, user="tester")
-
-    draft = draft_of(order_row(changes={"Coupon p.a. (%)": None}, conflicts=("Coupon p.a. (%)",)), pg)
-
-    assert draft.values["Coupon p.a. (%)"] is None
-    assert problems(draft, CONFIG) == {"Coupon p.a. (%)": CONFLICT}
-
-
-@pytest.mark.db
 def test_an_unresolved_strike_date_is_not_filled_from_the_database(pg) -> None:
     write_batch(pg, [draft_of(order_row(), pg)], CONFIG, user="tester")
     row = dataclasses.replace(order_row(changes={"Strike date": None}), unresolved=frozenset({"Strike date"}))
@@ -623,16 +603,6 @@ def test_an_unresolved_strike_date_is_not_filled_from_the_database(pg) -> None:
         ImportResult.SKIPPED,
         "Strike date：起單建檔算不出來，要填",
     )
-
-
-@pytest.mark.db
-def test_conflicting_fields_stay_blocked_when_the_product_appears_after_reading(pg) -> None:
-    draft = draft_of(order_row(changes={"Coupon p.a. (%)": None}, conflicts=("Coupon p.a. (%)",)), pg)
-    write_batch(pg, [draft_of(order_row(), pg)], CONFIG, user="tester")  # 讀取之後才有人匯入同一檔
-
-    receipt = write_batch(pg, [draft], CONFIG, user="tester")
-
-    assert (receipt.lines[0].result, receipt.lines[0].detail) == (ImportResult.SKIPPED, f"Coupon p.a. (%)：{CONFLICT}")
 
 
 @pytest.mark.db

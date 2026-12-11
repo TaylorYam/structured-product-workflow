@@ -203,24 +203,6 @@ def test_a_field_with_a_reading_problem_stays_red_even_when_it_differs_from_the_
     assert not any(isinstance(widget, ttk.Button) for widget in row.widgets), "沒有「用資料庫的值」（#558）"
 
 
-def test_conflicting_duplicate_fields_are_red_until_filled(master, tmp_path: Path) -> None:
-    row = order_row(
-        "029199990001",
-        {"Coupon p.a. (%)": None},
-        notes={"Coupon p.a. (%)": "這檔有 2 列，這欄不同：第 3 列「12.5」、第 4 列「13」；請填正確的值"},
-        conflicts=("Coupon p.a. (%)",),
-    )
-    window = order_window(master, tmp_path, row)
-    field = window.orders.editor.rows["Coupon p.a. (%)"]
-
-    assert table_rows(window.orders) == [("029199990001", OrderReview.BLOCKED)]
-    assert field.label.cget("background") == PROBLEM_BG and "好幾列" in field.note.cget("text")
-
-    type_into(window.orders.editor, "Coupon p.a. (%)", "13")
-
-    assert table_rows(window.orders) == [("029199990001", OrderReview.TO_CHECK)]
-
-
 def test_leaving_another_field_keeps_a_cleared_strike_date(master, tmp_path: Path) -> None:
     window = order_window(master, tmp_path, order_row("029199990001"))
     editor = window.orders.editor

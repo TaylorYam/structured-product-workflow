@@ -24,7 +24,7 @@
    備援核對沒有進度、人工維護畫面可以查原因。
 
 表上沒有列的原因（`absent`；那一份不核對、需人工覆核、不能人工放行，同資料庫來源）：備援檔的起單建檔沒有這檔、
-起單建檔有問題（缺必填欄、好幾列不同…）、交易明細沒有這檔或這檔的交易列有問題、明日開盤價取不到開盤價、
+起單建檔有問題（缺必填欄、同一檔好幾列…）、交易明細沒有這檔或這檔的交易列有問題、明日開盤價取不到開盤價、
 BBG_DATA 的取價日沒有晚於 Strike date（貼成交易當天取價的；提示在這份備援檔貼交易日隔天取價的 BBG_DATA）、
 核對條件不是「完成」（交叉比對有差異、缺股價…）。
 
@@ -49,7 +49,7 @@ from sp_workflow.check_terms import CHECK_TRADE_COLUMNS, DONE, WAIT_PRICES, Quot
 from sp_workflow.file_tools import sha256_file
 from sp_workflow.generic_backfill import GenericBackfillError, GenericReceipt, ResultFileValues, backfill
 from sp_workflow.import_config import ImportConfig, ImportConfigError, load_import_config
-from sp_workflow.order_terms import OrderRow, describe, is_next_open, orders_from
+from sp_workflow.order_terms import NOT_FOUND, OrderRow, describe, is_next_open, orders_from
 from sp_workflow.product_record import PRICING_FIELD, STRIKE_FIELD, TRADE_FIELD
 from sp_workflow.product_store import Stored, issuer_code
 from sp_workflow.product_terms import import_columns
@@ -96,8 +96,10 @@ def pending_note(tdcc: str, reason: str) -> str:
 def _stored(row: OrderRow, book: BackupBook, config: ImportConfig) -> Stored | str:
     """一檔 → 排列用的商品（同資料庫讀到的 `Stored`：沒有鎖住、沒有 ISIN、比價日）；不能核對時回傳原因。"""
     tdcc = row.tdcc
-    if not row.found:
+    if row.status is NOT_FOUND:
         return "備援檔的「起單建檔」沒有這檔，不核對"
+    if not row.found:  # 同一檔好幾列（#680）
+        return f"備援檔的「起單建檔」這檔有問題：{describe(row.notes)}；改好備援檔再核對"
     columns, problems = import_columns(row, config)
     if columns is None:
         return f"備援檔的「起單建檔」這檔有問題：{describe(problems)}；改好備援檔再核對"
@@ -105,7 +107,7 @@ def _stored(row: OrderRow, book: BackupBook, config: ImportConfig) -> Stored | s
     if isinstance(trades, str):
         return trades
     product = terms_of(tdcc, columns)
-    if is_next_open(book.orders[tdcc][0][1].get(PRICING_FIELD)):  # 好幾列不同時 import_columns 已擋下
+    if is_next_open(book.orders[tdcc][0][1].get(PRICING_FIELD)):  # 讀得到的這檔只有一列（#680）
         prices = _opening_prices(product.strike_date, product.underlyings, book)
     else:
         prices = _bbg_prices(product.underlyings, book)
@@ -257,7 +259,7 @@ class BackupSource:
 def later_strikes(book: BackupBook, config: ImportConfig) -> dict[str, dt.date | None]:
     """備援檔起單建檔裡每一檔 → Strike date 和 Trade date 不同時（明日開盤價，#598）的 Strike date，其他 None；
     同資料庫的判斷（`generic_backfill._later_strike`）。Strike date 照起單資料匯入的規則算（`order_terms.orders_from`：
-    交易所假日表）；算不出來（Trade date 空白、好幾列不同、假日表沒涵蓋）的那一檔不在結果裡（看不出是不是明日開盤價）。"""
+    交易所假日表）；算不出來（Trade date 空白、同一檔好幾列、假日表沒涵蓋）的那一檔不在結果裡（看不出是不是明日開盤價）。"""
     out: dict[str, dt.date | None] = {}
     for row in book.order_rows(config.issuer_prefixes, config.calendar):
         strike, trade = row.values.get(STRIKE_FIELD), row.values.get(TRADE_FIELD)

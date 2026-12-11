@@ -337,6 +337,17 @@ def test_cancelled_trades_and_blocked_trade_rows_are_reasons(tmp_path) -> None:
     assert "備援檔的「交易明細」這檔有問題：" in absent[OTHER] and "金額 沒有值" in absent[OTHER]
 
 
+def test_a_tdcc_on_several_order_lines_is_a_reason(tmp_path) -> None:
+    """備援檔的起單建檔同一檔好幾列（#680）：那一檔不核對、原因寫出列號，不是「沒有這檔」。"""
+    s = spec()
+    book = backup_of(tmp_path, s, order_lines=[order_line(s), order_line(s)], trades=[trade_line(s.product_code)])
+
+    absent = from_backup(book, s.product_code).sheet.absent
+
+    assert absent[s.product_code].startswith("備援檔的「起單建檔」這檔有問題：TDCC：起單建檔裡這檔有好幾列（第 ")
+    assert absent[s.product_code].endswith("同一檔只能有一列，請改成一列；改好備援檔再核對")
+
+
 # ---------- 風險等級、評等 ----------
 
 
