@@ -249,11 +249,14 @@ class PasteArea:
         if str(self.text.cget("state")) == tk.DISABLED:
             return "break"
         text = None
-        data = self.read_xml()
+        try:
+            data = self.read_xml()
+        except OSError:  # 讀剪貼簿失敗：當成沒有完整值，照純文字貼
+            data = None
         if data:
             try:
                 text = backup_paste.xml_text(data)
-            except ValueError:
+            except ValueError:  # 完整值壞掉、讀不懂：照純文字貼並提示（督導 2026-12-12）
                 text = None
         rounded = text is None
         if text is None:

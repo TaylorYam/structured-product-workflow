@@ -133,6 +133,43 @@ def test_something_else_is_not_an_xml_spreadsheet(data: bytes) -> None:
         xml_text(data)
 
 
+_HEAD = (
+    '<?xml version="1.0"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"'
+    ' xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="x"><Table>'
+)
+_TAIL = "</Table></Worksheet></Workbook>"
+
+
+def malformed(rows: str) -> bytes:
+    """合成的壞掉的 XML Spreadsheet：表頭表尾正常，`rows` 是 Table 裡的內容。"""
+    return (_HEAD + rows + _TAIL).encode("utf-8") + b"\0"
+
+
+MALFORMED = {  # 剪貼簿的完整值壞掉的各種樣子（全部虛構）
+    "truncated": xml_spreadsheet([["TDCC", "Strike (%)"], ["029199990001", 72.3456]])[:-60],
+    "unknown-encoding": b'<?xml version="1.0" encoding="no-such-encoding"?><Workbook/>',
+    "number-text": malformed('<Row><Cell><Data ss:Type="Number">七十二</Data></Cell></Row>'),
+    "number-infinite": malformed('<Row><Cell><Data ss:Type="Number">Infinity</Data></Cell></Row>'),
+    "number-nan": malformed('<Row><Cell><Data ss:Type="Number">NaN</Data></Cell></Row>'),
+    "datetime": malformed('<Row><Cell><Data ss:Type="DateTime">2026-13-45T00:00:00.000</Data></Cell></Row>'),
+    "index-text": malformed('<Row><Cell ss:Index="B"><Data ss:Type="String">x</Data></Cell></Row>'),
+    "index-backwards": malformed(
+        '<Row><Cell><Data ss:Type="String">a</Data></Cell><Cell><Data ss:Type="String">b</Data></Cell>'
+        '<Cell ss:Index="1"><Data ss:Type="String">c</Data></Cell></Row>'
+    ),
+    "index-huge": malformed('<Row ss:Index="999999999"><Cell><Data ss:Type="String">x</Data></Cell></Row>'),
+    "merge-negative": malformed('<Row><Cell ss:MergeAcross="-1"><Data ss:Type="String">x</Data></Cell></Row>'),
+    "merge-huge": malformed('<Row><Cell ss:MergeAcross="99999999"><Data ss:Type="String">x</Data></Cell></Row>'),
+}
+
+
+@pytest.mark.parametrize("data", MALFORMED.values(), ids=MALFORMED.keys())
+def test_malformed_clipboard_values_are_a_value_error(data: bytes) -> None:
+    """剪貼簿的完整值壞掉、讀不懂時一律是 `ValueError`（不是其他例外、也不會配置超大的表）：視窗收到就改貼純文字並提示。"""
+    with pytest.raises(ValueError):
+        xml_text(data)
+
+
 def test_display_text_rounds_where_the_clipboard_values_do_not() -> None:
     """畫面只顯示兩位小數時，純文字讀到的是四捨五入的值；XML Spreadsheet 讀到格子存的值（視窗會提示前者）。"""
     line = sheet_line(A, {"Strike (%)": 72.3456})

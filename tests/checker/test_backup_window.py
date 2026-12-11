@@ -858,3 +858,35 @@ def test_nothing_to_restore_says_so(master, tmp_path, immediate, no_database, mo
 
     assert shown == ["還沒選批次資料夾裡的 PDF，也沒有上次存的貼上內容。"]
     assert window.trades.get() == "" and window.restored.get().startswith("載入預覽時")
+
+
+@pytest.mark.parametrize("kind", ["truncated", "number-text", "index-huge"])
+def test_malformed_clipboard_values_fall_back_to_plain_text_with_the_hint(
+    master, tmp_path, immediate, no_database, kind
+) -> None:
+    """剪貼簿有 XML Spreadsheet 但壞掉、讀不懂（合成的壞資料）：Ctrl+V 改貼純文字，顯示同一句提示，不跳錯誤。"""
+    from test_backup_paste import MALFORMED
+
+    window = open_window(master, tmp_path, immediate)
+    area = window.orders
+    area.read_xml = lambda: MALFORMED[kind]
+    area.read_text = lambda: "畫面\t顯示的字"
+
+    area.paste()
+
+    assert area.get() == "畫面\t顯示的字" and area.note.get() == ROUNDED
+
+
+def test_a_failing_clipboard_read_falls_back_to_plain_text(master, tmp_path, immediate, no_database) -> None:
+    window = open_window(master, tmp_path, immediate)
+    area = window.trades
+
+    def broken() -> bytes:
+        raise OSError("剪貼簿讀不了")
+
+    area.read_xml = broken
+    area.read_text = lambda: "純文字"
+
+    area.paste()
+
+    assert area.get() == "純文字" and area.note.get() == ROUNDED

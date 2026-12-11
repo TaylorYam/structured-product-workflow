@@ -117,41 +117,57 @@ def table(text: str) -> list[tuple[object, ...]]:
 
 _SS = "urn:schemas-microsoft-com:office:spreadsheet"
 _XML_FORMAT = "XML Spreadsheet"  # Excel 複製時放進剪貼簿的格式名稱
+_MAX_ROWS, _MAX_COLUMNS = 1_048_576, 16_384  # Excel 工作表的上限：ss:Index、ss:MergeAcross 超過就是壞的資料
 
 
 def xml_text(data: bytes) -> str:
     """Excel 剪貼簿的 XML Spreadsheet（第一張工作表）→ tab 分隔的文字，每一格是格子存的值（見 module 說明）；
-    `excel_value` 讀回來和直接讀格子一樣。不是這個格式時丟 `ValueError`。"""
+    `excel_value` 讀回來和直接讀格子一樣。不是這個格式，或內容壞掉讀不懂（XML 不完整、數字或日期讀不懂、
+    ss:Index 往回跳或超過工作表的範圍…）時一律丟 `ValueError`：視窗收到就改貼純文字並提示（督導 2026-12-12）。"""
     import xml.etree.ElementTree as ET
 
     try:
         root = ET.fromstring(data.rstrip(b"\0"))
-    except ET.ParseError as exc:
+    except (ET.ParseError, LookupError) as exc:  # LookupError：宣告了不認得的編碼
         raise ValueError(f"不是 XML Spreadsheet：{exc}") from exc
     table_ = root.find(f"{{{_SS}}}Worksheet/{{{_SS}}}Table")
     if table_ is None:
         raise ValueError("XML Spreadsheet 裡沒有工作表")
-    rows: list[list[str]] = []
-    for row in table_.iter(f"{{{_SS}}}Row"):
-        at = _index(row, len(rows) + 1)
-        rows.extend([] for _ in range(at - 1 - len(rows)))  # 跳過的空白列
-        cells: list[str] = []
-        for cell in row.iter(f"{{{_SS}}}Cell"):
-            column = _index(cell, len(cells) + 1)
-            cells.extend("" for _ in range(column - 1 - len(cells)))
-            data_ = cell.find(f"{{{_SS}}}Data")
-            cells.append("" if data_ is None else _cell_text(data_))
-            merged = int(cell.get(f"{{{_SS}}}MergeAcross", "0"))
-            cells.extend("" for _ in range(merged))
-        rows.append(cells)
+    try:
+        rows = _xml_rows(table_)
+    except (ArithmeticError, TypeError, ValueError) as exc:  # Decimal、日期、ss:Index 讀不懂
+        raise ValueError(f"XML Spreadsheet 讀不懂：{exc}") from exc
     out = io.StringIO()
     csv.writer(out, dialect="excel-tab", lineterminator="\n").writerows(rows)
     return out.getvalue()
 
 
-def _index(element: object, default: int) -> int:
+def _xml_rows(table_: object) -> list[list[str]]:
+    rows: list[list[str]] = []
+    for row in table_.iter(f"{{{_SS}}}Row"):  # type: ignore[attr-defined]
+        at = _index(row, len(rows) + 1, _MAX_ROWS)
+        rows.extend([] for _ in range(at - 1 - len(rows)))  # 跳過的空白列
+        cells: list[str] = []
+        for cell in row.iter(f"{{{_SS}}}Cell"):
+            column = _index(cell, len(cells) + 1, _MAX_COLUMNS)
+            cells.extend("" for _ in range(column - 1 - len(cells)))
+            data_ = cell.find(f"{{{_SS}}}Data")
+            cells.append("" if data_ is None else _cell_text(data_))
+            merged = int(cell.get(f"{{{_SS}}}MergeAcross", "0"))
+            if not 0 <= merged <= _MAX_COLUMNS - len(cells):
+                raise ValueError(f"ss:MergeAcross 不對：{merged}")
+            cells.extend("" for _ in range(merged))
+        rows.append(cells)
+    return rows
+
+
+def _index(element: object, default: int, limit: int) -> int:
+    """ss:Index（從 1 算）；沒寫時是下一格。Excel 只在跳過空白時寫，所以不會往回跳，也不會超過工作表的範圍。"""
     found = element.get(f"{{{_SS}}}Index")  # type: ignore[attr-defined]
-    return int(found) if found else default
+    at = int(found) if found else default
+    if not default <= at <= limit:
+        raise ValueError(f"ss:Index 不對：{found}")
+    return at
 
 
 def _cell_text(data: object) -> str:
@@ -159,6 +175,8 @@ def _cell_text(data: object) -> str:
     raw = "".join(data.itertext())  # type: ignore[attr-defined]  # 有格式的文字（粗體等）只取字
     if kind == "Number":
         number = Decimal(raw.strip())
+        if not number.is_finite():
+            raise ValueError(f"數字讀不懂：{raw.strip()}")
         return str(int(number)) if number == number.to_integral_value() else format(number, "f")
     if kind == "DateTime":
         when = dt.datetime.fromisoformat(raw.strip()[:19])
