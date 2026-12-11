@@ -33,7 +33,15 @@ from sp_workflow.product_record import PRICING_FIELD, UNDERLYINGS
 from sp_workflow.product_store import Stored, lookback_text
 from sp_workflow.product_terms import Draft, MissingProduct, Receipt
 from sp_workflow.status import OrderReview
-from sp_workflow.tabs.base import CELL_COPY_HINT, TITLE, BackgroundFactory, DatabaseLogin, Tab, observation_text
+from sp_workflow.tabs.base import (
+    CELL_COPY_HINT,
+    TITLE,
+    BackgroundFactory,
+    DatabaseLogin,
+    Tab,
+    events_text,
+    observation_text,
+)
 from sp_workflow.tabs.cell_table import CellTable
 from sp_workflow.tabs.editor import OrderEditor, TradeRowsEditor
 from sp_workflow.tabs.forms import Form, ask_form
@@ -616,7 +624,8 @@ class AutocallForm(_DatesForm):
 
 
 def autocall_text(result: AutocallResult) -> str:
-    """更正比價日的結果：改了哪幾格、紀錄編號、這檔比價後的狀態；已出場的提醒存續事件不會跟著改。"""
+    """更正比價日的結果：改了哪幾格、紀錄編號、這檔比價後的狀態。已出場、事件全部來自比價的重新比價，寫出事件怎麼變
+    （#660）；有非比價來源事件的提醒存續事件不會跟著改。"""
     receipt = result.receipt
     if not receipt.saved:
         return f"{receipt.tdcc} 沒有改任何比價日，沒有寫入。"
@@ -631,12 +640,35 @@ def autocall_text(result: AutocallResult) -> str:
         if mine:
             reason = f"（{mine[0].reason}）" if mine[0].reason else ""
             text += f"這檔比價：{mine[0].status}{reason}。"
-    if receipt.exited:
+    if receipt.exited and receipt.revisit:
+        text += "\n" + _revisited_text(result)
+    elif receipt.exited:
         text += (
             f"\n注意：這檔已出場（{receipt.exited}），不再比價，存續事件不會跟著改；"
             "結果和上手通知不同時，到「8 進度」提出異議。"
         )
     return text
+
+
+def _revisited_text(result: AutocallResult) -> str:
+    """已出場、事件全部來自比價的商品更正比價日後重新比價（#660）：出場事件怎麼變。"""
+    receipt = result.receipt
+    found = None if result.observation is None else result.observation.receipt
+    if found is None:
+        return (
+            f"注意：這檔已出場（{receipt.exited}），比價沒有跑，出場事件沒有重新比；"
+            "結果和上手通知不同時，到「8 進度」提出異議。"
+        )
+    if any(tdcc == receipt.tdcc for tdcc, _ in found.errors):
+        return f"注意：這檔已出場（{receipt.exited}），重新比價後的出場事件寫不進去，存續事件沒有變。"
+    change = next((c for c in found.changes if c.tdcc == receipt.tdcc), None)
+    if change is None:
+        return f"這檔已出場（{receipt.exited}），照更正後的比價日重新比價，結果相同，出場事件沒有變。"
+    if not change.current:
+        return f"這檔照更正後的比價日重新比價，不再出場：出場事件（{events_text(change.previous)}）已清掉、變回在庫。"
+    return (
+        f"這檔照更正後的比價日重新比價，出場事件由 {events_text(change.previous)} 改為 {events_text(change.current)}。"
+    )
 
 
 def _dates_text(changes: Iterable[tuple[str, dt.date | None, dt.date | None]], sep: str = "、") -> str:

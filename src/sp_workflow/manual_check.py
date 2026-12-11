@@ -16,6 +16,8 @@
 已鎖住商品更正比價日（#650，`AutocallCorrection`、`correct_autocall`）：輸入與檢查同上（照期別、期數、順序、
 最終比價日、每日觀察＋KO 降幅期數完整），改了的格子照核對寫回的方式寫入（`backfill`，回填紀錄結果檔欄寫
 `CORRECTION_FILE`），另在 `workflow.term_correction` 留一筆已鎖住的更正（ADR 0014 的紀錄）；商品維持鎖住、核對結果不動。
+已出場、事件全部來自比價的商品要重新比價（#660，`AutocallReceipt.revisit`，呼叫端放進 `observe_all` 的 `revisit`）；
+有顧客贖回、舊清單等非比價來源事件的不重比。
 傳入的 `conn` 由 `database.connect` 建立，資料表版本已確認（#200），這裡不再檢查。
 """
 
@@ -34,6 +36,7 @@ from fcn_checker.fields import PRICE_FIELDS
 from fcn_checker.products import rule_or_fcn
 from sp_workflow.check_terms import is_vwap
 from sp_workflow.database import OperatorError, require_in_transaction
+from sp_workflow.lifecycle import OBSERVATION, current_events
 from sp_workflow.observation import autocall_problem
 from sp_workflow.order_terms import parse_date
 from sp_workflow.product_record import DAILY_KO_TYPES, derived_prices, round_price, same_value
@@ -257,12 +260,14 @@ class AutocallCorrection:
 @dataclass(frozen=True)
 class AutocallReceipt:
     """更正比價日的結果：改了的格子（項目, 更正前, 更正後）與紀錄編號；沒有改任何格子時兩個都空（沒有寫入）。
-    `exited` 是已出場商品最新的存續事件（同 `Receipt.exited`，#169），還沒出場時空字串。"""
+    `exited` 是已出場商品更正前最新的存續事件（同 `Receipt.exited`，#169），還沒出場時空字串。
+    `revisit`：已出場、事件全部來自比價，要重新比價（#660）；有非比價來源事件的是 False（只提醒）。"""
 
     tdcc: str
     changes: tuple[tuple[str, dt.date | None, dt.date | None], ...] = ()
     correction_id: int | None = None
     exited: str = ""
+    revisit: bool = False
 
     @property
     def saved(self) -> bool:
@@ -316,7 +321,7 @@ def correct_autocall(
 ) -> AutocallReceipt:
     """已鎖住商品更正比價日（#650）：檢查後寫入改了的格子，回填紀錄留原值，`workflow.term_correction` 留一筆；
     檢查不過丟 `ManualCheckError`（什麼都不寫）。沒有改任何格子時不寫入。商品維持鎖住、核對結果不動。
-    在呼叫端的 transaction 裡執行。"""
+    已出場、事件全部來自比價的標 `revisit`，呼叫端比價時重新比這檔（#660）。在呼叫端的 transaction 裡執行。"""
     require_in_transaction(conn)
     stored = read(conn, entry.tdcc, lock=True)  # 和商品條件寫入、核對寫回共用同一把鎖
     found = correction_problems(stored, entry)
@@ -331,4 +336,6 @@ def correct_autocall(
     for item, _before, after in changes:
         backfill(conn, entry.tdcc, slots[item], after, item=item, result_file=CORRECTION_FILE, user=user)
     correction_id = record_terms(conn, entry.tdcc, changes, stored.columns, locked=True, reason=entry.reason, user=user)
-    return AutocallReceipt(entry.tdcc, tuple(changes), correction_id, exited_event(conn, entry.tdcc))
+    events = current_events(conn, entry.tdcc)
+    revisit = bool(events) and all(e.source == OBSERVATION for e in events)
+    return AutocallReceipt(entry.tdcc, tuple(changes), correction_id, exited_event(conn, entry.tdcc), revisit)
