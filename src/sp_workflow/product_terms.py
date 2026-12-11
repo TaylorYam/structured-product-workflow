@@ -2,7 +2,7 @@
 
 除了這裡，`workflow.product` 沒有別的地方寫入；核對寫回（`check_source.write_back`，ADR 0013）也呼叫這裡的
 `backfill`／`lock_checked`。讀商品條件（`Stored`、`read_many`、`read`、`locked`）與上手代號 `issuer_code` 在
-`product_store`（#437）；這裡留著舊名字的別名一個版本。對外：
+`product_store`（#437）。對外：
 - `draft_from`：起單建檔讀到的一列（#86、#97、ADR 0009、0010），或人工維護打開的 TDCC（#115、ADR 0017）→
   可以編輯的 `Draft`。`Draft.mode`（`Mode`）由草稿的確認狀態（`Draft.review`，`status.OrderReview`）推出，決定
   檢查與寫入走哪一套規則：起單資料匯入、已鎖住更正（#55、ADR 0014）、人工維護未鎖住、人工維護新建。
@@ -13,8 +13,7 @@
   一起存，商品條件、交易明細各在 `workflow.term_correction`、`workflow.trade_row_correction` 留紀錄。
 - `backfill`／`lock_checked`：核對寫回寫一格並記 `workflow.backfill_log`（`log_backfill`）、核對通過鎖住這檔。
 - `create_backfilled`：回補既有的 FCN 以外商品（#303，`product_backfill`）建立一檔鎖住的商品條件，來源「歷史回補」。
-- `missing_products`：人工維護「檢查」列出的商品。設定 `ImportConfig`／`load_import_config` 在 `import_config`（#493），
-  這裡留舊名字的別名一個版本。
+- `missing_products`：人工維護「檢查」列出的商品。設定 `ImportConfig`／`load_import_config` 在 `import_config`（#493）。
 不能存檔時丟 `TermsError`（訊息是給作業人員看的中文）。
 
 寫入每一檔照同樣的順序：鎖住這檔的商品條件列（與交易明細列）、確認打開之後沒變、依 `Mode` 檢查、組資料庫欄位
@@ -51,8 +50,7 @@ from fcn_checker.products import PRODUCT_RULES, SUPPORTED_PRODUCTS, product_name
 from sp_workflow import import_run
 from sp_workflow.check_terms import CalcLine, recalculate, recalculate_corrected
 from sp_workflow.database import OperatorError, require_in_transaction
-from sp_workflow.import_config import ImportConfig as ImportConfig  # 設定搬到 import_config（#493）：
-from sp_workflow.import_config import load_import_config as load_import_config  # 舊的 import 路徑留一個版本
+from sp_workflow.import_config import ImportConfig
 from sp_workflow.order_terms import TDCC_FIELD, OrderRow, describe, unknown_issuer
 from sp_workflow.product_record import (
     CHOICES,
@@ -82,10 +80,7 @@ from sp_workflow.product_record import (
     same_value,
     to_json,
 )
-from sp_workflow.product_store import CheckTermsState as CheckTermsState  # 讀取端搬到 product_store（#437）：
-from sp_workflow.product_store import IssuerLookup as IssuerLookup  # 舊的 import 路徑留一個版本
 from sp_workflow.product_store import Stored, issuer_code, lifecycle_status, locked, read
-from sp_workflow.product_store import read_many as read_many
 from sp_workflow.status import ImportResult, OrderReview, ProductSource
 from sp_workflow.trade_rows import (
     CHECK_TERM_FIELDS,

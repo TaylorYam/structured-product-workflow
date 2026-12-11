@@ -16,16 +16,16 @@ from sp_workflow.check_terms import (
     WAIT_PRICES,
     WAIT_TRADES,
     CheckTermsError,
-    Difference,
     ProductTerms,
     Quote,
     TradeRow,
-    UnderlyingPrice,
     calculate,
     recalculate,
     release_differences,
 )
 from sp_workflow.daily_import import import_daily
+from sp_workflow.product_record import UnderlyingPrice
+from sp_workflow.product_store import Difference
 from sp_workflow.product_terms import drafts_from, write_batch
 from sp_workflow.stock_splits import Split, SplitBook, refresh_basis
 
