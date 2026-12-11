@@ -16,6 +16,7 @@ from order_synth import CONFIG, A, order_row
 from sp_workflow.check_terms import DONE, recalculate
 from sp_workflow.daily_import import import_daily
 from sp_workflow.database import OperatorError
+from sp_workflow.lifecycle import MANUAL, OBSERVATION, current_events, record_redemption
 from sp_workflow.manual_check import (
     CORRECTION_FILE,
     LOG_ITEM,
@@ -31,11 +32,11 @@ from sp_workflow.manual_check import (
     slot_changes,
 )
 from sp_workflow.observation import observe_all
-from sp_workflow.product_store import read
+from sp_workflow.product_store import lifecycle_status, read
 from sp_workflow.product_terms import drafts_from, write_batch
 from sp_workflow.progress import load_progress
 from sp_workflow.reference_values import sheet_values
-from sp_workflow.status import Pricing, Progress
+from sp_workflow.status import Lifecycle, Pricing, Progress
 from sp_workflow.window_actions import correct_autocall_dates, manual_check
 
 ISIN = "XS1234567890"
@@ -359,6 +360,7 @@ def old_layout(pg, tmp_path: Path) -> None:
 
 
 THROUGH = dt.date(2026, 12, 18)  # 收盤價比到這天：下一個觀察日在第 3 期（比價日_2 之後）
+KO_DAY = dt.date(2026, 12, 17)  # 第 3 期（比價日_2 之後）裡的一天
 
 
 def below_ko(through: dt.date) -> dict[str, dict[dt.date, str]]:
@@ -492,16 +494,94 @@ def test_dates_or_terms_changed_after_opening_are_not_written(pg, tmp_path) -> N
     assert pg.execute("SELECT count(*) FROM workflow.term_correction").fetchone() == (0,)
 
 
-@pytest.mark.db
-def test_correcting_an_exited_products_dates_points_out_the_event_stays(pg, tmp_path) -> None:
-    """已出場的商品（#169）：照樣更正，結果寫出存續事件不會跟著改（不重新比這檔）。"""
+WRONG_KO = dt.date(2026, 11, 18)  # 舊放法（比價日在第 1、2 格）照錯的期數算出的 KO（虛構）
+
+
+def exited_by_observation(pg, tmp_path: Path) -> None:
+    """#648 以前的放法、已鎖住，比價當時照錯的期數算出 KO、寫了來源「比價」的出場事件（#660）。"""
     old_layout(pg, tmp_path)
     pg.execute(
         "INSERT INTO workflow.product_event (tdcc, event, event_date, source, recorded_by)"
-        " VALUES (%s, 'KO', '2026-11-18', '比價', 'tester')",
-        (A,),
+        " VALUES (%s, 'KO', %s, %s, 'tester')",
+        (A, WRONG_KO, OBSERVATION),
     )
+
+
+def current(pg) -> list[tuple[str, dt.date | None, str]]:
+    return [(e.event, e.event_date, e.source) for e in current_events(pg, A)]
+
+
+@pytest.mark.db
+def test_correcting_an_exited_products_dates_marks_observed_exits_for_observation_again(pg, tmp_path) -> None:
+    """#660：已出場、事件全部來自比價的照樣更正，標成要重新比價；事件由之後的比價取代。"""
+    exited_by_observation(pg, tmp_path)
 
     receipt = corrected(pg, correction(pg))
 
-    assert receipt.saved and receipt.exited == "KO 2026-11-18"
+    assert receipt.saved and receipt.exited == "KO 2026-11-18" and receipt.revisit
+
+
+@pytest.mark.db
+def test_an_exit_wrongly_observed_under_the_old_layout_is_cleared_after_correction(pg, pg_settings, tmp_path) -> None:
+    """#660：舊放法誤算 KO 的商品更正比價日後重新比價，不再出場：出場事件清掉、變回在庫。"""
+    exited_by_observation(pg, tmp_path)
+    seed_closes(pg, below_ko(THROUGH))
+
+    result = correct_autocall_dates(pg_settings, correction(pg), CONFIG)
+
+    assert result.receipt.revisit
+    assert current(pg) == [], "出場事件清掉"
+    assert lifecycle_status(pg, [A])[A].status == Lifecycle.IN_STOCK
+    assert result.observation is not None and result.observation.receipt is not None
+    found = result.observation.receipt
+    (after,) = [r for r in found.results if r.tdcc == A]
+    assert (after.status, after.reason) == (Pricing.ON_BOOK, "第 3 期 KO 96%")
+    assert [(c.tdcc, c.previous, c.current) for c in found.changes] == [(A, (("KO", str(WRONG_KO), None),), ())]
+
+
+@pytest.mark.db
+def test_a_different_exit_after_correction_replaces_the_event(pg, pg_settings, tmp_path) -> None:
+    """#660：照更正後的比價日重新比，出場日不同時取代原本的出場事件。"""
+    exited_by_observation(pg, tmp_path)
+    closes = below_ko(THROUGH)
+    closes["AAA UW"][KO_DAY], closes["BBB UN"][KO_DAY] = "110", "55"  # 第 3 期裡兩個標的都高過進場價（虛構）
+    seed_closes(pg, closes)
+
+    result = correct_autocall_dates(pg_settings, correction(pg), CONFIG)
+
+    assert current(pg) == [("KO", KO_DAY, OBSERVATION)]
+    assert lifecycle_status(pg, [A])[A].status == Lifecycle.KO
+    assert result.observation is not None and result.observation.receipt is not None
+    (change,) = result.observation.receipt.changes
+    assert (change.previous, change.current) == ((("KO", str(WRONG_KO), None),), (("KO", str(KO_DAY), None),))
+
+
+@pytest.mark.db
+def test_an_exited_product_with_unchanged_dates_is_not_observed_again(pg, pg_settings, tmp_path) -> None:
+    """#660：沒有改任何格子時不寫入、不比價，出場事件不動。"""
+    exited_by_observation(pg, tmp_path)
+    seed_closes(pg, below_ko(THROUGH))
+    corrected(pg, correction(pg))  # 已經照期別放好（這裡沒有比價）
+
+    result = correct_autocall_dates(pg_settings, correction(pg), CONFIG)
+
+    assert not result.receipt.saved and not result.receipt.revisit and result.observation is None
+    assert current(pg) == [("KO", WRONG_KO, OBSERVATION)]
+
+
+@pytest.mark.db
+def test_exits_with_other_sources_are_not_observed_again(pg, pg_settings, tmp_path) -> None:
+    """#660：有顧客贖回、舊清單等非比價來源事件的已出場商品不重比，事件不動、只提醒。"""
+    old_layout(pg, tmp_path)
+    record_redemption(pg, A, dt.date(2026, 11, 20), user="tester")
+    seed_closes(pg, below_ko(THROUGH))
+    before = current(pg)
+
+    result = correct_autocall_dates(pg_settings, correction(pg), CONFIG)
+
+    assert result.receipt.saved and result.receipt.exited == "顧客贖回 2026-11-20"
+    assert not result.receipt.revisit
+    assert current(pg) == before == [("顧客贖回", dt.date(2026, 11, 20), MANUAL)]
+    assert result.observation is not None and result.observation.receipt is not None
+    (after,) = [r for r in result.observation.receipt.results if r.tdcc == A]
+    assert after.status == Pricing.EXITED and result.observation.receipt.changes == ()

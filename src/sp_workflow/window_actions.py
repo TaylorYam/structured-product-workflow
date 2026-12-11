@@ -342,7 +342,7 @@ def _recalculate(conn: psycopg.Connection, config: ImportConfig) -> Recalc:
 def _observe_after_write(
     conn: psycopg.Connection, calendar: TradingCalendar | None, revisit: Collection[str] = ()
 ) -> Observation:
-    """寫好收盤價、舊商品或拆股登記之後比價全部（`revisit` 的已出場商品重新比）；
+    """寫好收盤價、舊商品、拆股登記或更正比價日之後比價全部（`revisit` 的已出場商品重新比）；
     讀不到假日表或比價失敗時不丟錯誤（寫入已經完成），說明放在結果裡。"""
     import psycopg
 
@@ -635,13 +635,14 @@ def correct_autocall_dates(
     settings: ConnectionSettings, entry: AutocallCorrection, config: ImportConfig
 ) -> AutocallResult:
     """已鎖住商品更正比價日（#650）：檢查、寫入並留紀錄（一個 transaction；檢查不過丟 `ManualCheckError`），
-    有改格子時再比價全部。"""
+    有改格子時再比價全部；已出場、事件全部來自比價的這檔重新比（#660）。"""
     with connect(settings) as conn:
         with conn.transaction():
             receipt = correct_autocall(conn, entry)
         if not receipt.saved:
             return AutocallResult(receipt)
-        return AutocallResult(receipt, _observe_after_write(conn, config.calendar))
+        revisit = (receipt.tdcc,) if receipt.revisit else ()
+        return AutocallResult(receipt, _observe_after_write(conn, config.calendar, revisit))
 
 
 def export_product_summary(settings: ConnectionSettings, path: Path) -> ExportReceipt:
