@@ -236,7 +236,8 @@ def test_a_digital_ben_on_the_order_sheet_overrides_the_stored_participation() -
 
     draft = draft_from(digital, stored(100), CONFIG)  # type: ignore[arg-type]
     assert (draft.original["Participation (%)"], draft.values["Participation (%)"]) == (0, 0)
-    assert draft_from(plain_ben, stored(0), CONFIG)  # type: ignore[arg-type].values["Participation (%)"] == 0
+    kept = draft_from(plain_ben, stored(0), CONFIG)  # type: ignore[arg-type]
+    assert (kept.original["Participation (%)"], kept.values["Participation (%)"]) == (None, 0)
 
 
 def test_conflicting_duplicate_fields_must_be_filled() -> None:

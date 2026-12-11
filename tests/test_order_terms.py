@@ -229,7 +229,12 @@ def test_ben_rows_get_the_fixed_maturity_only_terms(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("product", "participation"),
-    [("Regular BEN", Decimal(100)), ("Digital BEN", Decimal(0)), ("  digital  ben ", Decimal(0)), ("REGULAR ben", 100)],
+    [
+        ("Regular BEN", Decimal(100)),
+        ("Digital BEN", Decimal(0)),
+        ("  digital  ben ", Decimal(0)),
+        ("REGULAR ben", Decimal(100)),
+    ],
 )
 def test_a_payoff_in_front_of_ben_sets_its_participation(tmp_path: Path, product, participation) -> None:
     """起單建檔的 Product 寫成 `Regular BEN`／`Digital BEN`（#678）：Product 存 BEN、參與率照型態（Regular 100、

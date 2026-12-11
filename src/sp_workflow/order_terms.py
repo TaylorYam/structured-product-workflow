@@ -257,13 +257,15 @@ def _row_for(
         if note:
             unresolved.add(STRIKE_FIELD)
             notes[STRIKE_FIELD] = note
-    values[PARTICIPATION_FIELD] = None  # 起單建檔沒有這欄；BEN 的預設值在 `product_terms.draft_from` 帶
-    payoff = payoff_product(values.get("Product"))
-    if payoff is not None:  # 「Regular BEN」「Digital BEN」：Product 存 BEN、參與率照型態（#678）
-        values["Product"], values[PARTICIPATION_FIELD] = payoff
+    values[PARTICIPATION_FIELD] = (
+        None  # 起單建檔沒有這欄（Product 寫了型態時下面照型態填）；BEN 的預設值在 `draft_from` 帶
+    )
     values[LOOKBACK_FIELD] = None  # 起單建檔沒有這欄；資料庫已有的值由 `product_terms.draft_from` 帶
     values[COUPON_BARRIER_FIELD] = None  # 起單建檔沒有這欄；DACN 的預設值在 `product_terms.draft_from` 帶
     values[KO_STEP_FIELD] = None  # 起單建檔沒有這欄；Stepdown 在確認視窗填（#537），資料庫已有的值由 `draft_from` 帶
+    payoff = payoff_product(values.get("Product"))
+    if payoff is not None:  # 「Regular BEN」「Digital BEN」：Product 存 BEN、參與率照型態（#678）
+        values["Product"], values[PARTICIPATION_FIELD] = payoff
     rule = product_rule(values.get("Product"))
     if rule is not None:
         _apply_rule(rule, values, notes, conflicts)
