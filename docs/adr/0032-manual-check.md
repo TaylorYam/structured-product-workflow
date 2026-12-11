@@ -2,7 +2,7 @@
 
 - 狀態／Status: Accepted
 - 日期／Date: 2026-11-09
-- 追蹤／Tracking: #527、#648、#650
+- 追蹤／Tracking: #527、#648、#650、#660
 - 補充／Completes: [ADR 0013](0013-check-from-database.md)（核對寫回後鎖住）、[ADR 0017](0017-manual-maintenance-tab.md)（人工維護）／ADR 0013 (locking after the check write-back) and ADR 0017 (manual maintenance)
 
 ## 繁體中文
@@ -40,7 +40,7 @@
 - 檢查同人工核對完成：1～12 期、由小到大不重複、最後一個等於 Final valuation date、每日觀察＋KO 降幅從第一個可提前出場期起每一期都填且最後一個在天期那一期；不過時寫出原因、什麼都不寫。確認視窗列出改了哪幾格（更正前 → 更正後）。
 - 寫入（一個 transaction）：只寫改了的格子，照核對寫回的方式（`product_terms.backfill`），`workflow.backfill_log` 留原值，結果檔欄寫「更正比價日（人工維護）」；另在 `workflow.term_correction` 留一筆已鎖住的更正（`locked` 是 true，`changes` 是「比價日_n」的更正前後，`previous` 是更正前的商品欄位，Windows 使用者名稱、時間、原因），和 ADR 0014 的更正查同一張表。沒有改任何格子時不寫入。接著比價全部，完成訊息寫這檔比價後的狀態，畫面重新打開這檔。
 - 商品維持鎖住、核對結果不動、不寫「人工核對」那一筆（進度不變）。打開之後資料庫的條件或比價日被改過、或這檔已經不是鎖住的，不寫，請重新打開。
-- 已出場的商品照樣可以更正，完成訊息提醒不再比價、存續事件不會跟著改（同 #169）；不自動重比已出場的商品。
+- 已出場的商品照樣可以更正。2026-12-11 改採（#660，使用者選 B）：事件全部來自比價的已出場商品，更正後放進比價的 `revisit`（拆股登記用的同一套，ADR 0024、#509）忽略原本的事件重新比；結果和原本不同時經 `replace_auto_events` 取代並留紀錄（不再出場就清掉事件、變回在庫），完成訊息寫出事件怎麼變（清掉、出場事件由什麼改為什麼，或結果相同沒有變）。理由：#648 以前用舊放法鎖住的每日觀察＋KO 降幅商品，比價可能照錯的期數算出 KO、寫了出場事件；只提醒的話錯的事件會留著，要作業人員一檔一檔到「8 進度」提出異議。比價事件本來就是比價算的，比價日改了重新算才一致。例外：有顧客贖回、舊清單等非比價來源事件的商品不重比、事件不動，完成訊息照舊提醒存續事件不會跟著改、結果和上手通知不同時到「8 進度」提出異議（同 #169）。沒有改任何格子時不寫入、也不比價。
 - ISIN 仍不在更正範圍。
 
 ### 考慮過的替代方案
@@ -91,7 +91,7 @@ Amended again 2026-12-02 (#650; the user chose a new Issue for a correction entr
 - Checks match the manual check: 1 to 12 strictly increasing dates, the last equal to the Final valuation date, and for daily KO with a step-down every period from the first callable one filled with the last in the tenor's period; on failure the reasons are shown and nothing is written. The confirmation lists the changed slots (before → after).
 - Writing (one transaction): only changed slots are written, the way the check write-back does (`product_terms.backfill`); `workflow.backfill_log` keeps the old values with 更正比價日（人工維護） as the result file, and `workflow.term_correction` gets one locked correction row (`locked` true, `changes` holding 比價日_n before and after, `previous` the product columns before, plus the Windows user name, time, and reason), the same table as ADR 0014 corrections. Nothing is written when no slot changed. Observation then runs for all products, the completion message gives this product's pricing status, and the page reopens the product.
 - The product stays locked, check results are untouched, and no 人工核對 row is written (progress is unchanged). Nothing is written when the terms or observation dates changed in the database after opening, or the product is no longer locked; reopen first.
-- Exited products can still be corrected; the completion message notes that they are no longer observed and their lifecycle events do not change (as in #169). Exited products are not re-observed automatically.
+- Exited products can still be corrected. Changed 2026-12-11 (#660, the user chose B): after the correction, an exited product whose events all come from observation is put in observation's `revisit` (the same mechanism as stock split entries, ADR 0024, #509) and observed again ignoring its old events; when the result differs, `replace_auto_events` replaces the events with a change record (an exit that no longer happens is cleared and the product is back on book), and the completion message states how the events changed (cleared, the exit changed from one event to another, or unchanged). Reason: daily KO products with a step-down locked with the old layout before #648 may have had a KO calculated with the wrong periods and an exit event written; a reminder alone would leave the wrong event for operators to object to product by product on "8 進度". Observation events come from observation, so recalculating them after the dates change keeps them consistent. Exception: products with an event from another source, such as a recorded 顧客贖回 or a 舊清單 event, are not observed again and their events stay; the completion message still notes that lifecycle events do not change and to raise an objection on "8 進度" when the result differs from the issuer's notice (as in #169). Nothing is written or observed when no slot changed.
 - The ISIN remains outside the correction scope.
 
 ### Alternatives considered

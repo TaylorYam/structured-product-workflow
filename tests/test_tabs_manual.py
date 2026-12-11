@@ -17,10 +17,12 @@ from order_synth import CONFIG, VALUES, maintenance_draft, maintenance_trades
 from sp_workflow.app import PanelWindow
 from sp_workflow.check_terms import DONE, TO_CONFIRM, CalcLine
 from sp_workflow.manual_check import AutocallCorrection, AutocallReceipt, ManualCheck, ManualCheckReceipt
+from sp_workflow.observation import EventChange, ObservationReceipt
 from sp_workflow.product_export import ExportReceipt
 from sp_workflow.product_record import FIELDS, LISTED, REQUIRED
+from sp_workflow.product_store import PricingState
 from sp_workflow.product_terms import _MISSING_NOTE, Draft, MissingProduct, Receipt, TermsError, draft_from
-from sp_workflow.status import OrderReview
+from sp_workflow.status import OrderReview, Pricing
 from sp_workflow.tabs.editor import DIFFERENT_BG, PROBLEM_BG
 from sp_workflow.tabs.manual import AutocallForm, ManualCheckForm, autocall_text, correction_text
 from sp_workflow.trade_rows import CANCEL_NOTE, UNMATCHED_NOTE, TradeRowsDraft
@@ -813,4 +815,52 @@ def test_the_autocall_result_points_out_an_exited_product_and_its_own_pricing() 
     assert "比價：沒有跑，讀不到交易所假日表，這次沒有比價。更正已經完成" in text
     assert text.endswith(
         "注意：這檔已出場（KO 2026-11-18），不再比價，存續事件不會跟著改；結果和上手通知不同時，到「8 進度」提出異議。"
+    )
+
+
+def revisited(*, changes=(), errors=(), status=Pricing.ON_BOOK, reason="第 3 期 KO 96%") -> str:
+    """#660：已出場、事件全部來自比價的商品更正比價日後重新比價的完成訊息（虛構）。"""
+    receipt = AutocallReceipt(A_TDCC, (("比價日_6", None, APR),), 3, exited="KO 2026-11-18", revisit=True)
+    state = PricingState(A_TDCC, status, reason, dt.date(2026, 12, 18), True)
+    found = ObservationReceipt(dt.date(2026, 12, 18), (state,), tuple(changes), 1, tuple(errors))
+    return autocall_text(AutocallResult(receipt, Observation(found)))
+
+
+def test_the_autocall_result_says_a_cleared_exit_is_back_on_book() -> None:
+    text = revisited(changes=[EventChange(A_TDCC, (("KO", "2026-11-18", None),), ())])
+
+    assert "這檔比價：在庫（第 3 期 KO 96%）。" in text
+    assert text.endswith("這檔照更正後的比價日重新比價，不再出場：出場事件（KO 2026-11-18）已清掉、變回在庫。")
+    assert "提出異議" not in text, "事件全部來自比價的不再只提醒"
+
+
+def test_the_autocall_result_says_how_the_exit_changed() -> None:
+    change = EventChange(A_TDCC, (("KO", "2026-11-18", None),), (("KO", "2026-12-17", None),))
+
+    text = revisited(changes=[change], status=Pricing.EXITED, reason="KO 2026-12-17")
+
+    assert text.endswith("這檔照更正後的比價日重新比價，出場事件由 KO 2026-11-18 改為 KO 2026-12-17。")
+
+
+def test_the_autocall_result_says_an_unchanged_exit_stays() -> None:
+    text = revisited(status=Pricing.EXITED, reason="KO 2026-11-18")
+
+    assert text.endswith("這檔已出場（KO 2026-11-18），照更正後的比價日重新比價，結果相同，出場事件沒有變。")
+
+
+def test_the_autocall_result_says_when_the_new_exit_could_not_be_written() -> None:
+    text = revisited(
+        errors=[(A_TDCC, "已有顧客贖回")], status=Pricing.TO_CONFIRM, reason="自動事件寫不進去：已有顧客贖回"
+    )
+
+    assert text.endswith("注意：這檔已出場（KO 2026-11-18），重新比價後的出場事件寫不進去，存續事件沒有變。")
+
+
+def test_the_autocall_result_says_an_exit_was_not_observed_again_when_observation_failed() -> None:
+    receipt = AutocallReceipt(A_TDCC, (("比價日_6", None, APR),), 3, exited="KO 2026-11-18", revisit=True)
+
+    text = autocall_text(AutocallResult(receipt, Observation(error="讀不到交易所假日表，這次沒有比價")))
+
+    assert text.endswith(
+        "注意：這檔已出場（KO 2026-11-18），比價沒有跑，出場事件沒有重新比；結果和上手通知不同時，到「8 進度」提出異議。"
     )
