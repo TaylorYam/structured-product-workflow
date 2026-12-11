@@ -1,6 +1,6 @@
 # 0035: 不需資料庫的備援核對／Database-Free Backup Check
 
-- 狀態／Status: Accepted（已實作：備援檔讀取 #613、核對條件與 `fcn-batch --backup` #614、入口視窗 `spw-backup` #615、回填通用 #616、寄信草稿 #617、打包與發佈 #612、作業說明與回來重跑的驗證 #618；公司電腦從公槽執行的實測仍待 #612，備援視窗放回頁還沒有「回填通用」按鈕／implemented: reading the backup workbook (#613), check terms with `fcn-batch --backup` (#614), the `spw-backup` entry window (#615), the generic backfill (#616), mail drafts (#617), packaging and release (#612), and the operator guide with rerun verification (#618); running from the shared drive on company computers is still to be tested in #612, and the backup window's return tab has no 回填通用 button yet）
+- 狀態／Status: Accepted（已實作：備援檔讀取 #613、核對條件與 `fcn-batch --backup` #614、入口視窗 `spw-backup` #615、回填通用 #616、寄信草稿 #617、打包與發佈 #612、作業說明與回來重跑的驗證 #618、股價改讀每日價格檔 #682；公司電腦從公槽執行的實測仍待 #612，備援視窗放回頁還沒有「回填通用」按鈕／implemented: reading the backup workbook (#613), check terms with `fcn-batch --backup` (#614), the `spw-backup` entry window (#615), the generic backfill (#616), mail drafts (#617), packaging and release (#612), the operator guide with rerun verification (#618), and prices from the daily price files (#682); running from the shared drive on company computers is still to be tested in #612, and the backup window's return tab has no 回填通用 button yet）
 - 日期／Date: 2026-11-30
 - 追蹤／Tracking: #608（提案／proposal）、#611（施作路線／implementation roadmap）
 - 補充／Completes: [ADR 0001](0001-postgresql-workflow-storage.md)（公司伺服器上線前的備援）、[ADR 0013](0013-check-from-database.md)（資料庫是正式紀錄）／ADR 0001 (a fallback until the company server exists) and ADR 0013 (the database is the record of truth)
@@ -66,6 +66,18 @@
 
 作業說明見 [README](../../README.md)「備援核對」，格式見[備援檔格式](../backup-workbook.md)。
 
+### 補充（2026-12-11，#682）
+
+使用者 2026-12-11 決定：股價**改讀公槽上每天更新的價格檔**（一天一份 `YYYYMMDD.xlsx`），備援檔拿掉 BBG_DATA、日股開盤(需要再貼) 兩頁，不留備案。上面「輸入是一份 Excel…分成兩頁的股價」「明日開盤價用今日日股開盤」與 2026-12-01 補充裡貼 BBG_DATA、重貼日股開盤的做法改成：
+
+- 作業人員只選一次「價格檔資料夾」（視窗頁首，記在每個人本機的設定；指令版 `--price-folder`），不挑檔、程式不帶預設路徑。程式依每一檔的 Strike date、交易日找對應日期的那一份，不用「今天」或「最新」那一份。
+- 收盤價（開盤價）進場：Strike date 之後第一份存在的價格檔的昨日收盤價（昨日開盤價），那一列的昨日價格日期要等於 Strike date。明日開盤價：檔名是 Strike date 那一份的今日開盤價，今日價格日期要等於 Strike date；交易日隔天日本休市時不用重貼，等那一份出來重新載入即可。
+- 每一列的日期都核對過，所以假日表只檢查 Strike date 是標的市場的交易日，不再推中間的營業日；以前「BBG_DATA 和 Strike date 之間跨過交易日」轉人工的情況消失。
+- 風險等級的波動率取檔名是交易日那一份的 200日波動率，和資料庫的正式算法相同：上面後果裡「風險等級的波動率差一天」與「明日開盤價的進場價來源和資料庫不同（今日日股開盤）」的已知差異消失。明日開盤價改用價格檔的今日開盤價，使用者回來重跑時仍會對出和資料庫不一樣的。
+- 日期不符、沒有這個代碼、同一個代碼好幾列不同、價格空白、找不到該用的檔：那一檔不核對、原因點名 UL_n、代碼與哪一份檔，同批其他照常。
+- 核對紀錄記用到的每一份價格檔（檔名、sha256）；載入之後用到的價格檔有改變，核對、存檔與回報包前要求重新載入（同備援檔）。
+- 讀價格檔是獨立的模組（`sp_workflow.price_files`），不綁備援檔的分頁，之後在視窗貼交易明細與起單建檔（#683）沿用。平常的每日匯入（資料庫、BBG_Data）不變。
+
 ## English
 
 ### Context
@@ -126,3 +138,15 @@ Decided by the user on 2026-12-01: **one backup workbook per trade date**; whate
 - An issuer revision arriving days later is still rechecked with the trade date's workbook.
 
 The operator guide is the [README](../../README.md) section "Backup check"; the format is in [backup workbook format](../backup-workbook.md).
+
+### Addendum (2026-12-11, #682)
+
+Decided by the user on 2026-12-11: prices **come from the price files updated daily on the shared drive** (one `YYYYMMDD.xlsx` per day), and the backup workbook drops the BBG_DATA and 日股開盤(需要再貼) sheets with no fallback. This replaces "prices split into two sheets" and "明日開盤價 uses 今日日股開盤" above, and the pasting of BBG_DATA and re-pasting of 日股開盤 in the 2026-12-01 addendum:
+
+- Operators choose the 「價格檔資料夾」 (price folder) once (in the window header, remembered in each person's local settings; `--price-folder` on the command line), never pick a file, and the program carries no default path. The program finds the file for each product's Strike date or trade date, never "today's" or "the latest" file.
+- Initial price at the close (open): 昨日收盤價 (昨日開盤價) from the first existing price file after the Strike date, whose row must have 昨日價格日期 equal to the Strike date. 明日開盤價: 今日開盤價 from the file named after the Strike date, with 今日價格日期 equal to the Strike date; when Japan is closed the day after the trade date nothing is re-pasted, and reloading once that file exists is enough.
+- Every row's date is checked, so the holiday calendar only checks that the Strike date is a trading day of the underlying's market and no longer infers the business days in between; the former manual case "BBG_DATA and the Strike date span a trading day" disappears.
+- Risk-level volatility is 200日波動率 from the file named after the trade date, the same as the database's regular rule: the known gaps "the risk level's volatility is one day off" and "the initial price of a 明日開盤價 product comes from a different source (今日日股開盤)" in the consequences above are gone. 明日開盤價 now uses the price file's 今日開盤價, and the user's rerun still shows any difference from the database.
+- A date mismatch, a missing code, a code with several differing rows, a blank price, or a missing file: that product is not checked, with a reason naming UL_n, the code, and the file; the rest of the batch goes on.
+- The check record lists every price file used (name, sha256); if a price file used changes after loading, checking, saving, and the report bundle require a reload (as for the backup workbook).
+- Reading price files is a separate module (`sp_workflow.price_files`), not tied to the backup workbook's sheets, for reuse when trade rows and the order sheet are pasted in the window (#683). The regular daily import (database, BBG_Data) is unchanged.

@@ -1,32 +1,36 @@
-"""備援核對的條件來源（#614、ADR 0035、路線圖 #611）：從備援檔在記憶體裡算出核對條件，不連資料庫、不 import `psycopg`。
+"""備援核對的條件來源（#614、ADR 0035、路線圖 #611）：從備援檔與價格檔在記憶體裡算出核對條件，不連資料庫、
+不 import `psycopg`。
 
 `BackupSource` 是 `fcn_checker.panel_workflow.DatabaseSource` 的另一個實作，`fcn-batch --backup` 用它：
-- `conditions`：依 PDF 檔名的 TDCC，從備援檔（`backup_book.read_backup`，#613）排出 `ConditionSource`，
-  列與欄同資料庫來源（`check_source.conditions`）；來源名稱「備援檔」，核對結果檔檔名開頭 `參考條件表_備援`，
-  核對紀錄的來源記備援檔的檔名與 sha256。
+- `conditions`：依 PDF 檔名的 TDCC，從備援檔（`backup_book.read_backup`，#613）與價格檔資料夾（`price_files`，#682）
+  排出 `ConditionSource`，列與欄同資料庫來源（`check_source.conditions`）；來源名稱「備援檔」，核對結果檔檔名開頭
+  `參考條件表_備援`，核對紀錄的來源記備援檔與用到的每一份價格檔的檔名與 sha256。
 - `write_back`：什麼都不寫（`NO_WRITE_BACK`）；資料庫仍是唯一的正式紀錄，使用者回來後照平常流程重跑。
 
 每一檔走和資料庫一樣的路，規則與公式都呼叫現有的，不複製：
 1. 商品條件：起單建檔那一列照起單資料匯入的規則（`product_terms.import_columns`：商品規則、必填欄、Strike date、
    單位面額預設、UF 換算），排成資料庫商品條件的欄。
 2. 核對條件：`check_terms.calculate`（進場價、執行價、下限價、KO 價、分公司配置、交叉比對），交易明細取備援檔的
-   交易明細（取消的列不算，同每日匯入），沒有放行過的差異（備援核對不做放行）。股價：
-   - 起單建檔的期初價格是「明日開盤價」（`order_terms.is_next_open`）：進場價取「日股開盤」那一頁的開盤價，
-     那一頁的日期要等於 Strike date；不等於（例：交易日隔天日本休市）、沒有那個代碼或開盤價衝突時不算、寫出原因。
-     資料庫是等下一份 BBG_Data 的「最新開盤價」：所以把那一頁當成「開盤那天的下一天」的股價檔交給 `calculate`，
-     假日表檢查照舊（Strike date 要是那個市場的交易日）。
-   - 其他商品取 BBG_DATA（取價日要比 Strike date 晚，假日表檢查照舊）；VWAP 留空由 TS 回填。
-3. 風險等級：`risk_level.assess`，波動率取備援檔的 BBG_DATA（正式算法取取價日等於交易日那一份，備援檔只有當天的；
-   BBG_DATA 的取價日比交易日晚時當成交易日那一份交給 `assess`，ADR 0035 已知差一天），評等取備援檔的評等分頁，
-   ETF 清單只看設定檔（`risk_level.config_etfs`：備用清單＋補充 ETF）。
+   交易明細（取消的列不算，同每日匯入），沒有放行過的差異（備援核對不做放行）。股價讀價格檔（#682，使用者 2026-12-11
+   定案的取價規則）：
+   - 期初價格是收盤價、開盤價：從 Strike date 的下一天往後找第一份存在的價格檔（通常是隔一個營業日），取昨日收盤價
+     （開盤價取昨日開盤價），那一列的昨日價格日期要等於 Strike date。
+   - 期初價格是「明日開盤價」（`order_terms.is_next_open`）：檔名等於 Strike date 的那一份，取今日開盤價，那一列的
+     今日價格日期要等於 Strike date（交易日隔天日本休市時，Strike date 那份一出來就能核對，不用重貼）。
+   - VWAP 不讀價格檔，留空由 TS 回填。
+   每一列都核對過日期，所以價格當成「Strike date 的下一天」那份股價檔交給 `calculate`：假日表檢查照舊（Strike date
+   要是那個市場的交易日），中間的營業日不用再推。找不到檔、日期不符、缺代碼、值衝突、價格空白時不算、寫出原因
+   （點名 UL_n、代碼、哪一份檔）。
+3. 風險等級：`risk_level.assess`，波動率取檔名等於交易日的那一份價格檔的 200日波動率（同資料庫：交易日早上取價那份，
+   #682 起備援與資料庫用同一份），評等取備援檔的評等分頁，ETF 清單只看設定檔（`risk_level.config_etfs`：備用清單＋
+   補充 ETF）。
 4. 排列：同一個 `check_source.condition_row`（評等欄同一個 `RatingColumns`）、同一個 `Table.of`。
    風險等級待算的那幾檔，原因寫進條件來源的補充說明（`ConditionSource.notes`，#615），核對頁與 `fcn-batch` 照原樣顯示：
    備援核對沒有進度、人工維護畫面可以查原因。
 
 表上沒有列的原因（`absent`；那一份不核對、需人工覆核、不能人工放行，同資料庫來源）：備援檔的起單建檔沒有這檔、
-起單建檔有問題（缺必填欄、同一檔好幾列…）、交易明細沒有這檔或這檔的交易列有問題、明日開盤價取不到開盤價、
-BBG_DATA 的取價日沒有晚於 Strike date（貼成交易當天取價的；提示在這份備援檔貼交易日隔天取價的 BBG_DATA）、
-核對條件不是「完成」（交叉比對有差異、缺股價…）。
+起單建檔有問題（缺必填欄、同一檔好幾列…）、交易明細沒有這檔或這檔的交易列有問題、價格檔取不到價格（找不到檔、
+日期不符、缺代碼、值衝突、價格空白）、核對條件不是「完成」（交叉比對有差異、假日表…）。
 
 回填通用（#616）：`fill_generic` 以 TDCC 從核對結果檔「回填後」回填 ELN 通用回補格式（`generic_backfill`，
 `ResultFileValues`），每格的決策和正式視窗同一份。核對結果檔沒有 Strike date，明日開盤價的 Strike date 照起單資料匯入的
@@ -43,13 +47,25 @@ from typing import TYPE_CHECKING
 
 from fcn_checker.condition_source import ConditionSource
 from fcn_checker.orders.reference import Table
-from sp_workflow.backup_book import OPEN_SHEET, PRICE_SHEET, BackupBook, BackupBookError, read_backup
+from sp_workflow.backup_book import BackupBook, BackupBookError, read_backup
 from sp_workflow.check_source import IssuerCodes, RatingColumns, condition_row
-from sp_workflow.check_terms import CHECK_TRADE_COLUMNS, DONE, WAIT_PRICES, Quote, TradeRow, calculate, terms_of
+from sp_workflow.check_terms import (
+    CHECK_TRADE_COLUMNS,
+    CLOSE,
+    DONE,
+    OPEN,
+    ProductTerms,
+    Quote,
+    TradeRow,
+    calculate,
+    terms_of,
+)
+from sp_workflow.credit_ratings import RatingRows
 from sp_workflow.file_tools import sha256_file
 from sp_workflow.generic_backfill import GenericBackfillError, GenericReceipt, ResultFileValues, backfill
 from sp_workflow.import_config import ImportConfig, ImportConfigError, load_import_config
-from sp_workflow.order_terms import NOT_FOUND, OrderRow, describe, is_next_open, orders_from
+from sp_workflow.order_terms import NEXT_OPEN, NOT_FOUND, OrderRow, describe, is_next_open, orders_from
+from sp_workflow.price_files import LAST_CLOSE, LAST_OPEN, TODAY_OPEN, VOLATILITY, PriceFolder, Unusable, file_name
 from sp_workflow.product_record import PRICING_FIELD, STRIKE_FIELD, TRADE_FIELD
 from sp_workflow.product_store import Stored, issuer_code
 from sp_workflow.product_terms import import_columns
@@ -63,37 +79,44 @@ if TYPE_CHECKING:
     from fcn_checker.saving import SaveReceipt
 
 NO_WRITE_BACK = "備援核對不寫回資料庫"
-_NEXT_DAY = dt.timedelta(days=1)  # 日股開盤那一頁 = 開盤那天的下一天的股價檔（同資料庫的 BBG_Data「最新開盤價」）
+_NEXT_DAY = dt.timedelta(days=1)  # 價格當成 Strike date 下一天的股價檔交給 `calculate`（每一列的日期已核對過）
 
 
 def conditions(
-    book: BackupBook, tdccs: Sequence[str], fmt: ReferenceFormat, config: ImportConfig, *, digest: str
+    book: BackupBook,
+    prices: PriceFolder,
+    tdccs: Sequence[str],
+    fmt: ReferenceFormat,
+    config: ImportConfig,
+    *,
+    digest: str,
 ) -> ConditionSource:
-    """依 TDCC 從備援檔排出核對條件（每檔一列，欄位照匯入格式；不寫檔），連同沒有列的 TDCC → 原因。
+    """依 TDCC 從備援檔與價格檔排出核對條件（每檔一列，欄位照匯入格式；不寫檔），連同沒有列的 TDCC → 原因。
 
-    `digest` 是讀備援檔之前取的 sha256（核對紀錄的憑證）。"""
+    `digest` 是讀備援檔之前取的 sha256（核對紀錄的憑證）；用到的價格檔記在 `prices.used`。"""
     codes = list(dict.fromkeys(tdccs))
     orders = orders_from(codes, book.orders, book.path, config.issuer_prefixes, config.calendar)
     ratings = RatingColumns(book.ratings, IssuerCodes.of(config.issuer_prefixes, fmt))
     rows, absent, notes = [], {}, []
     for row in orders:
-        found = _stored(row, book, config)
+        found = _stored(row, book, prices, config)
         if isinstance(found, str):
             absent[row.tdcc] = found
             continue
-        risk = _risk(found, book, config)
+        risk = _risk(found, book, prices, config)
         rows.append(condition_row(found, fmt, ratings, risk))
         if risk.status == PENDING:
             notes.append(pending_note(row.tdcc, risk.reason))
-    return ConditionSource.from_backup(fmt, Table.of(fmt, rows), absent, book.path, digest, notes)
+    table = Table.of(fmt, rows)
+    return ConditionSource.from_backup(fmt, table, absent, book.path, digest, notes, price_files=prices.used)
 
 
 def pending_note(tdcc: str, reason: str) -> str:
     """風險等級待算的一句（#615）：備援核對沒有進度、人工維護畫面，原因要在核對頁看得到。"""
-    return f"{tdcc} 風險等級待算（RR 轉人工覆核）：{reason}；備援檔補齊後重新載入預覽"
+    return f"{tdcc} 風險等級待算（RR 轉人工覆核）：{reason}；備援檔或價格檔補齊後重新載入預覽"
 
 
-def _stored(row: OrderRow, book: BackupBook, config: ImportConfig) -> Stored | str:
+def _stored(row: OrderRow, book: BackupBook, prices: PriceFolder, config: ImportConfig) -> Stored | str:
     """一檔 → 排列用的商品（同資料庫讀到的 `Stored`：沒有鎖住、沒有 ISIN、比價日）；不能核對時回傳原因。"""
     tdcc = row.tdcc
     if row.status is NOT_FOUND:
@@ -107,23 +130,15 @@ def _stored(row: OrderRow, book: BackupBook, config: ImportConfig) -> Stored | s
     if isinstance(trades, str):
         return trades
     product = terms_of(tdcc, columns)
-    if is_next_open(book.orders[tdcc][0][1].get(PRICING_FIELD)):  # 讀得到的這檔只有一列（#680）
-        prices = _opening_prices(product.strike_date, product.underlyings, book)
-    else:
-        prices = _bbg_prices(product.underlyings, book)
-    if isinstance(prices, str):
-        return prices
-    price_dates, quotes = prices
+    next_open = is_next_open(book.orders[tdcc][0][1].get(PRICING_FIELD))  # 讀得到的這檔只有一列（#680）
+    found = _prices(product, next_open, prices)
+    if isinstance(found, str):
+        return found
+    price_dates, quotes = found
     calc = calculate(product, trades, price_dates, quotes, (), config.calendar)
-    if calc.status == WAIT_PRICES:  # BBG_DATA 貼成交易當天取價的（前一天收盤）：要換成交易日隔天取價的那份
-        return (
-            f"備援檔「{book.sheets[PRICE_SHEET]}」的取價日 {book.prices.price_date} 沒有晚於 Strike date"
-            f" {product.strike_date}，還算不出進場價；請在這份備援檔貼交易日隔天取價的"
-            f"「{book.sheets[PRICE_SHEET]}」，再重新載入"
-        )
     if calc.status != DONE:
         why = f"（{calc.reason}）" if calc.reason else ""
-        return f"從備援檔算的核對條件不是「{DONE}」：{calc.status}{why}；改好備援檔再核對"
+        return f"從備援檔算的核對條件不是「{DONE}」：{calc.status}{why}；改好備援檔或價格檔再核對"
     return Stored(
         tdcc=tdcc,
         columns=columns,
@@ -154,78 +169,91 @@ def _trades(tdcc: str, book: BackupBook) -> list[TradeRow] | str:
 _Prices = tuple[list[dt.date], dict[tuple[dt.date, str], Quote]]
 
 
-def _bbg_prices(underlyings: Sequence[str | None], book: BackupBook) -> _Prices:
-    """BBG_DATA：一份股價檔（取價日是 C1），同資料庫的 `workflow.daily_price`（衝突的代碼沒有價格）。"""
-    prices = book.prices
-    day = prices.price_date
+def _prices(product: ProductTerms, next_open: bool, folder: PriceFolder) -> _Prices | str:
+    """一檔的進場價從價格檔取（模組說明的取價規則）；VWAP 與看不懂的期初定價不讀檔（`calculate` 自己處理）。
+    回傳 ([Strike date 的下一天], {(那一天, 代碼): Quote})，不能用時回傳原因（點名 UL_n、代碼、哪一份檔）。"""
+    strike = product.strike_date
+    pricing = (product.initial_pricing or "").strip()
+    if strike is None or (not next_open and pricing not in (CLOSE, OPEN)):
+        return [], {}  # 沒有 Strike date（import_columns 已擋下）、VWAP 或看不懂的期初定價：交給 calculate
+    if next_open:
+        label, column, found = NEXT_OPEN, TODAY_OPEN, folder.file_on(strike)
+    else:
+        label, column, found = pricing, (LAST_CLOSE if pricing == CLOSE else LAST_OPEN), folder.file_after(strike)
+    head = f"期初價格是{label}（Strike date {strike}）"
+    if isinstance(found, str):
+        return f"{head}：{found}，算不出進場價；價格檔更新後再重新載入"
+    day = strike + _NEXT_DAY
     quotes: dict[tuple[dt.date, str], Quote] = {}
-    for code in filter(None, underlyings):
-        if code in prices.conflicts:
-            quotes[(day, code)] = Quote(None, None, conflict=True)
-        elif (found := prices.rows.get(code)) is not None:
-            quotes[(day, code)] = Quote(found.last_close, found.last_open)
-    return [day], quotes
-
-
-def _opening_prices(strike_date: dt.date | None, underlyings: Sequence[str | None], book: BackupBook) -> _Prices | str:
-    """明日開盤價：日股開盤那一頁當成開盤那天的下一天的股價檔（只有最新開盤價）；那一頁的日期要等於 Strike date，
-    每個標的都要有開盤價。不能用時回傳原因。"""
-    opens = book.opens
-    page = book.sheets[OPEN_SHEET]
-    if opens.price_date is None:
-        return f"期初價格是明日開盤價，備援檔的「{page}」沒有開盤價；日股開盤後貼上再核對"
-    if strike_date is None:  # import_columns 已擋下（必填）；保險起見
-        return "期初價格是明日開盤價，沒有 Strike date，不核對"
-    if opens.price_date != strike_date:
-        return (
-            f"期初價格是明日開盤價，備援檔「{page}」的日期 {opens.price_date} 不等於 Strike date {strike_date}"
-            f"（例如交易日隔天休市），算不出進場價；請在 Strike date 日股開盤後，在這份備援檔重貼「{page}」再重新載入"
-        )
-    missing = []
-    for n, code in enumerate(underlyings, 1):
+    problems = []
+    for n, code in enumerate(product.underlyings, 1):
         if not code:
             continue
-        if code in opens.conflicts:
-            missing.append(f"UL_{n} {code} 有好幾列、開盤價不同")
-        elif code not in opens.opens:
-            missing.append(f"UL_{n} {code} 沒有開盤價")
-    if missing:
-        return f"期初價格是明日開盤價，備援檔「{page}」{'；'.join(missing)}，算不出進場價；補好再核對"
-    day = opens.price_date + _NEXT_DAY
-    quotes = {(day, code): Quote(None, opens.opens[code]) for code in filter(None, underlyings)}
+        value = found.value(code, column, on=strike)
+        if isinstance(value, Unusable):
+            problems.append(f"UL_{n} {code}：{value}")
+        else:
+            quotes[(day, code)] = Quote(value, None) if column == LAST_CLOSE else Quote(None, value)
+    if problems:
+        return f"{head}，價格檔 {found.name}：{'；'.join(problems)}，算不出進場價"
     return [day], quotes
 
 
-def _risk(found: Stored, book: BackupBook, config: ImportConfig) -> RiskLevel:
-    """風險等級：同一個 `assess`；波動率取備援檔的 BBG_DATA、評等取評等分頁、ETF 只看設定檔（模組說明）。"""
+def _risk(found: Stored, book: BackupBook, prices: PriceFolder, config: ImportConfig) -> RiskLevel:
+    """風險等級：同一個 `assess`；波動率取交易日那一份價格檔、評等取評等分頁、ETF 只看設定檔（模組說明）。"""
     trade_date = found.columns["trade_date"]
     assert isinstance(trade_date, dt.date)  # import_columns 已擋下空白（必填）
-    return risk_of(found.tdcc, found.columns, trade_date, book, config)
+    return risk_of(found.tdcc, found.columns, trade_date, prices, book.ratings, config)
 
 
 def risk_of(
-    tdcc: str, columns: Mapping[str, object], trade_date: dt.date, book: BackupBook, config: ImportConfig
+    tdcc: str,
+    columns: Mapping[str, object],
+    trade_date: dt.date,
+    prices: PriceFolder,
+    ratings: RatingRows,
+    config: ImportConfig,
 ) -> RiskLevel:
-    """一檔商品條件的欄（交易日、發行機構、天期、標的）在這份備援檔算的風險等級（核對與備援的寄信草稿，#617，用同一個）。
+    """一檔商品條件的欄（交易日、發行機構、天期、標的）的風險等級（核對與備援的寄信草稿，#617，用同一個）：
+    波動率取檔名等於交易日的那一份價格檔（#682，同資料庫的正式算法），評等取 `ratings`（備援檔的評等分頁）。
     上手代號先看 TDCC 前三碼（`issuer_code`），所以沒有發行機構欄時照樣算得出來。"""
     underlyings = tuple(columns.get(f"underlying_{n}") for n in range(1, 6))
     issuer = issuer_code(tdcc, str(columns.get("issuer") or ""), config)
     terms = RiskTerms(tdcc, issuer, trade_date, columns.get("tenor_months"), underlyings)
-    actual = book.prices.price_date
-    day = min(actual, trade_date)  # 比交易日晚的 BBG_DATA 當成交易日那一份（ADR 0035 已知差一天）
-    volatilities = {(day, code): Volatility(price.volatility_200d) for code, price in book.prices.rows.items()}
-    volatilities |= {(day, code): Volatility(None, conflict=True) for code in book.prices.conflicts}
-    risk = assess(terms, [day], volatilities, book.ratings, config.index_underlyings, config_etfs(config))
-    return replace(risk, price_date=actual if risk.price_date is not None else None)
+    etfs = config_etfs(config)
+    found = prices.file_on(trade_date)
+    if isinstance(found, str):  # 交易日那一份沒有或讀不了：其他缺的照 assess 寫，股價檔那一句換成找不到哪一份
+        risk = assess(terms, [], {}, ratings, config.index_underlyings, etfs)
+        none_before = f"沒有取價日在交易日 {trade_date} 以前（含）的股價檔"
+        return replace(risk, reason=risk.reason.replace(none_before, f"波動率要用交易日那一份價格檔，{found}"))
+    volatilities: dict[tuple[dt.date, str], Volatility] = {}
+    for code in terms.codes:
+        if not found.lines.get(code):
+            continue  # 沒有這個代碼（assess 寫「沒有這個代碼」）
+        value = found.value(code, VOLATILITY)
+        if isinstance(value, Unusable):  # 好幾列不同記成衝突；空白、不是數字都是沒有波動率
+            volatilities[(trade_date, code)] = Volatility(None, conflict=value.conflict)
+        else:
+            volatilities[(trade_date, code)] = Volatility(value)
+    risk = assess(terms, [trade_date], volatilities, ratings, config.index_underlyings, etfs)
+    return replace(risk, reason=_in_file(risk.reason, trade_date))
+
+
+def _in_file(reason: str, day: dt.date) -> str:
+    """`assess` 的原因把「股價檔（取價日 …）」換成那一份價格檔的檔名；備援只看交易日那一份，不往後找。"""
+    reason = reason.replace("，交易日之後也還沒有一份所有標的都有的股價檔", "")
+    return reason.replace(f"股價檔（取價日 {day}）", f"價格檔 {file_name(day)} ")
 
 
 class BackupSource:
-    """`fcn_checker.panel_workflow.DatabaseSource` 的備援實作（#614）：條件從備援檔算，不連資料庫、不寫回。
+    """`fcn_checker.panel_workflow.DatabaseSource` 的備援實作（#614）：條件從備援檔與價格檔算，不連資料庫、不寫回。
 
-    `book` 是備援檔；`paths` 是設定檔位置（審查標準、參考條件表格式、上手編號對照、交易所假日表、風險等級設定）。"""
+    `book` 是備援檔；`prices` 是價格檔資料夾（#682）；`paths` 是設定檔位置（審查標準、參考條件表格式、上手編號對照、
+    交易所假日表、風險等級設定）。"""
 
-    def __init__(self, book: Path, paths: ConfigPaths) -> None:
+    def __init__(self, book: Path, prices: Path, paths: ConfigPaths) -> None:
         self.book = Path(book)
+        self.prices = Path(prices)
         self.paths = paths
 
     def conditions(self, term_sheets: Sequence[Path], fmt: ReferenceFormat) -> ConditionSource:
@@ -246,7 +274,7 @@ class BackupSource:
             raise IngestionError(
                 "backup_unavailable", f"從備援檔讀核對條件失敗：讀不到 {self.book.name}（{why}）"
             ) from exc
-        return conditions(book, tdccs, fmt, config, digest=digest)
+        return conditions(book, PriceFolder(self.prices), tdccs, fmt, config, digest=digest)
 
     def write_back(self, batch: BatchOutcome, receipt: SaveReceipt) -> str:
         """備援核對不寫資料庫（ADR 0035）：什麼都不做，回一句給作業人員看的話。"""

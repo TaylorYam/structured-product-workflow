@@ -296,7 +296,7 @@ def _strike_date(values: Mapping[str, object], next_open: bool, calendar: Tradin
 
 
 def is_next_open(raw: object) -> bool:
-    """起單建檔期初價格的格子寫「明日開盤價」（#101）；備援核對（#614）也用它決定進場價取「日股開盤」。"""
+    """起單建檔期初價格的格子寫「明日開盤價」（#101）；備援核對（#614、#682）也用它決定進場價取 Strike date 那份價格檔的今日開盤價。"""
     return isinstance(raw, str) and raw.strip() == NEXT_OPEN
 
 

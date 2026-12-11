@@ -2,12 +2,13 @@
 
 - 沒有 PostgreSQL、`.env` 沒有密碼也不問：選備援檔 → 準備 → 預覽 → 核對 → 存檔 → 放回 → 寄信草稿
   （`ImmediateBackground`；草稿用假的建立器，不碰 Outlook）。
-- 沒選備援檔不能載入預覽；換備援檔時預覽與結果失效；讀不了或格式不對時顯示備援檔讀取的訊息。
+- 沒選備援檔或價格檔資料夾（#682）不能載入預覽；換備援檔或價格檔資料夾時預覽與結果失效；讀不了或格式不對時
+  顯示備援檔讀取的訊息。
 - 風險等級待算的原因寫在核對頁的狀態列（備援核對沒有進度、人工維護畫面）。
 - 選過的備援檔記在 `--install-root` 底下的 `.local/`。
-- 根目錄、備援檔、輸出位置、結果清單位置選好就記住，下次開視窗帶入；找不到的那欄留空並提示重選（#633）。
+- 根目錄、備援檔、價格檔資料夾、輸出位置、結果清單位置選好就記住，下次開視窗帶入；找不到的那欄留空並提示重選（#633）。
 - 核對存檔後，寄信草稿頁的核對結果檔帶入剛存的那份；剛開視窗時不帶舊檔（#633）。
-資料全部虛構（tests/checker/barc_synth.py、tests/backup_synth.py）。
+資料全部虛構（tests/checker/barc_synth.py、tests/backup_synth.py、tests/price_synth.py）。
 """
 
 from __future__ import annotations
@@ -30,6 +31,8 @@ from sp_workflow.backup_app import (
     BACKUP_KEY,
     BACKUP_TITLE,
     MISSING_BACKUP,
+    MISSING_PRICES,
+    PRICES_KEY,
     BackupWindow,
     backup_memory,
     build_backup_window,
@@ -45,7 +48,7 @@ from sp_workflow.tabs import base as tabs_base
 from sp_workflow.tabs import returning as tabs_returning
 from sp_workflow.tabs.base import set_if_chosen
 from sp_workflow.window_actions import ReturnResult
-from test_backup_source import OTHER, backup_of, pdfs_of, spec, trade_line
+from test_backup_source import OTHER, backup_of, pdfs_of, prices_of, spec, trade_line
 from window_synth import texts
 
 
@@ -71,6 +74,15 @@ def no_database(monkeypatch):
 def open_window(master, install: Path, immediate) -> BackupWindow:
     args = app.parse_args(["--install-root", str(install)])
     return build_backup_window(master, args, background=immediate)
+
+
+def ready(window: BackupWindow, book: Path) -> None:
+    """選好備援檔與它旁邊的合成價格檔資料夾。"""
+    assert window.use_backup(book)
+    assert window.use_prices(prices_of(book))
+
+
+NOTHING_CHOSEN = "備援檔：還沒選（在視窗最上方選）；價格檔資料夾：還沒選（在視窗最上方選）"
 
 
 def product_folder(root: Path, s) -> Path:
@@ -114,6 +126,11 @@ def test_backup_window_runs_every_step_without_a_database(
     assert check.shown is None and check.status.get() == MISSING_BACKUP
 
     assert window.use_backup(book)
+    check.load()  # 還沒選價格檔資料夾（#682）
+
+    assert check.shown is None and check.status.get() == MISSING_PRICES
+
+    assert window.use_prices(prices_of(book))
     check.load()
 
     assert check.shown is not None, check.status.get()
@@ -174,9 +191,11 @@ def test_backup_window_has_only_four_steps_and_says_it_writes_no_database(
     assert str(master.cget("menu")) == "", "沒有「維護」「分析」選單"
     assert texts(window.check, ttk.Radiobutton) == [], "核對頁不出現「資料庫」選項"
     assert window.session.use_database, "條件來源固定是工作階段的來源（備援檔）"
-    assert window.source_text.get() == "備援檔：還沒選（在視窗最上方選）"
+    assert window.source_text.get() == NOTHING_CHOSEN
     assert window.returning.generic_button.winfo_manager() == "", "回填通用要連資料庫，備援視窗不放"
     assert "尚未選擇：核對要用當天的備援檔" in texts(master, ttk.Label)
+    assert "尚未選擇：股價讀這個資料夾的每日價格檔" in texts(master, ttk.Label)
+    assert "價格檔資料夾" in texts(master, ttk.Label), "頁首有價格檔資料夾那一列（#682）"
 
 
 def test_chosen_backup_is_remembered_under_the_install_root(master, tk_root, tmp_path, immediate, no_database) -> None:
@@ -191,7 +210,7 @@ def test_chosen_backup_is_remembered_under_the_install_root(master, tk_root, tmp
         again = open_window(reopened, tmp_path, immediate)
 
         assert again.choice.path == book and again.backup_var.get() == str(book)
-        assert again.source_text.get() == f"備援檔：{book.name}"
+        assert again.source_text.get() == f"備援檔：{book.name}；價格檔資料夾：還沒選（在視窗最上方選）"
         assert BACKUP_KEY in json.loads((tmp_path / ".local" / FILE_NAME).read_text(encoding="utf-8"))
     finally:
         reopened.destroy()
@@ -204,7 +223,7 @@ def test_changing_the_backup_clears_the_preview_and_results(
     book = backup_of(tmp_path, s)
     other = shutil.copy(book, tmp_path / "另一份備援檔.xlsx")
     window = open_window(master, tmp_path, immediate)
-    window.use_backup(book)
+    ready(window, book)
     window.check._select_pdfs(pdfs_of(tmp_path, s))
     window.check.load()
     window.check.start_check()
@@ -251,6 +270,7 @@ def test_unreadable_backup_shows_the_reading_message(master, tmp_path, immediate
     broken(path)
     window = open_window(master, tmp_path, immediate)
     window.use_backup(path)
+    window.use_prices(tmp_path)
     window.check._select_pdfs(pdfs_of(tmp_path, s))
 
     window.check.load()
@@ -265,7 +285,7 @@ def test_pending_risk_level_reasons_show_on_the_check_tab(master, tmp_path, imme
     s = spec()
     book = backup_of(tmp_path, s, ratings=[])
     window = open_window(master, tmp_path, immediate)
-    window.use_backup(book)
+    ready(window, book)
     window.check._select_pdfs(pdfs_of(tmp_path, s))
 
     window.check.load()
@@ -285,7 +305,7 @@ def test_pending_risk_level_reasons_stay_after_release_and_saving(
     """人工放行、取消放行與存檔後，狀態列換成新的一句，待算的原因照樣接在後面（#615 審查）。"""
     s = spec()
     window = open_window(master, tmp_path, immediate)
-    window.use_backup(backup_of(tmp_path, s, ratings=[]))
+    ready(window, backup_of(tmp_path, s, ratings=[]))
     check = window.check
     check._select_pdfs(pdfs_of(tmp_path, s))
     check.load()
@@ -327,7 +347,7 @@ def test_return_puts_back_a_failed_product_as_pending_with_its_error_file(
     window.prepare.out_var.set(str(tmp_path / "批次"))
     window.prepare._set_tdccs(f"{good.product_code}\n{OTHER}")
     window.prepare.start()
-    window.use_backup(book)
+    ready(window, book)
     window.check.load()
     window.check.start_check()
     window.check.save()
@@ -361,13 +381,69 @@ def test_choosing_a_backup_through_the_file_dialog(master, tmp_path, immediate, 
     window.backup_button.invoke()
 
     assert window.choice.path == book and window.backup_var.get() == str(book)
-    assert window.source_text.get() == f"備援檔：{book.name}"
+    assert window.source_text.get().startswith(f"備援檔：{book.name}；")
     assert json.loads((tmp_path / ".local" / FILE_NAME).read_text(encoding="utf-8"))[BACKUP_KEY] == str(book)
     assert asked[0]["initialdir"] is None and asked[0]["title"] == "選擇當天的備援檔"
 
     window.backup_button.invoke()
 
     assert asked[1]["initialdir"] == str(book.parent)
+
+
+def test_choosing_a_price_folder_through_the_folder_dialog(
+    master, tmp_path, immediate, no_database, monkeypatch
+) -> None:
+    """按價格檔資料夾旁的「選擇…」（#682）：只選資料夾、不選檔；寫進頁首、條件來源與 .local/，下次從同一個資料夾開始選。"""
+    folder = tmp_path / "價格檔"
+    folder.mkdir()
+    window = open_window(master, tmp_path, immediate)
+    asked = []
+
+    def choose(**kwargs):
+        asked.append(kwargs)
+        return str(folder)
+
+    monkeypatch.setattr(backup_app.filedialog, "askdirectory", choose)
+
+    window.prices_button.invoke()
+
+    assert window.choice.prices == folder and window.prices_var.get() == str(folder)
+    assert window.source_text.get().endswith(f"；價格檔資料夾：{folder.name}")
+    assert json.loads((tmp_path / ".local" / FILE_NAME).read_text(encoding="utf-8"))[PRICES_KEY] == str(folder)
+    assert asked[0]["initialdir"] is None and "價格檔資料夾" in asked[0]["title"]
+
+    window.prices_button.invoke()
+
+    assert asked[1]["initialdir"] == str(folder)
+
+
+def test_changing_the_price_folder_clears_the_preview(master, tmp_path, immediate, no_database, monkeypatch) -> None:
+    s = spec()
+    book = backup_of(tmp_path, s)
+    other = shutil.copytree(prices_of(book), tmp_path / "另一個價格檔資料夾")
+    window = open_window(master, tmp_path, immediate)
+    ready(window, book)
+    window.check._select_pdfs(pdfs_of(tmp_path, s))
+    window.check.load()
+    assert window.check.shown is not None
+
+    assert window.use_prices(Path(other))
+
+    assert window.session.preview is None and window.check.shown is None
+    assert window.check.status.get() == "來源已更新，請重新載入預覽。"
+
+
+def test_a_busy_check_tab_keeps_its_price_folder(master, tmp_path, immediate, no_database, monkeypatch) -> None:
+    window = open_window(master, tmp_path, immediate)
+    shown = []
+    monkeypatch.setattr(messagebox, "showinfo", lambda *a, **k: shown.append(a))
+    chosen = []
+    monkeypatch.setattr(backup_app.filedialog, "askdirectory", lambda **k: chosen.append(k) or "")
+    window.check.pending = object()  # 正在讀預覽
+
+    window.choose_prices()
+
+    assert shown and chosen == [] and window.choice.prices is None
 
 
 def test_the_regular_check_tab_still_offers_both_sources(master, tmp_path) -> None:
@@ -393,13 +469,20 @@ def test_mail_drafts_need_a_result_file_and_a_backup(master, tmp_path, immediate
     mail.result_var.set(str(tmp_path / "核對結果.xlsx"))
     mail.start()
 
-    assert shown == ["請先選擇核對結果檔（商品資料讀它的「回填後」）。", "請先在視窗最上方按「選擇…」選當天的備援檔。"]
-    assert not mail.working and mail.kpis.winfo_manager() == ""
     window.choice.choose(tmp_path / "備援檔.xlsx")
+    mail.start()
+
+    assert shown == [
+        "請先選擇核對結果檔（商品資料讀它的「回填後」）。",
+        "請先在視窗最上方按「選擇…」選當天的備援檔。",
+        "請先在視窗最上方按「選擇…」選價格檔資料夾。",
+    ]
+    assert not mail.working and mail.kpis.winfo_manager() == ""
+    window.choice.choose_prices(tmp_path)
     monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: False)
     mail.start()  # 確認時按「否」：不建草稿
 
-    assert shown[2:] == [] and mail.status_var.get() == "已取消，沒有建立任何草稿。"
+    assert shown[3:] == [] and mail.status_var.get() == "已取消，沒有建立任何草稿。"
     assert not mail.working and not any(tmp_path.glob("寄信草稿清單_*.xlsx"))
     assert any("備援檔的承作 FC 與信箱" in t for t in texts(mail.frame, ttk.Label)), "說明寫備援檔，不寫資料庫"
 
@@ -437,15 +520,16 @@ def reopen(tk_root, install: Path, immediate) -> tuple[tk.Toplevel, BackupWindow
 def test_chosen_paths_are_prefilled_on_the_next_launch(
     master, tk_root, tmp_path, immediate, no_database, monkeypatch
 ) -> None:
-    """選好根目錄、備援檔、輸出位置、結果清單位置後（還沒按開始），下次開視窗都帶入；核對結果檔不帶舊檔（#633）。"""
-    install, root, out, listed = (tmp_path / name for name in ("安裝", "商品", "批次", "清單"))
-    for folder in (install, root, out, listed):
+    """選好根目錄、備援檔、價格檔資料夾、輸出位置、結果清單位置後（還沒按開始），下次開視窗都帶入；核對結果檔不帶舊檔（#633）。"""
+    install, root, out, listed, prices = (tmp_path / name for name in ("安裝", "商品", "批次", "清單", "價格檔"))
+    for folder in (install, root, out, listed, prices):
         folder.mkdir()
     book = write_backup(tmp_path / "備援檔.xlsx")
     window = open_window(master, install, immediate)
     monkeypatch.setattr(tabs_base, "ask_dir", lambda title, current: str(root))
     window.root_folder.change()  # 頁首「變更…」
     window.use_backup(book)
+    window.use_prices(prices)
     set_if_chosen(window.prepare.out_var, lambda: str(out))  # 欄位旁的「選擇…」
     set_if_chosen(window.mail.out_var, lambda: str(listed))
     window._check_saved(tmp_path / "核對結果.xlsx")  # 這一回合的核對結果檔不記到下次
@@ -455,6 +539,7 @@ def test_chosen_paths_are_prefilled_on_the_next_launch(
     try:
         assert again.root_folder.var.get() == str(root)
         assert again.backup_var.get() == str(book) and again.choice.path == book
+        assert again.prices_var.get() == str(prices) and again.choice.prices == prices
         assert again.prepare.out_var.get() == str(out)
         assert again.mail.out_var.get() == str(listed)
         assert again.mail.result_var.get() == "", "剛開視窗、還沒核對時不帶舊的核對結果檔"
@@ -495,6 +580,19 @@ def test_a_missing_backup_is_named_in_the_hint(master, tmp_path, immediate, no_d
     assert "上次記住的備援檔已經找不到" in window.prepare.hint.text.get()
 
 
+def test_a_missing_price_folder_is_named_in_the_hint(master, tmp_path, immediate, no_database) -> None:
+    """記住的價格檔資料夾連不上（公槽沒連上）：留空、提示條寫出價格檔資料夾；記住的值不刪。"""
+    gone = tmp_path / "連不上的價格檔資料夾"
+    memory = backup_memory(tmp_path)
+    memory.remember(**{PRICES_KEY: str(gone)})
+
+    window = open_window(master, tmp_path, immediate)
+
+    assert window.choice.prices is None and window.prices_var.get() == ""
+    assert "上次記住的價格檔資料夾已經找不到" in window.prepare.hint.text.get()
+    assert memory.load()[PRICES_KEY] == str(gone)
+
+
 def test_stale_remembered_checks_files_and_folders(tmp_path) -> None:
     """備援檔要是檔案、其他要是資料夾；沒記過的不算找不到。"""
     folder, book = tmp_path / "資料夾", tmp_path / "備援檔.xlsx"
@@ -502,7 +600,8 @@ def test_stale_remembered_checks_files_and_folders(tmp_path) -> None:
     book.write_bytes(b"")
 
     assert stale_remembered({}) == []
-    assert stale_remembered({"root": str(folder), BACKUP_KEY: str(book), "out": str(folder)}) == []
+    assert stale_remembered({"root": str(folder), BACKUP_KEY: str(book), PRICES_KEY: str(folder)}) == []
+    assert stale_remembered({PRICES_KEY: str(book)}) == [PRICES_KEY], "價格檔資料夾要是資料夾"
     assert stale_remembered({"root": str(book), BACKUP_KEY: str(folder), "mail_out": str(tmp_path / "沒有")}) == [
         "root",
         BACKUP_KEY,

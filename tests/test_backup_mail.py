@@ -1,9 +1,10 @@
-"""備援的寄信草稿（#617、ADR 0035）：不連資料庫，商品資料讀核對結果檔「回填後」，FC 與信箱讀備援檔。
+"""備援的寄信草稿（#617、ADR 0035）：不連資料庫，商品資料讀核對結果檔「回填後」，FC 與信箱讀備援檔，
+風險等級的波動率讀價格檔資料夾裡交易日那一份（#682）。
 
 - 寄信條件、收件人與副本規則、範本填值、結果清單和正式視窗同一份（`mail_drafts.draft_from`），草稿用假的建立器。
 - 信箱分頁沒有固定副本、FC 名字對不到、核對結果檔沒有這檔時，原因寫進結果清單，其他檔照常。
 - 同一組資料，資料庫實作與備援實作建出的草稿（收件人、副本、主旨、附件、信件表的值）相同（`db` 測試）。
-表、商品、人名、信箱與日期全部虛構（tests/backup_synth.py、tests/order_synth.py、tests/db_synth.py）。
+表、商品、人名、信箱與日期全部虛構（tests/backup_synth.py、tests/order_synth.py、tests/db_synth.py、tests/price_synth.py）。
 """
 
 from __future__ import annotations
@@ -18,17 +19,19 @@ from pathlib import Path
 import openpyxl
 import pytest
 
+import price_synth
 from backup_synth import person, rating, write_backup
 from db_synth import inventory, price, seed_mailbox, seed_observable, seed_products, trade, write_daily
 from order_synth import A, B, sheet_line
 from sp_workflow import backup_mail
-from sp_workflow.backup_book import MAILBOX_SHEET, OPEN_SHEET, read_backup
+from sp_workflow.backup_book import MAILBOX_SHEET, read_backup
 from sp_workflow.backup_mail import NO_FIXED_CC, NOT_IN_RESULT, REPEATED_IN_RESULT, create_backup_drafts
 from sp_workflow.backup_source import risk_of
 from sp_workflow.check_source import IssuerCodes, RatingColumns, condition_row
 from sp_workflow.daily_import import import_daily
 from sp_workflow.import_config import load_import_config
 from sp_workflow.mail_drafts import DRAFTED, PENDING, Draft, MailDraftError, create_drafts, template_values
+from sp_workflow.price_files import PriceFolder
 from sp_workflow.product_record import COUPON_BARRIER_FIELD, UnderlyingPrice
 from sp_workflow.product_store import read_many
 from sp_workflow.risk_level import write_risk_level
@@ -43,6 +46,7 @@ PEOPLE = [  # 同 db_synth.seed_mailbox：Amy、Ben 是 FC，Pat 是 PM、固定
     person("Pat", "pat@example.com", "PM", "是"),
 ]
 RATINGS = [rating(issuer="BARC"), rating(issuer="SG")]  # 029、037 開頭的上手都有評等，風險等級算得出來
+TRADE_DAY = dt.date(2026, 10, 15)  # db_synth 交易列的交易日
 
 
 class FakeDrafter:
@@ -121,9 +125,19 @@ def out(tmp_path: Path) -> Path:
     return folder
 
 
-def run(text: str, root: Path, out: Path, result: Path, backup: Path):
+def prices_of(backup: Path) -> Path:
+    """備援檔旁邊的價格檔資料夾；還沒有時寫一份交易日的合成價格檔（AAA UW、BBB UN 的 200日波動率 31.5）。"""
+    folder = backup.parent / "價格檔"
+    if not folder.exists():
+        lines = [price_synth.line(code, last=TRADE_DAY - dt.timedelta(days=1)) for code in ("AAA UW", "BBB UN")]
+        price_synth.write_prices(folder, TRADE_DAY, lines)
+    return folder
+
+
+def run(text: str, root: Path, out: Path, result: Path, backup: Path, prices: Path | None = None):
     drafter = FakeDrafter()
-    receipt = create_backup_drafts(text, root, out, result, backup, PATHS, drafter=drafter, now=NOW)
+    folder = prices_of(backup) if prices is None else prices
+    receipt = create_backup_drafts(text, root, out, result, backup, folder, PATHS, drafter=drafter, now=NOW)
     return receipt, drafter
 
 
@@ -154,9 +168,9 @@ def test_drafts_read_the_result_file_and_the_backup(tmp_path: Path, root: Path, 
     assert values[(10, 3)] == "KO (100%)" and values[(12, 5)] == 32.5
     assert values[(2, 3)] == dt.datetime(2026, 10, 22, tzinfo=dt.UTC), "發行日是核對回填的值"
     assert values[(5, 10)] == "Daily Memory" and values[(5, 13)] == 98.5 and values[(5, 15)] == "EKI"
-    book = read_backup(backup)
-    level = risk_of(A, draft.template_product, dt.date(2026, 10, 15), book, load_import_config(PATHS))
-    assert level.level and draft.risk_level == level.level, "風險等級用核對時同一個算法在備援檔重算"
+    book, prices = read_backup(backup), PriceFolder(prices_of(backup))
+    level = risk_of(A, draft.template_product, TRADE_DAY, prices, book.ratings, load_import_config(PATHS))
+    assert level.level and draft.risk_level == level.level, "風險等級用核對時同一個算法重算（交易日那份價格檔）"
     assert receipt.last_import is None
     assert source_sheet(receipt)[0] == ("備援檔", "備援檔.xlsx") and source_sheet(receipt)[2] == (
         "核對結果檔",
@@ -279,10 +293,10 @@ def test_unusable_files_stop_the_batch_naming_only_the_file(tmp_path: Path, root
     result = write_result(tmp_path / "核對結果.xlsx", [result_line(A)])
     other = write_result(tmp_path / "別的.xlsx", [result_line(A)], title="工作表1")
     (tmp_path / "壞.xlsx").write_text("不是 Excel", encoding="utf-8")
-    missing = write_backup(tmp_path / "缺頁.xlsx", drop=[OPEN_SHEET])
+    missing = write_backup(tmp_path / "缺頁.xlsx", drop=[MAILBOX_SHEET])
     cases = [
         (result, tmp_path / "壞.xlsx", "打不開備援檔：壞.xlsx"),
-        (result, missing, f"缺少分頁：{OPEN_SHEET}"),
+        (result, missing, f"缺少分頁：{MAILBOX_SHEET}"),
         (tmp_path / "沒有.xlsx", backup, "找不到核對結果檔 沒有.xlsx"),
         (other, backup, "別的.xlsx 的第一張工作表是「工作表1」不是「回填後」"),
     ]
@@ -319,8 +333,8 @@ def test_database_and_backup_build_the_same_drafts(pg, tmp_path: Path, root: Pat
         inventory(C, [("北區", 1)]),
     ]
     prices = [price("AAA UW"), price("BBB UN", 50.0)]
-    backup = write_backup(tmp_path / "備援檔.xlsx", trades=trades, prices=prices, people=PEOPLE, ratings=RATINGS)
-    book, config = read_backup(backup), load_import_config(PATHS)
+    backup = write_backup(tmp_path / "備援檔.xlsx", trades=trades, people=PEOPLE, ratings=RATINGS)
+    book, config, folder = read_backup(backup), load_import_config(PATHS), PriceFolder(prices_of(backup))
     seed_mailbox(pg)
     import_daily(write_daily(tmp_path / "每日更新.xlsx", trades, prices), pg)
     seed_products(pg, inventories)
@@ -330,7 +344,7 @@ def test_database_and_backup_build_the_same_drafts(pg, tmp_path: Path, root: Pat
     ratings = RatingColumns(book.ratings, IssuerCodes.of(config.issuer_prefixes, FMT))
     rows = []
     for tdcc, found in stored.items():
-        risk = risk_of(tdcc, found.columns, found.columns["trade_date"], book, config)
+        risk = risk_of(tdcc, found.columns, found.columns["trade_date"], folder, book.ratings, config)
         with pg.transaction():
             write_risk_level(pg, tdcc, risk)
         values = condition_row(found, FMT, ratings, risk)
