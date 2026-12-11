@@ -37,7 +37,6 @@ from sp_workflow.check_terms import (
     CalcLine,
     CalcReceipt,
     CheckTermsError,
-    Difference,
     load_calendar,
     recalculate,
     release_differences,
@@ -108,7 +107,7 @@ from sp_workflow.order_terms import OrderRow, collect_orders
 from sp_workflow.preparation import PrepareReceipt, prepare_batch
 from sp_workflow.product_backfill import ProductBackfillError, ProductBackfillReceipt, backfill_products
 from sp_workflow.product_export import ExportReceipt, export_summary
-from sp_workflow.product_store import Stored, StoredEvent, read
+from sp_workflow.product_store import Difference, Stored, StoredEvent, read
 from sp_workflow.product_terms import (
     BatchReceipt,
     Draft,

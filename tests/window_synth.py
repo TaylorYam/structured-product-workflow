@@ -13,11 +13,12 @@ from fcn_checker.ui import Background
 from order_synth import CONFIG
 from sp_workflow import app
 from sp_workflow.app import PanelWindow
-from sp_workflow.check_terms import TO_CONFIRM, CalcLine, Difference
+from sp_workflow.check_terms import TO_CONFIRM, CalcLine
 from sp_workflow.documents import DocKind
 from sp_workflow.local_settings import FolderMemory
 from sp_workflow.order_terms import OrderRow
 from sp_workflow.preparation import PREPARED, SKIPPED, PreparedDocument, PrepareReceipt, ProductOutcome
+from sp_workflow.product_store import Difference
 from sp_workflow.product_terms import drafts_from
 from sp_workflow.tabs import recalc
 from sp_workflow.tabs.base import DatabaseLogin

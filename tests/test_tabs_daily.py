@@ -13,7 +13,7 @@ import pytest
 import sp_workflow.tabs.daily
 import sp_workflow.tabs.orders
 from order_synth import CONFIG, order_row
-from sp_workflow.check_terms import DONE, WAIT_PRICES, CalcLine, CalcReceipt, Difference
+from sp_workflow.check_terms import DONE, WAIT_PRICES, CalcLine, CalcReceipt
 from sp_workflow.close_prices import CloseSummary, HistoryProblem, HistoryReceipt
 from sp_workflow.daily_import import (
     NEW_TRADES,
@@ -31,7 +31,7 @@ from sp_workflow.observation import EventChange, ObservationReceipt
 from sp_workflow.order_terms import PENDING as ORDER_PENDING
 from sp_workflow.order_terms import OrderRow
 from sp_workflow.product_backfill import IMPORTED, ProductBackfillReceipt
-from sp_workflow.product_store import PricingState
+from sp_workflow.product_store import Difference, PricingState
 from sp_workflow.split_calendar import CalendarReceipt, Moved, Skipped
 from sp_workflow.stock_splits import Split
 from sp_workflow.window_actions import (
