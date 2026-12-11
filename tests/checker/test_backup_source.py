@@ -1,7 +1,10 @@
-"""備援核對的條件來源（#614、ADR 0035）：從備援檔算出核對條件，不連資料庫、不寫回。
+"""備援核對的條件來源（#614、#683、ADR 0035）：從備援檔（評等）、貼上的交易明細與起單建檔、價格檔算出核對條件，
+不連資料庫、不寫回。
 
-- `fcn-batch --backup --price-folder` 跑完預覽、核對、存檔（沒有 `.env`、不連資料庫），結果檔名與核對紀錄的來源
-  （備援檔與用到的每一份價格檔的檔名、sha256）。
+- `fcn-batch --backup --trades --orders --price-folder` 跑完預覽、核對、存檔（沒有 `.env`、不連資料庫），結果檔名與
+  核對紀錄的來源（備援檔、兩份貼上檔與用到的每一份價格檔的檔名、sha256）。
+- 同一天的資料用貼上（畫面顯示的字、剪貼簿的完整值，新舊交易明細版面）和用舊備援檔（兩頁貼在檔裡）算出的核對條件
+  逐欄相同（#683）。
 - 股價讀價格檔（#682）：收盤價、開盤價取 Strike date 之後第一份存在的檔（那一列的昨日價格日期要等於 Strike date）；
   明日開盤價取檔名等於 Strike date 那份的今日開盤價；找不到檔、日期不符、缺代碼、值衝突時不產生列、寫出原因；
   VWAP 留空。風險等級的波動率取交易日那一份。
@@ -22,7 +25,7 @@ import pytest
 
 import barc_synth
 import price_synth
-from backup_synth import write_backup
+from backup_synth import order_rows, trade_rows, write_backup, write_pasted, xml_spreadsheet
 from barc_synth import build_pdf
 from db_synth import price, trade, write_daily
 from fcn_checker.batch import Category, check_batch, preview_batch
@@ -44,6 +47,7 @@ from harness import CONFIG, ROOT, cli_root, load_record, with_iis
 from order_synth import sheet_line, write_sheet
 from reference_synth import UL, Ratings
 from sp_workflow.backup_book import read_backup
+from sp_workflow.backup_paste import ORDER_FILE, TRADE_FILE, Pasted, files_in, read_pasted, xml_text
 from sp_workflow.backup_source import NO_WRITE_BACK, BackupSource, conditions, risk_of
 from sp_workflow.check_source import CheckSourceError, write_back
 from sp_workflow.file_tools import sha256_file
@@ -141,6 +145,9 @@ def prices_of(book: Path) -> Path:
     return book.parent / PRICE_DIR
 
 
+_PASTED = ("trades", "order_lines", "trade_headers", "order_headers")  # `write_pasted` 的參數
+
+
 def backup_of(
     tmp_path: Path,
     *specs: barc_synth.Spec,
@@ -148,25 +155,29 @@ def backup_of(
     files: dict[dt.date, list[tuple]] | None = None,
     **kw,
 ) -> Path:
-    """和合成說明書一致的備援檔（起單建檔、交易明細、評等），旁邊的 `價格檔` 資料夾放合成價格檔（`files`：
-    日期 → 列，預設 `default_files`；已經有的同名檔照樣覆寫）。`kw` 覆寫 `write_backup` 的參數。"""
-    options = {
-        "order_lines": [order_line(s) for s in specs],
-        "trades": [trade_line(s.product_code) for s in specs],
-        "ratings": RATING_LINES,
-        **kw,
-    }
+    """和合成說明書一致的備援檔（評等）；同一個資料夾存貼上的交易明細與起單建檔（同載入預覽存進批次資料夾，#683），
+    旁邊的 `價格檔` 資料夾放合成價格檔（`files`：日期 → 列，預設 `default_files`；已經有的同名檔照樣覆寫）。
+    `kw` 裡 `trades`、`order_lines`（與表頭）給 `write_pasted`，其他覆寫 `write_backup` 的參數。"""
+    pasted = {"order_lines": [order_line(s) for s in specs], "trades": [trade_line(s.product_code) for s in specs]}
+    pasted.update({key: kw.pop(key) for key in _PASTED if key in kw})
     price_synth.write_folder(tmp_path / PRICE_DIR, default_files(*specs) if files is None else files)
-    return write_backup(tmp_path / name, **options)
+    write_pasted(tmp_path, **pasted)
+    return write_backup(tmp_path / name, **{"ratings": RATING_LINES, **kw})
+
+
+def pasted_of(book: Path) -> tuple[Path, Path]:
+    """備援檔旁邊存的 (交易明細檔, 起單建檔檔)。"""
+    return files_in(book.parent)
 
 
 def pdfs_of(tmp_path: Path, *specs: barc_synth.Spec) -> list[Path]:
     return with_iis([build_pdf(tmp_path / f"{s.product_code}_TS.pdf", s) for s in specs])
 
 
-def from_backup(path: Path, *tdccs: str) -> ConditionSource:
+def from_backup(path: Path, *tdccs: str, pasted: Pasted | None = None) -> ConditionSource:
     prices = PriceFolder(prices_of(path))
-    return conditions(read_backup(path), prices, tdccs, FMT, IMPORT, digest=sha256_file(path))
+    pasted = pasted or read_pasted(*pasted_of(path))
+    return conditions(read_backup(path), pasted, prices, tdccs, FMT, IMPORT, digest=sha256_file(path))
 
 
 def row_of(source: ConditionSource, tdcc: str):
@@ -197,8 +208,12 @@ def test_cli_checks_pdfs_from_the_backup_without_a_database(tmp_path, monkeypatc
     assert not (root / ".env").exists()
 
     folder = prices_of(book)
+    trades, orders = pasted_of(book)
     code = cli.main(
-        ["--backup", str(book), "--price-folder", str(folder), *map(str, pdfs), "--out", str(tmp_path / "out")]
+        [
+            *("--backup", str(book), "--trades", str(trades), "--orders", str(orders)),
+            *("--price-folder", str(folder), *map(str, pdfs), "--out", str(tmp_path / "out")),
+        ]
     )
 
     out = capsys.readouterr().out
@@ -208,15 +223,24 @@ def test_cli_checks_pdfs_from_the_backup_without_a_database(tmp_path, monkeypatc
     assert NO_WRITE_BACK in out
     source = load_record(root)["metadata"]["inputs"]["reference_sheet"]
     assert source["source"] == BACKUP and source["file"] == book.name and source["sha256"] == sha256_file(book)
+    assert source["pasted_files"] == [{"file": p.name, "sha256": sha256_file(p)} for p in (trades, orders)]
+    assert [p["file"] for p in source["pasted_files"]] == [TRADE_FILE, ORDER_FILE]
     used = [folder / "20261105.xlsx", folder / "20261106.xlsx"]  # 交易日那份（波動率）、下一份（收盤價）
     assert source["price_files"] == [{"file": p.name, "sha256": sha256_file(p)} for p in used]
 
 
 @pytest.mark.parametrize(
     ("extra", "message"),
-    [([], "要用 --price-folder 指定價格檔資料夾"), (["--database", "--price-folder", "x"], "只和 --backup 一起用")],
+    [
+        (["--orders", "o", "--price-folder", "x"], "要用 --trades 指定交易明細檔"),
+        (["--trades", "t", "--price-folder", "x"], "要用 --orders 指定起單建檔檔"),
+        (["--trades", "t", "--orders", "o"], "要用 --price-folder 指定價格檔資料夾"),
+        (["--database", "--price-folder", "x"], "--price-folder 只和 --backup 一起用"),
+        (["--database", "--trades", "t"], "--trades 只和 --backup 一起用"),
+        (["--database", "--orders", "o"], "--orders 只和 --backup 一起用"),
+    ],
 )
-def test_cli_price_folder_goes_with_backup_only(tmp_path, capsys, extra, message) -> None:
+def test_cli_backup_files_go_with_backup_only(tmp_path, capsys, extra, message) -> None:
     from fcn_checker import cli
 
     backup = [] if "--database" in extra else ["--backup", str(tmp_path / "備援檔.xlsx")]
@@ -241,8 +265,7 @@ def test_cli_unreadable_backup_is_a_whole_batch_error_naming_the_file(tmp_path, 
 
     code = cli.main(
         [
-            "--backup",
-            str(broken),
+            *("--backup", str(broken), "--trades", "t.txt", "--orders", "o.txt"),
             "--price-folder",
             str(tmp_path),
             str(tmp_path / f"{OTHER}_TS.pdf"),
@@ -453,8 +476,8 @@ def test_problem_products_are_not_checked_and_the_rest_of_the_batch_is(tmp_path)
     assert "待確認" in absent[OTHER] and "幣別" in absent[OTHER], absent[OTHER]
     assert "Coupon p.a. (%)：必填" in absent[THIRD]
     assert "價格檔 20261106.xlsx：UL_1 NOP UN：沒有這個代碼，算不出進場價" in absent[priceless]
-    assert absent[absent_order] == "備援檔的「起單建檔」沒有這檔，不核對"
-    assert absent[absent_trade] == "備援檔的「交易明細」沒有這檔，不核對"
+    assert absent[absent_order] == "貼上的「起單建檔」沒有這檔，不核對"
+    assert absent[absent_trade] == "貼上的「交易明細」沒有這檔，不核對"
 
 
 def test_reasons_reach_the_check_results_and_cannot_be_released(tmp_path) -> None:
@@ -489,19 +512,19 @@ def test_cancelled_trades_and_blocked_trade_rows_are_reasons(tmp_path) -> None:
 
     absent = from_backup(book, s.product_code, OTHER).sheet.absent
 
-    assert absent[s.product_code] == "備援檔的「交易明細」這檔的列都已取消，不核對"
-    assert "備援檔的「交易明細」這檔有問題：" in absent[OTHER] and "金額 沒有值" in absent[OTHER]
+    assert absent[s.product_code] == "貼上的「交易明細」這檔的列都已取消，不核對"
+    assert "貼上的「交易明細」這檔有問題：" in absent[OTHER] and "金額 沒有值" in absent[OTHER]
 
 
 def test_a_tdcc_on_several_order_lines_is_a_reason(tmp_path) -> None:
-    """備援檔的起單建檔同一檔好幾列（#680）：那一檔不核對、原因寫出列號，不是「沒有這檔」。"""
+    """貼上的起單建檔同一檔好幾列（#680）：那一檔不核對、原因寫出列號（貼上內容的第幾列），不是「沒有這檔」。"""
     s = spec()
     book = backup_of(tmp_path, s, order_lines=[order_line(s), order_line(s)], trades=[trade_line(s.product_code)])
 
     absent = from_backup(book, s.product_code).sheet.absent
 
-    assert absent[s.product_code].startswith("備援檔的「起單建檔」這檔有問題：TDCC：起單建檔裡這檔有好幾列（第 ")
-    assert absent[s.product_code].endswith("同一檔只能有一列，請改成一列；改好備援檔再核對")
+    assert absent[s.product_code].startswith("貼上的「起單建檔」這檔有問題：TDCC：起單建檔裡這檔有好幾列（第 2、3 列）")
+    assert absent[s.product_code].endswith("同一檔只能有一列，請改成一列；改好後重新貼上、重新載入預覽")
 
 
 # ---------- 風險等級、評等 ----------
@@ -576,10 +599,10 @@ def test_cli_prints_why_the_risk_level_is_pending(tmp_path, monkeypatch, capsys)
     cli_root(tmp_path, monkeypatch)
 
     folder = str(prices_of(book))
+    trades, orders = map(str, pasted_of(book))
     cli.main(
         [
-            "--backup",
-            str(book),
+            *("--backup", str(book), "--trades", trades, "--orders", orders),
             "--price-folder",
             folder,
             *map(str, pdfs_of(tmp_path, s)),
@@ -598,23 +621,30 @@ def test_backup_source_writes_nothing_back(tmp_path) -> None:
     s = spec()
     book = backup_of(tmp_path, s)
     folder = prices_of(book)
-    source = BackupSource(book, folder, PATHS)
+    source = BackupSource(book, *pasted_of(book), folder, PATHS)
     conditions_ = source.conditions(pdfs_of(tmp_path, s), FMT)
     outcome, receipt = run_batch(CONFIG, conditions_, pdfs_of(tmp_path, s), tmp_path / "out", root=tmp_path)
 
     assert conditions_.name == BACKUP and not conditions_.is_database
     used = [folder / "20261105.xlsx", folder / "20261106.xlsx"]
     assert conditions_.files == ()
-    assert conditions_.hashed == ((book, sha256_file(book)), *((p, sha256_file(p)) for p in used))  # 讀取前取的
+    read = (book, *pasted_of(book), *used)
+    assert conditions_.hashed == tuple((p, sha256_file(p)) for p in read)  # 讀取時取的
     assert source.write_back(outcome, receipt) == NO_WRITE_BACK
     with pytest.raises(CheckSourceError, match="不是資料庫來源"):
         write_back(None, outcome, receipt, FMT, prefixes=IMPORT.issuer_prefixes)  # 資料庫寫回也不收備援檔來源
 
 
-def test_unreadable_backup_is_an_ingestion_error_naming_only_the_file(tmp_path) -> None:
-    missing = tmp_path / "沒有這個檔.xlsx"
+@pytest.mark.parametrize("which", ["book", "trades", "orders"])
+def test_unreadable_inputs_are_an_ingestion_error_naming_only_the_file(tmp_path, which) -> None:
+    book = backup_of(tmp_path, spec())
+    trades, orders = pasted_of(book)
+    missing = {"book": tmp_path / "沒有這個檔.xlsx", "trades": trades, "orders": orders}[which]
+    if which != "book":
+        missing.unlink()
+    inputs = {"book": book, "trades": trades, "orders": orders, which: missing}
     with pytest.raises(IngestionError) as raised:
-        BackupSource(missing, tmp_path, PATHS).conditions([tmp_path / f"{OTHER}_TS.pdf"], FMT)
+        BackupSource(*inputs.values(), tmp_path, PATHS).conditions([tmp_path / f"{OTHER}_TS.pdf"], FMT)
 
     message = str(raised.value)
     assert raised.value.reason_code == "backup_unavailable"
@@ -622,13 +652,34 @@ def test_unreadable_backup_is_an_ingestion_error_naming_only_the_file(tmp_path) 
     assert str(tmp_path) not in message, "不印完整路徑"
 
 
-def test_a_backup_changed_after_reading_stops_the_check(tmp_path) -> None:
-    """來源快照記讀取前的 sha256：讀完之後、預覽取快照之前改了備援檔，也要擋下（不是用預覽時重算的 hash）。"""
+def test_a_wrong_pasted_file_names_the_file_and_the_problem(tmp_path) -> None:
+    book = backup_of(tmp_path, spec())
+    trades, orders = pasted_of(book)
+    orders.write_bytes(trades.read_bytes())  # 交易明細存成起單建檔
+
+    with pytest.raises(IngestionError) as raised:
+        BackupSource(book, trades, orders, tmp_path, PATHS).conditions([tmp_path / f"{OTHER}_TS.pdf"], FMT)
+
+    assert str(raised.value) == (
+        f"讀貼上的交易明細、起單建檔失敗：{ORDER_FILE}：「起單建檔」那一格貼的是交易明細（表頭是交易明細的欄），"
+        "請改貼到「交易明細」那一格"
+    )
+
+
+@pytest.mark.parametrize("changed", ["book", "trades", "orders"])
+def test_an_input_changed_after_reading_stops_the_check(tmp_path, changed) -> None:
+    """來源快照記讀取時的 sha256：讀完之後、預覽取快照之前改了備援檔或存下來的貼上檔，也要擋下（不是用預覽時重算的
+    hash；#683）。"""
     s = spec()
     book = backup_of(tmp_path, s)
     pdfs = pdfs_of(tmp_path, s)
-    source = BackupSource(book, prices_of(book), PATHS).conditions(pdfs, FMT)
-    write_backup(book, trades=[trade_line(s.product_code, 2000000)])  # 同一個檔名，內容不同
+    source = BackupSource(book, *pasted_of(book), prices_of(book), PATHS).conditions(pdfs, FMT)
+    if changed == "book":  # 同一個檔名，內容不同
+        write_backup(book, ratings=[])
+    elif changed == "trades":
+        write_pasted(tmp_path, trades=[trade_line(s.product_code, 2000000)], order_lines=[order_line(s)])
+    else:
+        write_pasted(tmp_path, trades=[trade_line(s.product_code)], order_lines=[order_line(s, **{"Tenor (m)": 9})])
 
     preview = preview_batch(CONFIG, source, pdfs)
 
@@ -643,7 +694,7 @@ def test_a_price_file_changed_after_loading_stops_the_check(tmp_path) -> None:
     s = spec()
     book = backup_of(tmp_path, s)
     pdfs = pdfs_of(tmp_path, s)
-    source = BackupSource(book, prices_of(book), PATHS).conditions(pdfs, FMT)
+    source = BackupSource(book, *pasted_of(book), prices_of(book), PATHS).conditions(pdfs, FMT)
     price_synth.write_prices(prices_of(book), PRICE_DAY, price_lines(s, open_=1.0))  # 同一個檔名，內容不同
 
     preview = preview_batch(CONFIG, source, pdfs)
@@ -659,7 +710,7 @@ def test_a_price_file_that_appears_later_does_not_stop_the_check(tmp_path) -> No
     s = spec()
     book = backup_of(tmp_path, s)
     pdfs = pdfs_of(tmp_path, s)
-    source = BackupSource(book, prices_of(book), PATHS).conditions(pdfs, FMT)
+    source = BackupSource(book, *pasted_of(book), prices_of(book), PATHS).conditions(pdfs, FMT)
     price_synth.write_prices(prices_of(book), dt.date(2026, 11, 9), price_lines(s, last=PRICE_DAY))
 
     assert preview_batch(CONFIG, source, pdfs).snapshot.still_valid()
@@ -670,6 +721,85 @@ def test_loading_does_not_pull_in_psycopg() -> None:
     probe = "import sys, sp_workflow.backup_source; print('psycopg' in sys.modules)"
     found = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True)
     assert found.stdout.strip() == "False"
+
+
+# ---------- 貼上和舊備援檔（兩頁貼在檔裡）算出的核對條件相同（#683） ----------
+
+
+def old_backup_inputs(path: Path, trades: list[dict], lines: list[dict], trade_headers) -> Pasted:
+    """#683 以前的做法：交易明細、起單建檔兩頁貼在備援檔裡，直接讀 Excel 格子（同以前 `read_backup` 的讀法）。"""
+    import openpyxl
+
+    from sp_workflow import daily_import, order_terms
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "交易明細"
+    for row in trade_rows(trades, trade_headers):
+        ws.append(row)
+    orders = wb.create_sheet("起單建檔")  # 同每天的起單建檔：第 2 列表頭、從 B 欄開始
+    orders.append([])
+    for row in order_rows(lines):
+        orders.append([None, *row])
+    wb.save(path)
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    try:
+        daily = daily_import.read_daily_sheets(wb["交易明細"], None)
+        cells = order_terms.sheet_rows([tuple(r) for r in wb["起單建檔"].iter_rows(values_only=True)], "起單建檔")
+    finally:
+        wb.close()
+    return Pasted(path, path, daily, cells)
+
+
+@pytest.mark.parametrize("source", ["text", "xml"])
+@pytest.mark.parametrize("legacy", [False, True], ids=["new", "legacy"])
+def test_pasted_and_old_backup_give_the_same_conditions(tmp_path, source, legacy) -> None:
+    """同一天的資料：貼上（畫面顯示的字、剪貼簿的完整值）和舊備援檔兩頁直接讀格子，算出的核對條件逐欄相同、
+    沒有列的原因也相同（只差說明裡的檔名）。"""
+    from db_synth import legacy_trade
+    from sp_workflow.daily_import import LEGACY_TRADE_HEADERS, TRADE_HEADERS
+
+    jp = UL("虛構日股", "東京證券交易所", "1111 JT", Decimal("1500"))
+    close, open_, vwap = spec(), spec(product_code=OTHER, underlyings=(jp,)), spec(product_code=THIRD)
+    cancelled = "029199990004"
+    lines = [
+        order_line(close, **{"Coupon p.a. (%)": Decimal("7.375")}),
+        order_line(open_, **{"期初價格": "明日開盤價"}),
+        order_line(vwap, **{"期初價格": "VWAP"}),
+        order_line(spec(product_code=cancelled)),
+    ]
+    trades = [
+        trade_line(close.product_code, 3000000),
+        trade_line(OTHER, 500000, FC2="Bob"),
+        trade_line(THIRD),
+        trade_line(OTHER, 20000),
+        trade_line(cancelled, 備註="Cancel"),
+    ]
+    headers = LEGACY_TRADE_HEADERS if legacy else TRADE_HEADERS
+    if legacy:
+        trades = [legacy_trade(t, "主管") for t in trades]
+    jp_line = {"open_": 1490.0, "today": NEXT_DAY, "today_open": 1234.5}
+    files = {
+        TRADE_DAY: [*price_lines(close, last=BEFORE_DAY), price_synth.line("1111 JT", 1500.0, last=BEFORE_DAY)],
+        PRICE_DAY: [*price_lines(close), price_synth.line("1111 JT", 1500.0, last=TRADE_DAY, **jp_line)],
+    }
+    book = backup_of(tmp_path, order_lines=lines, trades=trades, trade_headers=headers, files=files)
+    if source == "xml":  # 剪貼簿的完整值轉成的文字（視窗按 Ctrl+V 時放進貼上區的）
+        texts = (
+            xml_text(xml_spreadsheet(trade_rows(trades, headers))),
+            xml_text(xml_spreadsheet(order_rows(lines))),
+        )
+        for path, text in zip(pasted_of(book), texts, strict=True):
+            path.write_bytes(text.encode("utf-8"))
+    tdccs = [close.product_code, OTHER, THIRD, cancelled]
+
+    pasted = from_backup(book, *tdccs)
+    old = from_backup(book, *tdccs, pasted=old_backup_inputs(tmp_path / "舊備援檔.xlsx", trades, lines, headers))
+
+    assert [r.product_code.value for r in pasted.sheet.rows] == [close.product_code, OTHER, THIRD]
+    assert pasted.sheet.absent == old.sheet.absent == {cancelled: "貼上的「交易明細」這檔的列都已取消，不核對"}
+    assert pasted.table.headers == old.table.headers
+    assert pasted.table.rows == old.table.rows
 
 
 # ---------- 和資料庫排出的列相同 ----------

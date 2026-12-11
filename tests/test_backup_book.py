@@ -1,12 +1,11 @@
-"""備援檔的讀取（#613、ADR 0035）：程式現建的虛構備援檔用 `read_backup` 讀成型別化的資料，不連資料庫。
+"""備援檔的讀取（#613、#683、ADR 0035）：程式現建的虛構備援檔用 `read_backup` 讀成型別化的資料，不連資料庫。
 
-交易明細、起單建檔讀出來的值要和現有讀取端讀單獨的檔案時相同；信箱、評等是新分頁。股價不在備援檔（#682）：
-舊備援檔多 BBG_DATA、日股開盤(需要再貼) 兩頁時照樣讀、不讀那兩頁。資料全部虛構。
+備援檔只有信箱、評等兩頁（#683）：交易明細、起單建檔改在備援視窗貼上（`test_backup_paste.py`），股價讀價格檔（#682）。
+舊備援檔多交易明細、起單建檔、BBG_DATA、日股開盤(需要再貼) 幾頁時照樣讀、不讀那幾頁。資料全部虛構。
 """
 
 from __future__ import annotations
 
-import dataclasses
 import datetime as dt
 import re
 import subprocess
@@ -18,78 +17,41 @@ import pytest
 
 from backup_synth import (
     LEGACY_OPEN_SHEET,
+    LEGACY_ORDER_SHEET,
     LEGACY_PRICE_SHEET,
-    ORDER_LINES,
-    TRADES,
+    LEGACY_TRADE_SHEET,
     person,
     rating,
     write_backup,
 )
-from db_synth import price, write_daily
-from order_synth import CONFIG, HEADERS, PREFIXES, A, B, write_sheet
 from sp_workflow.backup_book import (
-    HIDDEN_SHEETS,
     INITIAL_LABEL,
     MAILBOX_HEADERS,
     MAILBOX_SHEET,
-    ORDER_SHEET,
     RATING_HEADERS,
     RATING_SHEET,
     SHEET_NAMES,
-    TRADE_SHEET,
     BackupBookError,
     read_backup,
     write_template,
 )
 from sp_workflow.credit_ratings import INITIAL
-from sp_workflow.daily_import import BLOCKED, TRADE_HEADERS, read_daily
 from sp_workflow.database import OperatorError
 from sp_workflow.mailbox import Person
-from sp_workflow.order_terms import SHEET_HEADERS as ORDER_SHEET_HEADERS
-from sp_workflow.order_terms import collect_orders, read_sheet
 
 
 def details(book, sheet: str) -> list[tuple[int, str]]:
     return [(p.row, p.detail) for p in book.problems if p.sheet == sheet]
 
 
-# ---------------------------------------------------------------- 和現有讀取端相同
-
-
-def test_trades_read_like_the_daily_update(tmp_path: Path) -> None:
-    trades = [*TRADES, {**TRADES[0], "TDCC": "12345", "金額": "很多"}, {**TRADES[1], "備註": "Cancel"}]
-    book = read_backup(write_backup(tmp_path / "b.xlsx", trades=trades))
-    alone = read_daily(write_daily(tmp_path / "d.xlsx", trades, [price("AAA UW")]), prices=False)
-
-    for name in (f.name for f in dataclasses.fields(alone)):
-        assert getattr(book.daily, name) == getattr(alone, name), name
-    assert book.daily.prices is None  # 股價讀價格檔（#682），備援檔沒有
-    assert set(book.daily.trades) == {A, B} and [line.kind for line in book.daily.blocked] == [BLOCKED]
-
-
-def test_order_sheet_reads_like_the_daily_order_sheet(tmp_path: Path) -> None:
-    lines = [*ORDER_LINES, {**ORDER_LINES[0], "TDCC": "037199990009", "Strike (%)": "八十", "KO Type": "weekly"}]
-    book = read_backup(write_backup(tmp_path / "b.xlsx", order_lines=lines))
-    alone = write_sheet(tmp_path / "o.xlsx", lines)
-
-    assert book.orders == read_sheet(alone)
-    rows = book.order_rows(PREFIXES, CONFIG.calendar)
-    expected = collect_orders(" ".join(book.orders), alone, PREFIXES, CONFIG.calendar)
-    assert [row.tdcc for row in rows] == [A, B, "037199990009"]
-    for got, want in zip(rows, expected, strict=True):
-        for name in (f.name for f in dataclasses.fields(want)):
-            if name != "source":
-                assert getattr(got, name) == getattr(want, name), (got.tdcc, name)
-        assert got.source == book.path
-    assert rows[1].values["期初價格"] == "開盤價" and rows[1].values["Strike date"] == dt.date(2026, 10, 16)
-    assert set(rows[2].notes) == {"Strike (%)", "KO Type"}  # 格子讀不懂記在那一檔，其他檔照讀
+# ---------------------------------------------------------------- 讀出來的值
 
 
 def test_every_sheet_returns_typed_values(tmp_path: Path) -> None:
     book = read_backup(write_backup(tmp_path / "b.xlsx"))
 
     assert book.sheets == {sheet: sheet for sheet in SHEET_NAMES}
-    assert list(SHEET_NAMES) == [TRADE_SHEET, ORDER_SHEET, MAILBOX_SHEET, RATING_SHEET]
+    assert list(SHEET_NAMES) == [MAILBOX_SHEET, RATING_SHEET]
     assert book.mailbox.people == (
         Person("Amy", "amy@example.com", "北區", False),
         Person("Bob", "bob@example.com", None, True),
@@ -204,18 +166,15 @@ def test_a_missing_sheet_stops_the_book(tmp_path: Path, sheet: str) -> None:
 
 
 def test_every_missing_sheet_is_listed_at_once(tmp_path: Path) -> None:
-    path = write_backup(tmp_path / "b.xlsx", drop=[MAILBOX_SHEET, RATING_SHEET, ORDER_SHEET])
+    path = write_backup(tmp_path / "b.xlsx", drop=[MAILBOX_SHEET, RATING_SHEET], legacy=True)
 
-    with pytest.raises(BackupBookError, match=re.escape("缺少分頁：起單建檔、信箱、評等，整份不讀")):
+    with pytest.raises(BackupBookError, match=re.escape("缺少分頁：信箱、評等，整份不讀")):
         read_backup(path)
 
 
 @pytest.mark.parametrize(
     ("sheet", "headers", "message"),
     [
-        (TRADE_SHEET, [h for h in TRADE_HEADERS if h != "FC2"], "「交易明細」的欄名和來源表不同"),
-        (ORDER_SHEET, [h for h in HEADERS if h != "KO Type"], "備援檔「起單建檔」的表頭少了：KO Type，整份不讀"),
-        (ORDER_SHEET, [h for h in HEADERS if h != "TDCC"], "備援檔「起單建檔」前 5 列找不到表頭（TDCC），整份不讀"),
         (MAILBOX_SHEET, ["名字", "Email"], "「信箱」的表頭不對，整份不讀：B1 應為「信箱」，實際是「Email」"),
         (RATING_SHEET, RATING_HEADERS[:-1], "「評等」的表頭不對，整份不讀：G1 應為「生效日」，實際是「空白」"),
     ],
@@ -226,18 +185,19 @@ def test_wrong_headers_stop_the_book_naming_the_sheet(tmp_path: Path, sheet: str
     with pytest.raises(BackupBookError, match=re.escape(message)) as caught:
         read_backup(path)
     assert isinstance(caught.value, OperatorError)
-    assert "請選每天的起單建檔" not in str(caught.value)  # 每天的起單建檔才有的提示，備援檔不印
 
 
-def test_an_old_backup_with_the_price_sheets_still_reads_and_ignores_them(tmp_path: Path) -> None:
-    """#682 以前的備援檔多 BBG_DATA、日股開盤(需要再貼) 兩頁：照樣讀，那兩頁不讀（內容寫壞了也不影響）。"""
+def test_an_old_backup_with_the_daily_sheets_still_reads_and_ignores_them(tmp_path: Path) -> None:
+    """以前的備援檔多交易明細、起單建檔（#683 以前）與 BBG_DATA、日股開盤(需要再貼)（#682 以前）：照樣讀，那幾頁不讀
+    （內容寫壞了也不影響）。"""
     path = write_backup(tmp_path / "b.xlsx", legacy=True)
-    assert {LEGACY_PRICE_SHEET, LEGACY_OPEN_SHEET} <= set(openpyxl.load_workbook(path).sheetnames)
+    old = {LEGACY_TRADE_SHEET, LEGACY_ORDER_SHEET, LEGACY_PRICE_SHEET, LEGACY_OPEN_SHEET}
+    assert old <= set(openpyxl.load_workbook(path).sheetnames)
 
     book = read_backup(path)
 
     assert book.sheets == {sheet: sheet for sheet in SHEET_NAMES}
-    assert set(book.daily.trades) == {A, B} and book.daily.prices is None
+    assert [p.name for p in book.mailbox.people] == ["Amy", "Bob"]
     assert book.problems == ()
 
 
@@ -269,28 +229,26 @@ def test_two_names_for_one_sheet_stop_the_book(tmp_path: Path) -> None:
         read_backup(path)
 
 
-def test_the_template_has_every_sheet_and_reads_once_filled(tmp_path: Path) -> None:
+def test_the_template_has_only_the_mailbox_and_rating_sheets(tmp_path: Path) -> None:
+    """範本只剩信箱、評等（#683）：交易明細、起單建檔在視窗貼上，股價讀價格檔（#682）。兩頁都看得到。"""
     path = write_template(tmp_path / "t.xlsx")
     wb = openpyxl.load_workbook(path)
-    assert wb.sheetnames == ["交易明細", "起單建檔", "信箱", "評等"]  # 股價讀價格檔（#682），範本沒有股價分頁
-    assert {ws.title: ws.sheet_state for ws in wb.worksheets} == {
-        name: "hidden" if name in HIDDEN_SHEETS else "visible" for name in wb.sheetnames
-    }
+    assert wb.sheetnames == [MAILBOX_SHEET, RATING_SHEET]
+    assert [ws.sheet_state for ws in wb.worksheets] == ["visible", "visible"]
     assert [c.value for c in wb[MAILBOX_SHEET][1]] == list(MAILBOX_HEADERS)
-    order_header = [c.value for c in wb[ORDER_SHEET][2]][1:]  # 第 2 列、從 B 欄開始
-    assert order_header == list(ORDER_SHEET_HEADERS) and "UF (%)" in order_header
+    assert [c.value for c in wb[RATING_SHEET][1]] == list(RATING_HEADERS)
 
     book = read_backup(path)
 
-    assert (book.daily.trades, book.orders, book.mailbox.people, book.ratings.ratings) == ({}, {}, (), ())
+    assert (book.mailbox.people, book.ratings.ratings, book.problems) == ((), (), ())
 
 
-@pytest.mark.parametrize("hidden", [HIDDEN_SHEETS, ()], ids=["hidden", "visible"])
+@pytest.mark.parametrize("hidden", [(MAILBOX_SHEET, RATING_SHEET), ()], ids=["hidden", "visible"])
 def test_hidden_mailbox_and_rating_sheets_are_read(tmp_path: Path, hidden) -> None:
-    """信箱、評等在範本裡隱藏（使用者 2026-12-01 定案）；隱藏或不隱藏讀出來都一樣。"""
-    path = write_backup(tmp_path / "b.xlsx", hidden=hidden)
+    """以前的範本把信箱、評等隱藏（使用者 2026-12-01 定案）；隱藏或不隱藏讀出來都一樣。"""
+    path = write_backup(tmp_path / "b.xlsx", hidden=hidden, legacy=True)
     states = {ws.title: ws.sheet_state for ws in openpyxl.load_workbook(path).worksheets}
-    assert [states[name] for name in HIDDEN_SHEETS] == ["hidden" if hidden else "visible"] * 2
+    assert [states[name] for name in (MAILBOX_SHEET, RATING_SHEET)] == ["hidden" if hidden else "visible"] * 2
 
     book = read_backup(path)
 

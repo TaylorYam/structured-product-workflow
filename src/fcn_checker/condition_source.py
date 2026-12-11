@@ -6,9 +6,10 @@
 - 資料庫（`database`）：流程端（`sp_workflow.check_source`）交來排好的表（`Table`），不寫檔；憑證是表內容的
   sha256。列在記憶體裡不會變，所以來源快照不必管它；資料庫在核對後被改，由寫回前比對（現在的條件建出的列 ≠ 憑證那時的列）
   擋下。核對結果檔與回報包從記憶體中排好的表排版，內容和以前產生的參考條件表檔案相同。
-- 備援檔（`backup`，#614、ADR 0035）：流程端（`sp_workflow.backup_source`）從備援檔與價格檔（#682）在記憶體裡排好的表，
-  不連資料庫、不寫檔；憑證是備援檔的檔名與 sha256，加上用到的每一份價格檔的檔名與 sha256（都是讀取前取）。來源快照
-  直接記這些 sha256（`hashed`，不再重算），所以讀取之後備援檔或價格檔有任何改變，核對、存檔、回報包前都會擋下。
+- 備援檔（`backup`，#614、ADR 0035）：流程端（`sp_workflow.backup_source`）從備援檔（信箱、評等）、貼上的交易明細與
+  起單建檔（存在批次資料夾的兩份檔，#683）與價格檔（#682）在記憶體裡排好的表，不連資料庫、不寫檔；憑證是備援檔、
+  兩份貼上檔與用到的每一份價格檔的檔名與 sha256（都是讀取時取）。來源快照直接記這些 sha256（`hashed`，不再重算），
+  所以讀取之後任何一份有改變，核對、存檔、回報包前都會擋下。
   排版同資料庫來源。備援檔來源另帶給作業人員看的補充說明（`notes`，
   #615：風險等級待算的原因；備援核對沒有進度、人工維護畫面可以查），核對頁與 `fcn-batch` 照原樣顯示，不影響核對。
 
@@ -54,6 +55,7 @@ class ConditionSource:
     digest: str | None = None  # 資料庫來源：表內容的 sha256；備援檔來源：備援檔的 sha256（讀取前取）
     backup: Path | None = None  # 備援檔來源的備援檔（#614）
     price_files: tuple[tuple[Path, str], ...] = ()  # 備援檔來源用到的價格檔（路徑, 讀取前取的 sha256；#682）
+    pasted_files: tuple[tuple[Path, str], ...] = ()  # 備援檔來源貼上的交易明細、起單建檔（路徑, sha256；#683）
     notes: tuple[str, ...] = ()  # 給作業人員看的補充說明（備援檔：風險等級待算的原因，#615）；不影響核對
 
     @classmethod
@@ -78,9 +80,11 @@ class ConditionSource:
         digest: str,
         notes: Sequence[str] = (),
         price_files: Sequence[tuple[Path, str]] = (),
+        pasted_files: Sequence[tuple[Path, str]] = (),
     ) -> ConditionSource:
         """備援檔排好的表（#614）：`book` 是備援檔、`digest` 是讀取前取的 sha256（核對紀錄的憑證）；
-        `notes` 是給作業人員看的補充說明（#615）；`price_files` 是用到的價格檔與讀取前取的 sha256（#682）。"""
+        `notes` 是給作業人員看的補充說明（#615）；`price_files` 是用到的價格檔與讀取前取的 sha256（#682）；
+        `pasted_files` 是貼上的交易明細、起單建檔存成的兩份檔與讀取時取的 sha256（#683）。"""
         sheet = table_sheet(fmt, BACKUP, table, absent)
         return cls(
             sheet,
@@ -90,6 +94,7 @@ class ConditionSource:
             digest=digest,
             backup=Path(book),
             price_files=tuple((Path(p), h) for p, h in price_files),
+            pasted_files=tuple((Path(p), h) for p, h in pasted_files),
             notes=tuple(notes),
         )
 
@@ -105,20 +110,23 @@ class ConditionSource:
 
     @property
     def hashed(self) -> tuple[tuple[Path, str | None], ...]:
-        """已經取過 hash 的來源檔案（路徑, sha256），原樣放進來源快照：備援檔與用到的價格檔是讀取前取的 sha256
-        （#614、#682），預覽時不重算，讀取之後被改過就會失效。"""
+        """已經取過 hash 的來源檔案（路徑, sha256），原樣放進來源快照：備援檔、貼上的兩份檔與用到的價格檔是讀取時取的
+        sha256（#614、#682、#683），預覽時不重算，讀取之後被改過就會失效。"""
         if self.backup is None:
             return ()
-        return ((self.backup, self.digest), *self.price_files)
+        return ((self.backup, self.digest), *self.pasted_files, *self.price_files)
 
     def meta(self, snapshot: SourceSnapshot) -> dict[str, Any]:
         """核對紀錄的來源憑證：Excel 是檔名、路徑與 sha256；資料庫是來源名稱與表內容的 sha256；
-        備援檔是來源名稱、備援檔的檔名、路徑與讀取前取的 sha256，加上用到的每一份價格檔的檔名與 sha256（#682）。"""
+        備援檔是來源名稱、備援檔的檔名、路徑與讀取前取的 sha256，加上貼上的交易明細、起單建檔兩份檔（#683）與用到的
+        每一份價格檔（#682）的檔名與 sha256。"""
         if self.path is not None:
             return snapshot.meta(self.path)
         if self.backup is not None:
+            pasted = [{"file": p.name, "sha256": snapshot.sha256(p)} for p, _ in self.pasted_files]
             prices = [{"file": p.name, "sha256": snapshot.sha256(p)} for p, _ in self.price_files]
-            return {"source": BACKUP, **snapshot.meta(self.backup), "price_files": prices}  # sha256 是讀取前取的
+            meta = {"source": BACKUP, **snapshot.meta(self.backup)}  # sha256 都是讀取時取的
+            return {**meta, "pasted_files": pasted, "price_files": prices}
         return {"source": DATABASE, "sha256": self.digest}
 
     def workbook(self) -> Workbook:

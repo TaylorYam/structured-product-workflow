@@ -1,7 +1,7 @@
 """回填通用讀核對結果檔（#616、ADR 0035）：不連資料庫，ELN 通用回補格式以 TDCC 從核對結果檔「回填後」回填。
 
 - 每格的決策和資料庫來源同一份（`generic_backfill.backfill`）：ISIN、比價日；VWAP 與明日開盤價的列填四個價格，其他列不動。
-- 明日開盤價看備援檔起單建檔算出的 Strike date（`backup_source.later_strikes`）；起單建檔沒有這檔時價格欄不動並寫原因。
+- 明日開盤價看貼上存下來的起單建檔（#683）算出的 Strike date（`backup_source.later_strikes`）；起單建檔沒有這檔時價格欄不動並寫原因。
 - 核對結果檔沒有這檔、標的代號對不到時維持空白並寫原因。
 - 同一組資料，資料庫來源與核對結果檔來源填出的檔案逐格相同（`db` 測試）。
 表、商品、價格與日期全部虛構（tests/backup_synth.py、tests/order_synth.py）。
@@ -16,11 +16,11 @@ from pathlib import Path
 import openpyxl
 import pytest
 
-from backup_synth import write_backup
+from backup_synth import write_pasted
 from order_synth import A as ORDER_A
 from order_synth import B as ORDER_B
 from order_synth import sheet_line
-from sp_workflow.backup_book import MAILBOX_SHEET, read_backup
+from sp_workflow.backup_paste import ORDER_FILE, read_orders_file
 from sp_workflow.backup_source import fill_generic, later_strikes
 from sp_workflow.generic_backfill import (
     NOT_FOUND,
@@ -188,14 +188,15 @@ def test_later_strikes_follow_the_order_sheet_rules(tmp_path: Path) -> None:
         sheet_line(ORDER_B, {"Currency": "JPY", "BBG Code 1": "1111 JT", "BBG Code 2": None, "期初價格": "明日開盤價"}),
         sheet_line(third, {"Trade date": None, "期初價格": "明日開盤價"}),
     ]
-    book = read_backup(write_backup(tmp_path / "備援.xlsx", order_lines=lines_))
+    _, orders = write_pasted(tmp_path, order_lines=lines_)
+    cells, _ = read_orders_file(orders)
 
-    assert later_strikes(book, load_import_config(PATHS)) == {ORDER_A: None, ORDER_B: dt.date(2026, 10, 16)}
+    assert later_strikes(cells, orders, load_import_config(PATHS)) == {ORDER_A: None, ORDER_B: dt.date(2026, 10, 16)}
 
 
 def test_fill_generic_reads_the_result_file_and_the_backup_without_a_database(tmp_path: Path) -> None:
-    """備援視窗的回填通用：核對結果檔 + 備援檔（看明日開盤價），不連資料庫。"""
-    backup = write_backup(tmp_path / "備援.xlsx")  # 起單建檔：A 收盤價、B 明日開盤價（1111 JT）
+    """備援視窗的回填通用：核對結果檔 + 貼上存下來的起單建檔（看明日開盤價），不連資料庫。"""
+    _, orders = write_pasted(tmp_path)  # 起單建檔：A 收盤價、B 明日開盤價（1111 JT）
     jp = {"UL_1": "1111 JT", "UL_1_進場價": 1234.5, "UL_1_執行價": 987.6, "UL_1_下限價": 802.425, "UL_1_KO價": 1234.5}
     jp |= {f"UL_2{s}": "-" for s in ("", "_進場價", "_執行價", "_下限價", "_KO價")}
     result = write_result(
@@ -208,16 +209,21 @@ def test_fill_generic_reads_the_result_file_and_the_backup_without_a_database(tm
         [sheet_row(ORDER_A, 期初定價="開盤價"), sheet_row(ORDER_B, 期初定價="開盤價", **generic)],
     )
 
-    receipt = fill_generic(source, result, backup, tmp_path / "out.xlsx", PATHS)
+    receipt = fill_generic(source, result, orders, tmp_path / "out.xlsx", PATHS)
 
     assert lines(receipt) == {ORDER_A: (13, ()), ORDER_B: (13 + 4, ())}
     out = read_back(tmp_path / "out.xlsx")
     assert prices_of(out[ORDER_B], 1) == [1234.5, 987.6, 802.425, 1234.5], "明日開盤價：填四個價格"
     assert prices_of(out[ORDER_A], 1) == [100, 80, 65, 100], "同一天開盤價：不動"
 
-    (tmp_path / "壞.xlsx").write_text("不是 Excel", encoding="utf-8")
-    missing = write_backup(tmp_path / "缺頁.xlsx", drop=[MAILBOX_SHEET])
-    for broken, what in ((tmp_path / "壞.xlsx", "打不開備援檔：壞.xlsx"), (missing, f"缺少分頁：{MAILBOX_SHEET}")):
+    (tmp_path / "壞.txt").write_bytes("不是 UTF-8".encode("big5"))
+    (tmp_path / "交易明細.txt").write_text(orders.read_text(encoding="utf-8").replace("TDCC", "XX"), encoding="utf-8")
+    cases = (
+        (tmp_path / "壞.txt", "壞.txt 不是備援視窗存的文字檔"),
+        (tmp_path / "交易明細.txt", "交易明細.txt：貼上的起單建檔前 5 列找不到表頭（TDCC）"),
+        (tmp_path / ORDER_FILE.replace(".txt", "_沒有.txt"), "讀不到起單建檔檔"),
+    )
+    for broken, what in cases:
         with pytest.raises(GenericBackfillError, match=re.escape(what)) as caught:
             fill_generic(source, result, broken, tmp_path / "out2.xlsx", PATHS)
         message = str(caught.value)

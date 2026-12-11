@@ -13,8 +13,8 @@
 
 - `--word-worker <jobs.json> <result.json> <word_pid.txt>`：Word 轉 PDF 子程式。打包後沒有 `python -m`，
   `sp_workflow.conversion` 改用執行檔本身加這個參數另開子程式。
-- `--check-backup <備援檔> <PDF…> --price-folder <價格檔資料夾> --out <資料夾> [--install-root <資料夾>]`：
-  用打包進去的設定檔跑一次備援核對並存
+- `--check-backup <備援檔> <PDF…> --trades <交易明細檔> --orders <起單建檔檔> --price-folder <價格檔資料夾>
+  --out <資料夾> [--install-root <資料夾>]`：用打包進去的設定檔跑一次備援核對並存
   核對結果檔（同 `fcn-batch --backup`）；核對紀錄同視窗，寫在 `--install-root`（預設 `%APPDATA%\\FCN備援核對`）的
   `runtime/核對紀錄/`，不寫執行目錄。維護者確認打包沒漏掉設定檔或資料檔用，結束碼同 `fcn-batch`。
 - `--check-imports`：載入 `HIDDEN_IMPORTS` 列的模組，都載得到結束碼 0，少了任何一個 1。打包指令打包完先跑這一步，
@@ -124,6 +124,12 @@ def check_backup(argv: Sequence[str], bundle: Path) -> int:
     parser.add_argument("backup", type=Path, help="備援檔")
     parser.add_argument("pdfs", type=Path, nargs="+", help="說明書與投資人須知 PDF")
     parser.add_argument(
+        "--trades", type=Path, required=True, help="交易明細檔（備援視窗存進批次資料夾的貼上內容，#683）"
+    )
+    parser.add_argument(
+        "--orders", type=Path, required=True, help="起單建檔檔（備援視窗存進批次資料夾的貼上內容，#683）"
+    )
+    parser.add_argument(
         "--price-folder", type=Path, required=True, help="價格檔資料夾（每日價格檔 YYYYMMDD.xlsx，#682）"
     )
     parser.add_argument("--out", type=Path, required=True, help="核對結果檔存在這個資料夾")
@@ -135,8 +141,10 @@ def check_backup(argv: Sequence[str], bundle: Path) -> int:
     paths = bundled_config(bundle)
     try:
         config = paths.load()
-        source = BackupSource(args.backup, args.price_folder, paths).conditions(args.pdfs, config.reference_format)
-    except IngestionError:  # 設定檔或備援檔有問題：整批錯誤
+        source = BackupSource(args.backup, args.trades, args.orders, args.price_folder, paths).conditions(
+            args.pdfs, config.reference_format
+        )
+    except IngestionError:  # 設定檔、備援檔或貼上檔有問題：整批錯誤
         return EXIT[CheckStatus.ERROR]
     outcome, receipt = run_batch(config, source, args.pdfs, args.out, root=root)
     return EXIT[receipt.status]

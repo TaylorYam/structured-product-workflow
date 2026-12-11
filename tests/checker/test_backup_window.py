@@ -4,6 +4,9 @@
   （`ImmediateBackground`；草稿用假的建立器，不碰 Outlook）。
 - 沒選備援檔或價格檔資料夾（#682）不能載入預覽；換備援檔或價格檔資料夾時預覽與結果失效；讀不了或格式不對時
   顯示備援檔讀取的訊息。
+- 交易明細、起單建檔在核對頁的兩格貼上（#683）：Ctrl+V 先讀剪貼簿裡 Excel 的完整值，沒有時貼純文字並提示可能
+  四捨五入（剪貼簿換成假的）；載入預覽時原樣存進批次資料夾，貼錯、PDF 不在批次資料夾時不載入；改了貼上區預覽失效；
+  重開視窗帶回上次存的內容；寄信草稿讀核對結果檔那個資料夾裡存的兩份。
 - 風險等級待算的原因寫在核對頁的狀態列（備援核對沒有進度、人工維護畫面）。
 - 選過的備援檔記在 `--install-root` 底下的 `.local/`。
 - 根目錄、備援檔、價格檔資料夾、輸出位置、結果清單位置選好就記住，下次開視窗帶入；找不到的那欄留空並提示重選（#633）。
@@ -22,24 +25,30 @@ from tkinter import messagebox, simpledialog, ttk
 import pytest
 
 import fcn_checker.panel
-from backup_synth import write_backup
+from backup_synth import trade_rows, write_backup, xml_spreadsheet
 from fcn_checker.batch import Category
 from fcn_checker.condition_source import BACKUP_STEM
 from fcn_checker.panel import CheckTab
-from sp_workflow import app, backup_app, database, mail_drafts
+from sp_workflow import app, backup_app, backup_paste, database, mail_drafts
 from sp_workflow.backup_app import (
     BACKUP_KEY,
     BACKUP_TITLE,
     MISSING_BACKUP,
     MISSING_PRICES,
+    NO_BATCH,
+    PASTE_CHANGED_AFTER_CHECK,
+    PASTE_KEY,
     PRICES_KEY,
+    ROUNDED,
     BackupWindow,
     backup_memory,
     build_backup_window,
     stale_remembered,
 )
-from sp_workflow.backup_book import ORDER_SHEET
+from sp_workflow.backup_book import MAILBOX_SHEET
+from sp_workflow.backup_paste import ORDER_FILE, TRADE_FILE
 from sp_workflow.backup_source import NO_WRITE_BACK
+from sp_workflow.file_tools import sha256_file
 from sp_workflow.local_settings import FILE_NAME
 from sp_workflow.preparation import LIST_NAME, PENDING_SUFFIX
 from sp_workflow.returning import RETURNED, ReturnOutcome, ReturnReceipt
@@ -77,12 +86,24 @@ def open_window(master, install: Path, immediate) -> BackupWindow:
 
 
 def ready(window: BackupWindow, book: Path) -> None:
-    """選好備援檔與它旁邊的合成價格檔資料夾。"""
+    """選好備援檔與它旁邊的合成價格檔資料夾，備援檔旁邊存的交易明細、起單建檔貼進兩格（`paste`）。"""
     assert window.use_backup(book)
     assert window.use_prices(prices_of(book))
+    paste(window, book.parent)
 
 
-NOTHING_CHOSEN = "備援檔：還沒選（在視窗最上方選）；價格檔資料夾：還沒選（在視窗最上方選）"
+def paste(window: BackupWindow, folder: Path) -> None:
+    """`folder` 裡存的交易明細、起單建檔（`backup_of` 寫的）貼進兩格；`folder` 放一份準備清單，當成批次資料夾
+    （合成說明書也寫在那裡）。"""
+    (folder / LIST_NAME).touch()
+    trades, orders = backup_paste.saved(folder)
+    window.trades.set(trades)
+    window.orders.set(orders)
+
+
+NOTHING_CHOSEN = (
+    "備援檔：還沒選（在視窗最上方選）；價格檔資料夾：還沒選（在視窗最上方選）；交易明細、起單建檔：在下面貼上"
+)
 
 
 def product_folder(root: Path, s) -> Path:
@@ -119,7 +140,7 @@ def test_backup_window_runs_every_step_without_a_database(
     prepared = [window.prepare.table.item(i, "values") for i in window.prepare.table.get_children()]
     names = [p.name for p in window.session.term_sheets]
     assert names == [f"{s.product_code}_TS.pdf", f"{s.product_code}_IIS.pdf"], prepared
-    assert "在視窗最上方選好備援檔後" in check.hint.text.get()
+    assert "在視窗最上方選好備援檔，在下面貼上交易明細與起單建檔後" in check.hint.text.get()
 
     check.load()  # 2 核對：還沒選備援檔
 
@@ -131,9 +152,20 @@ def test_backup_window_runs_every_step_without_a_database(
     assert check.shown is None and check.status.get() == MISSING_PRICES
 
     assert window.use_prices(prices_of(book))
+    check.load()  # 還沒貼交易明細、起單建檔（#683）
+
+    assert check.shown is None and check.status.get().startswith("還沒貼「交易明細」"), check.status.get()
+    assert "還沒貼「起單建檔」" in check.status.get()
+
+    trades, orders = backup_paste.saved(tmp_path)  # 從 Excel 複製貼上（backup_of 存的那兩份）
+    window.trades.set(trades)
+    window.orders.set(orders)
     check.load()
 
     assert check.shown is not None, check.status.get()
+    saved = [batch / TRADE_FILE, batch / ORDER_FILE]
+    shown = [window.trades.get(), window.orders.get()]
+    assert [p.read_bytes().decode("utf-8") for p in saved] == shown, "載入預覽時兩格的內容原樣存進批次資料夾"
     check.start_check()
     assert window.session.outcome is not None and check.has_result, check.status.get()
     assert {i.category for i in window.session.outcome.batch.items} == {Category.PASSED}, check.status.get()
@@ -141,6 +173,9 @@ def test_backup_window_runs_every_step_without_a_database(
 
     [result] = batch.glob(f"{BACKUP_STEM}_核對結果_*.xlsx")
     assert NO_WRITE_BACK in check.status.get()
+    [record] = (install / "runtime" / "核對紀錄").rglob("*.json")
+    pasted = json.loads(record.read_text(encoding="utf-8"))["metadata"]["inputs"]["reference_sheet"]["pasted_files"]
+    assert [(p["file"], p["sha256"]) for p in pasted] == [(f.name, sha256_file(f)) for f in saved]
     assert window.returning.result_var.get() == str(result)
     assert window.returning.batch_var.get() == str(batch)
     assert window.returning.hint.text.get().startswith("已帶入「2 核對」剛存的核對結果檔")
@@ -167,6 +202,7 @@ def test_backup_window_runs_every_step_without_a_database(
 
     [question] = asked  # 同正式視窗：建草稿前先確認用的是哪兩份檔
     assert f"備援檔：{book.name}" in question and f"核對結果檔：{result.name}" in question
+    assert f"交易明細、起單建檔：{batch.name} 裡存下來的那兩份" in question
     assert str(tmp_path) not in question, "只寫檔名"
     [listed] = (tmp_path / "清單").glob("寄信草稿清單_*.xlsx")
     assert [d.tdcc for d in drafts] == [s.product_code], mail.status_var.get()
@@ -193,7 +229,7 @@ def test_backup_window_has_only_four_steps_and_says_it_writes_no_database(
     assert window.session.use_database, "條件來源固定是工作階段的來源（備援檔）"
     assert window.source_text.get() == NOTHING_CHOSEN
     assert window.returning.generic_button.winfo_manager() == "", "回填通用要連資料庫，備援視窗不放"
-    assert "尚未選擇：核對要用當天的備援檔" in texts(master, ttk.Label)
+    assert "尚未選擇：信箱、評等讀這份備援檔" in texts(master, ttk.Label)
     assert "尚未選擇：股價讀這個資料夾的每日價格檔" in texts(master, ttk.Label)
     assert "價格檔資料夾" in texts(master, ttk.Label), "頁首有價格檔資料夾那一列（#682）"
 
@@ -210,7 +246,7 @@ def test_chosen_backup_is_remembered_under_the_install_root(master, tk_root, tmp
         again = open_window(reopened, tmp_path, immediate)
 
         assert again.choice.path == book and again.backup_var.get() == str(book)
-        assert again.source_text.get() == f"備援檔：{book.name}；價格檔資料夾：還沒選（在視窗最上方選）"
+        assert again.source_text.get().startswith(f"備援檔：{book.name}；價格檔資料夾：還沒選（在視窗最上方選）；")
         assert BACKUP_KEY in json.loads((tmp_path / ".local" / FILE_NAME).read_text(encoding="utf-8"))
     finally:
         reopened.destroy()
@@ -261,16 +297,18 @@ def test_a_busy_check_tab_keeps_its_backup(master, tmp_path, immediate, no_datab
     ("broken", "message"),
     [
         (lambda path: path.write_text("不是 Excel", encoding="utf-8"), "從備援檔讀核對條件失敗"),
-        (lambda path: write_backup(path, drop=[ORDER_SHEET]), ORDER_SHEET),
+        (lambda path: write_backup(path, drop=[MAILBOX_SHEET]), MAILBOX_SHEET),
     ],
 )
 def test_unreadable_backup_shows_the_reading_message(master, tmp_path, immediate, no_database, broken, message) -> None:
     s = spec()
+    backup_of(tmp_path, s)
     path = tmp_path / "壞掉的備援檔.xlsx"
     broken(path)
     window = open_window(master, tmp_path, immediate)
     window.use_backup(path)
     window.use_prices(tmp_path)
+    paste(window, tmp_path)
     window.check._select_pdfs(pdfs_of(tmp_path, s))
 
     window.check.load()
@@ -324,13 +362,10 @@ def test_pending_risk_level_reasons_stay_after_release_and_saving(
 
     assert not any(i.released for i in releasable) and note in check.status.get(), check.status.get()
 
-    out = tmp_path / "結果"
-    out.mkdir()
-    monkeypatch.setattr(fcn_checker.panel.filedialog, "askdirectory", lambda **k: str(out))
-    check.save()  # PDF 不在批次資料夾：選資料夾
+    check.save()  # 直接存進批次資料夾
 
     status = check.status.get()
-    assert list(out.glob(f"{BACKUP_STEM}_核對結果_*.xlsx")) and NO_WRITE_BACK in status and note in status, status
+    assert list(tmp_path.glob(f"{BACKUP_STEM}_核對結果_*.xlsx")) and NO_WRITE_BACK in status and note in status, status
 
 
 def test_return_puts_back_a_failed_product_as_pending_with_its_error_file(
@@ -347,7 +382,10 @@ def test_return_puts_back_a_failed_product_as_pending_with_its_error_file(
     window.prepare.out_var.set(str(tmp_path / "批次"))
     window.prepare._set_tdccs(f"{good.product_code}\n{OTHER}")
     window.prepare.start()
-    ready(window, book)
+    assert window.use_backup(book) and window.use_prices(prices_of(book))
+    trades, orders = backup_paste.saved(tmp_path)
+    window.trades.set(trades)
+    window.orders.set(orders)
     window.check.load()
     window.check.start_check()
     window.check.save()
@@ -383,7 +421,7 @@ def test_choosing_a_backup_through_the_file_dialog(master, tmp_path, immediate, 
     assert window.choice.path == book and window.backup_var.get() == str(book)
     assert window.source_text.get().startswith(f"備援檔：{book.name}；")
     assert json.loads((tmp_path / ".local" / FILE_NAME).read_text(encoding="utf-8"))[BACKUP_KEY] == str(book)
-    assert asked[0]["initialdir"] is None and asked[0]["title"] == "選擇當天的備援檔"
+    assert asked[0]["initialdir"] is None and asked[0]["title"] == "選擇備援檔（信箱、評等）"
 
     window.backup_button.invoke()
 
@@ -408,7 +446,7 @@ def test_choosing_a_price_folder_through_the_folder_dialog(
     window.prices_button.invoke()
 
     assert window.choice.prices == folder and window.prices_var.get() == str(folder)
-    assert window.source_text.get().endswith(f"；價格檔資料夾：{folder.name}")
+    assert f"；價格檔資料夾：{folder.name}；" in window.source_text.get()
     assert json.loads((tmp_path / ".local" / FILE_NAME).read_text(encoding="utf-8"))[PRICES_KEY] == str(folder)
     assert asked[0]["initialdir"] is None and "價格檔資料夾" in asked[0]["title"]
 
@@ -474,17 +512,22 @@ def test_mail_drafts_need_a_result_file_and_a_backup(master, tmp_path, immediate
 
     assert shown == [
         "請先選擇核對結果檔（商品資料讀它的「回填後」）。",
-        "請先在視窗最上方按「選擇…」選當天的備援檔。",
+        "請先在視窗最上方按「選擇…」選備援檔（信箱、評等）。",
         "請先在視窗最上方按「選擇…」選價格檔資料夾。",
     ]
     assert not mail.working and mail.kpis.winfo_manager() == ""
     window.choice.choose_prices(tmp_path)
+    mail.start()  # 核對結果檔那個資料夾沒有存下來的交易明細、起單建檔（#683）
+
+    assert len(shown) == 4 and shown[3].startswith("核對結果檔所在的資料夾沒有存下來的交易明細、起單建檔"), shown
+    assert str(tmp_path) not in shown[3]
+    backup_paste.save(tmp_path, "存下來的", "兩份")
     monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: False)
     mail.start()  # 確認時按「否」：不建草稿
 
-    assert shown[3:] == [] and mail.status_var.get() == "已取消，沒有建立任何草稿。"
+    assert shown[4:] == [] and mail.status_var.get() == "已取消，沒有建立任何草稿。"
     assert not mail.working and not any(tmp_path.glob("寄信草稿清單_*.xlsx"))
-    assert any("備援檔的承作 FC 與信箱" in t for t in texts(mail.frame, ttk.Label)), "說明寫備援檔，不寫資料庫"
+    assert any("存下來的交易明細的承作 FC" in t for t in texts(mail.frame, ttk.Label)), "說明寫存下來的檔，不寫資料庫"
 
 
 def test_mail_drafts_get_the_result_file_the_return_started_with(
@@ -633,3 +676,217 @@ def test_the_result_file_from_the_check_can_still_be_changed(
     assert window.mail.result_var.get() == str(other)
     window._check_saved(second)
     assert window.mail.result_var.get() == str(second)
+
+
+# ---------- 交易明細、起單建檔貼上區（#683） ----------
+
+
+def test_ctrl_v_prefers_the_full_values_on_the_clipboard(master, tmp_path, immediate, no_database) -> None:
+    """剪貼簿有 Excel 的完整值（XML Spreadsheet）：轉成 tab 分隔的文字，小數不四捨五入、不提示；沒有時貼純文字並提示；
+    貼上取代選取的字。剪貼簿換成假的，不碰真的剪貼簿。"""
+    window = open_window(master, tmp_path, immediate)
+    area = window.trades
+    rows = trade_rows()
+    area.read_xml = lambda: xml_spreadsheet(rows)
+    area.read_text = lambda: pytest.fail("有完整值時不讀純文字")
+
+    assert area.text.bind("<<Paste>>"), "Ctrl+V、Shift+Insert 走 paste"  # 隱藏的測試視窗收不到虛擬事件，直接呼叫
+
+    area.paste()
+
+    assert area.get() == backup_paste.xml_text(xml_spreadsheet(rows)) and area.note.get() == ""
+    assert "0.0215" in area.get(), "UF 讀格子存的值"
+
+    area.read_xml = lambda: None
+    area.read_text = lambda: "畫面\t顯示"
+    area.text.tag_add(tk.SEL, "1.0", tk.END)
+    area.paste()
+
+    assert area.get() == "畫面\t顯示" and area.note.get() == ROUNDED
+
+    area.read_xml = lambda: b"<not a spreadsheet/>"  # 讀不懂的完整值：照純文字
+    area.set("")
+    area.paste()
+
+    assert area.get() == "畫面\t顯示" and area.note.get() == ROUNDED
+    assert ROUNDED.startswith("這次貼上的是畫面顯示的文字，小數位可能被四捨五入")
+
+
+@pytest.mark.parametrize(
+    ("trades", "orders", "message"),
+    [
+        ("", None, "還沒貼「交易明細」"),
+        (None, "only-header", "「起單建檔」那一格只有表頭，沒有任何一列資料"),
+        ("orders", "trades", "「交易明細」那一格貼的是起單建檔"),
+    ],
+)
+def test_wrong_pastes_stop_the_preview_and_save_nothing(
+    master, tmp_path, immediate, no_database, trades, orders, message
+) -> None:
+    s = spec()
+    book = backup_of(tmp_path, s)
+    window = open_window(master, tmp_path / "安裝", immediate)
+    ready(window, book)
+    for path in (tmp_path / TRADE_FILE, tmp_path / ORDER_FILE):
+        path.unlink()
+    good = {"trades": window.trades.get(), "orders": window.orders.get()}
+    header = good["orders"].splitlines(True)[0]
+    for area, text in ((window.trades, trades), (window.orders, orders)):
+        if text is not None:
+            area.set({"only-header": header}.get(text, good.get(text, text)))
+    window.check._select_pdfs(pdfs_of(tmp_path, s))
+
+    window.check.load()
+
+    assert window.check.shown is None and message in window.check.status.get(), window.check.status.get()
+    assert not (tmp_path / TRADE_FILE).exists() and not (tmp_path / ORDER_FILE).exists()
+
+
+def test_pdfs_outside_a_batch_folder_cannot_be_loaded(master, tmp_path, immediate, no_database) -> None:
+    """貼上的內容要存進批次資料夾：PDF 不在有準備清單的資料夾時不載入，說明要選批次資料夾裡的 PDF。"""
+    s = spec()
+    book = backup_of(tmp_path, s)
+    window = open_window(master, tmp_path / "安裝", immediate)
+    ready(window, book)
+    (tmp_path / LIST_NAME).unlink()
+    window.check._select_pdfs(pdfs_of(tmp_path, s))
+
+    window.check.load()
+
+    assert window.check.shown is None and window.check.status.get() == NO_BATCH
+
+
+def test_editing_a_paste_after_loading_asks_for_a_reload(master, tmp_path, immediate, no_database) -> None:
+    """載入預覽後改了貼上區：預覽失效、要重新載入；核對完還沒存檔時不清掉結果，只提示結果是存下來的那兩份算的。"""
+    s = spec()
+    book = backup_of(tmp_path, s)
+    window = open_window(master, tmp_path / "安裝", immediate)
+    ready(window, book)
+    check = window.check
+    check._select_pdfs(pdfs_of(tmp_path, s))
+    check.load()
+    assert check.shown is not None, check.status.get()
+
+    window.orders.text.insert(tk.END, " ")
+    master.update()
+
+    assert check.shown is None and window.session.preview is None
+    assert check.status.get() == "交易明細或起單建檔的貼上內容改了，請重新載入預覽。"
+
+    check.load()
+    check.start_check()
+    assert window.session.has_unsaved_result, check.status.get()
+    window.trades.text.insert(tk.END, " ")
+    master.update()
+
+    assert window.session.outcome is not None and check.status.get() == PASTE_CHANGED_AFTER_CHECK
+
+
+def test_a_saved_paste_changed_after_loading_blocks_the_check(master, tmp_path, immediate, no_database) -> None:
+    """載入預覽之後，批次資料夾裡存下來的那兩份被改了：核對前擋下、要求重新載入（來源快照記了兩份的 sha256）。"""
+    s = spec()
+    book = backup_of(tmp_path, s)
+    window = open_window(master, tmp_path / "安裝", immediate)
+    ready(window, book)
+    window.check._select_pdfs(pdfs_of(tmp_path, s))
+    window.check.load()
+    assert window.check.shown is not None, window.check.status.get()
+    saved = tmp_path / ORDER_FILE
+    saved.write_text(saved.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+
+    window.check.start_check()
+
+    assert window.session.outcome is None and "重新載入預覽" in window.check.status.get(), window.check.status.get()
+
+
+def test_the_last_saved_paste_comes_back_on_reopening(master, tk_root, tmp_path, immediate, no_database) -> None:
+    """重開視窗：上次載入預覽存的那個批次資料夾還在，就把兩份帶回兩格；按「從批次資料夾帶回」也能帶回。"""
+    s = spec()
+    book = backup_of(tmp_path, s)
+    install = tmp_path / "安裝"
+    window = open_window(master, install, immediate)
+    ready(window, book)
+    window.check._select_pdfs(pdfs_of(tmp_path, s))
+    window.check.load()
+    assert window.check.shown is not None, window.check.status.get()
+    expected = backup_paste.saved(tmp_path)
+    window.close()
+    reopened, again = reopen(tk_root, install, immediate)
+
+    try:
+        assert backup_memory(install).load()[PASTE_KEY] == str(tmp_path)
+        assert (again.trades.get(), again.orders.get()) == expected
+        assert again.restored.get() == f"已帶回批次資料夾「{tmp_path.name}」上次存的內容。"
+
+        again.trades.set("")
+        again.orders.set("")
+        again.restore_paste()
+
+        assert (again.trades.get(), again.orders.get()) == expected
+    finally:
+        reopened.destroy()
+
+
+def test_restoring_asks_before_replacing_different_content(
+    master, tmp_path, immediate, no_database, monkeypatch
+) -> None:
+    s = spec()
+    backup_of(tmp_path, s)
+    window = open_window(master, tmp_path / "安裝", immediate)
+    paste(window, tmp_path)
+    window.check._select_pdfs(pdfs_of(tmp_path, s))
+    window.trades.set("改過的內容")
+    asked = []
+    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: asked.append(a) or False)
+
+    window.restore_paste()
+
+    assert window.trades.get() == "改過的內容" and len(asked) == 1, "作業人員不同意就不換"
+
+    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: True)
+    window.restore_paste()
+
+    assert (window.trades.get(), window.orders.get()) == backup_paste.saved(tmp_path)
+
+
+def test_nothing_to_restore_says_so(master, tmp_path, immediate, no_database, monkeypatch) -> None:
+    window = open_window(master, tmp_path, immediate)
+    shown = []
+    monkeypatch.setattr(messagebox, "showinfo", lambda title, message, **k: shown.append(message))
+
+    window.restore_paste()
+
+    assert shown == ["還沒選批次資料夾裡的 PDF，也沒有上次存的貼上內容。"]
+    assert window.trades.get() == "" and window.restored.get().startswith("載入預覽時")
+
+
+@pytest.mark.parametrize("kind", ["truncated", "number-text", "index-huge"])
+def test_malformed_clipboard_values_fall_back_to_plain_text_with_the_hint(
+    master, tmp_path, immediate, no_database, kind
+) -> None:
+    """剪貼簿有 XML Spreadsheet 但壞掉、讀不懂（合成的壞資料）：Ctrl+V 改貼純文字，顯示同一句提示，不跳錯誤。"""
+    from test_backup_paste import MALFORMED
+
+    window = open_window(master, tmp_path, immediate)
+    area = window.orders
+    area.read_xml = lambda: MALFORMED[kind]
+    area.read_text = lambda: "畫面\t顯示的字"
+
+    area.paste()
+
+    assert area.get() == "畫面\t顯示的字" and area.note.get() == ROUNDED
+
+
+def test_a_failing_clipboard_read_falls_back_to_plain_text(master, tmp_path, immediate, no_database) -> None:
+    window = open_window(master, tmp_path, immediate)
+    area = window.trades
+
+    def broken() -> bytes:
+        raise OSError("剪貼簿讀不了")
+
+    area.read_xml = broken
+    area.read_text = lambda: "純文字"
+
+    area.paste()
+
+    assert area.get() == "純文字" and area.note.get() == ROUNDED
