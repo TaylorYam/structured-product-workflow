@@ -64,13 +64,12 @@ def order_row(
     changes: Mapping[str, object] | None = None,
     *,
     notes: Mapping[str, str] | None = None,
-    conflicts: Sequence[str] = (),
 ) -> OrderRow:
     """讀取結果：`changes` 改欄位的值；上手依 `PREFIXES`。"""
     values = {**VALUES, **(changes or {})}
     notes = dict(notes or {})
-    status = PENDING if set(notes) - {TDCC_FIELD} or conflicts else READ
-    return OrderRow(tdcc, status, PREFIXES.get(tdcc[:3], ""), values, notes, frozenset(conflicts), SHEET, (3,))
+    status = PENDING if set(notes) - {TDCC_FIELD} else READ
+    return OrderRow(tdcc, status, PREFIXES.get(tdcc[:3], ""), values, notes, SHEET, (3,))
 
 
 def missing_row(tdcc: str) -> OrderRow:

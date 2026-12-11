@@ -38,7 +38,7 @@ def test_reads_the_pasted_tdccs_in_order_with_typed_values(tmp_path: Path) -> No
     assert set(rows[1].values) == set(FIELDS)
     assert rows[0].values["Coupon p.a. (%)"] == Decimal("10.17")  # float 照 Excel 顯示的位數
     assert rows[0].values["KI Barrier (%)"] is None
-    assert rows[1].source == path and rows[1].notes == {} and rows[1].conflicts == frozenset()
+    assert rows[1].source == path and rows[1].notes == {} and rows[1].unresolved == frozenset()
 
 
 def test_the_order_sheet_has_no_coupon_barrier(tmp_path: Path) -> None:
@@ -116,30 +116,6 @@ def test_next_day_open_without_a_known_market_leaves_the_strike_date_blank(tmp_p
     assert blank.notes["Strike date"] == "期初價格是明日開盤價，Trade date 空白，算不出來"
 
 
-def test_next_day_open_with_differing_underlyings_leaves_the_strike_date_blank(tmp_path: Path) -> None:
-    lines = [
-        sheet_line(A, {**JAPAN, "期初價格": "明日開盤價"}),
-        sheet_line(A, {**JAPAN, "BBG Code 2": "BBB UN", "期初價格": "明日開盤價"}),
-    ]
-    path = write_sheet(tmp_path / "s.xlsx", lines)
-
-    (row,) = read(path, A)
-
-    assert row.values["Strike date"] is None and row.unresolved == {"Strike date"}
-    assert row.notes["Strike date"] == "期初價格是明日開盤價，BBG Code 好幾列不同，算不出來；請填下一個營業日"
-
-
-def test_next_day_open_and_open_on_duplicate_lines_differ(tmp_path: Path) -> None:
-    lines = [sheet_line(A, {**JAPAN, "期初價格": "明日開盤價"}), sheet_line(A, {**JAPAN, "期初價格": "開盤價"})]
-    path = write_sheet(tmp_path / "s.xlsx", lines)
-
-    (row,) = read(path, A)
-
-    assert row.conflicts == {"期初價格", "Strike date"}
-    assert row.values["Strike date"] is None
-    assert row.notes["Strike date"] == "Trade date 或期初價格好幾列不同，算不出來；請填正確的值"
-
-
 def test_choices_ignore_case_and_unknown_values_are_left_blank(tmp_path: Path) -> None:
     lines = [
         sheet_line(A, {"KO Type": "DAILY MEMORY", "Barrier Type": "None", "KI Barrier (%)": None}),
@@ -181,48 +157,30 @@ def test_an_unknown_issuer_prefix_is_noted(tmp_path: Path) -> None:
     assert row.notes == {TDCC_FIELD: "TDCC 前三碼 999 不在上手編號對照"}
 
 
-def test_identical_duplicate_lines_are_used(tmp_path: Path) -> None:
-    path = write_sheet(tmp_path / "s.xlsx", [sheet_line(A), sheet_line(B), sheet_line(A)])
+@pytest.mark.parametrize(
+    "duplicate",
+    [{}, {"Coupon p.a. (%)": Decimal(13)}],  # 完全一樣也算
+)
+def test_a_tdcc_on_several_lines_is_an_error(tmp_path: Path, duplicate) -> None:
+    """同一檔只能有一列（#680）：有好幾列時這檔待確認、寫出列號，不算讀到（沒有確認資料、不能匯入）；其他檔照常。"""
+    path = write_sheet(tmp_path / "s.xlsx", [sheet_line(A), sheet_line(B), sheet_line(A, duplicate)])
 
-    (row,) = read(path, A)
+    repeated, other = read(path, f"{A} {B}")
 
-    assert (row.status, row.lines, row.values, row.notes) == (READ, (3, 5), VALUES, {})
-
-
-def test_duplicate_lines_are_compared_by_their_read_values(tmp_path: Path) -> None:
-    """寫法不同但解讀後一樣（大小寫、數字與文字）不算不同。"""
-    same = sheet_line(A, {"KO Type": "DAILY MEMORY", "Barrier Type": "eki", "Tenor (m)": "6"})
-    path = write_sheet(tmp_path / "s.xlsx", [sheet_line(A), same])
-
-    (row,) = read(path, A)
-
-    assert (row.status, row.conflicts, row.values) == (READ, frozenset(), VALUES)
-
-
-def test_different_duplicate_lines_leave_those_fields_for_the_operator(tmp_path: Path) -> None:
-    changed = sheet_line(A, {"Coupon p.a. (%)": Decimal(13), "BBG Code 3": "CCC UQ"})
-    path = write_sheet(tmp_path / "s.xlsx", [sheet_line(A), changed])
-
-    (row,) = read(path, A)
-
-    assert row.status == PENDING and row.conflicts == {"Coupon p.a. (%)", "BBG Code 3"}
-    assert row.values["Coupon p.a. (%)"] is None and row.values["Strike (%)"] == Decimal(80)
-    assert row.notes == {
-        "BBG Code 3": "這檔有 2 列，這欄不同：第 3 列「空白」、第 4 列「CCC UQ」；請填正確的值",
-        "Coupon p.a. (%)": "這檔有 2 列，這欄不同：第 3 列「12.5」、第 4 列「13」；請填正確的值",
-    }
+    assert (repeated.status, repeated.found, repeated.values, repeated.source) == (PENDING, False, {}, path)
+    assert repeated.notes == {TDCC_FIELD: "起單建檔裡這檔有好幾列（第 3、5 列），同一檔只能有一列，請改成一列"}
+    assert (other.status, other.lines, other.values) == (READ, (4,), VALUES)
 
 
 def test_ben_rows_get_the_fixed_maturity_only_terms(tmp_path: Path) -> None:
-    """BEN 只在到期判定（#373、ADR 0029）：不管起單建檔填什麼，Non-Call = 天期、Period End、NONE、沒有 KI；
-    好幾列在這幾欄不同也不用作業人員填。參與率起單建檔沒有，讀取結果是空白（預設值在 draft_from 帶）。"""
+    """BEN 只在到期判定（#373、ADR 0029）：不管起單建檔填什麼，Non-Call = 天期、Period End、NONE、沒有 KI。
+    參與率起單建檔沒有，讀取結果是空白（預設值在 draft_from 帶）。"""
     ben = {"Product": "BEN", "Guaranteed Periods (m)": 1, "KO Type": "Daily Memory", "KI Barrier (%)": Decimal(65)}
-    other = sheet_line(A, {**ben, "KO Type": "Period End", "Guaranteed Periods (m)": 3})
-    path = write_sheet(tmp_path / "s.xlsx", [sheet_line(A, ben), other])
+    path = write_sheet(tmp_path / "s.xlsx", [sheet_line(A, ben)])
 
     (row,) = read(path, A)
 
-    assert (row.status, row.conflicts, row.notes) == (READ, frozenset(), {})
+    assert (row.status, row.notes) == (READ, {})
     fixed = ("Guaranteed Periods (m)", "KO Type", "Barrier Type", "KI Barrier (%)", "Participation (%)")
     assert [row.values[name] for name in fixed] == [6, "Period End", "NONE", None, None]
 
@@ -269,17 +227,13 @@ def test_a_ben_ko_column_is_its_bonus_barrier(tmp_path: Path, ko, barrier) -> No
     assert (fcn.values["KO Barrier (%)"], fcn.values["Coupon Barrier (%)"]) == (Decimal(100), None)
 
 
-def test_different_ben_ko_lines_leave_the_bonus_barrier_for_the_operator(tmp_path: Path) -> None:
-    """好幾列的 KO 欄不同：問題跟著搬到配息門檻（#406）。"""
-    ben = {"Product": "BEN", "KO Barrier (%)": Decimal(90)}
-    path = write_sheet(
-        tmp_path / "s.xlsx", [sheet_line(A, ben), sheet_line(A, {**ben, "KO Barrier (%)": Decimal(100)})]
-    )
+def test_an_unreadable_ben_ko_column_moves_its_note_to_the_bonus_barrier(tmp_path: Path) -> None:
+    """KO 欄讀不懂：問題跟著搬到配息門檻（#406）。"""
+    path = write_sheet(tmp_path / "s.xlsx", [sheet_line(A, {"Product": "BEN", "KO Barrier (%)": "九十"})])
 
     (row,) = read(path, A)
 
-    assert row.conflicts == {"Coupon Barrier (%)"}
-    assert row.notes == {"Coupon Barrier (%)": "這檔有 2 列，這欄不同：第 3 列「90」、第 4 列「100」；請填正確的值"}
+    assert row.notes == {"Coupon Barrier (%)": "讀到「九十」，不是數字"}
     assert (row.values["KO Barrier (%)"], row.values["Coupon Barrier (%)"]) == (None, None)
 
 

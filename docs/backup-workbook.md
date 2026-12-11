@@ -59,7 +59,7 @@
 
 - **股價**：照上面「價格檔」的取價規則。每一列的日期都核對過，所以價格當成「Strike date 的下一天」那份股價檔交給 `calculate`：假日表檢查照舊（Strike date 要是該市場的交易日），中間的營業日不用再推。交易日隔天日本休市時，明日開盤價的商品等 Strike date 那份價格檔一出來就能核對，不用重貼。VWAP 留空由 TS 回填。
 - **風險等級**：波動率取交易日那一份價格檔（同資料庫，#682 起 ADR 0035「備援比正式晚一天」的已知差異消失），評等取評等分頁，ETF 清單只看設定檔（備用清單加補充 ETF）。待算時 RR 轉人工覆核，原因（例：評等分頁沒有這家發行機構、找不到交易日那一份價格檔）寫在核對頁的狀態列與 `fcn-batch` 的輸出（#615）。
-- **不核對的那一份**（需人工覆核、不能人工放行，同批其他照常）：起單建檔沒有這檔或有問題（缺必填欄、好幾列不同…）、交易明細沒有這檔（或都已取消、交易列有問題）、價格檔取不到價格（見上面）、算出的核對條件不是「完成」（交叉比對有差異、假日表…）。交叉比對的差異不能放行。
+- **不核對的那一份**（需人工覆核、不能人工放行，同批其他照常）：起單建檔沒有這檔或有問題（缺必填欄、同一檔好幾列…）、交易明細沒有這檔（或都已取消、交易列有問題）、價格檔取不到價格（見上面）、算出的核對條件不是「完成」（交叉比對有差異、假日表…）。交叉比對的差異不能放行。
 - **輸出**：核對結果檔與回報包檔名開頭 `參考條件表_備援`，核對紀錄的來源記 `{"source": "備援檔", "file", "path", "sha256", "price_files": [{"file", "sha256"}, …]}`（都是讀取前取的 sha256）；來源快照直接記這些 sha256，讀取之後備援檔或用到的價格檔有任何改變，核對、存檔與回報包前都會擋下、要求重新載入預覽。載入之後才出現的價格檔（沒用到）不影響。
 
 ### 已定案（使用者 2026-12-01、2026-12-11）
@@ -122,7 +122,7 @@ The official sheet names are those in the first column above, as printed on the 
 
 - **Prices**: by the price-file rules above. Every row's date has been checked, so the prices go to `calculate` as the price file of the day after the Strike date: the holiday-calendar checks stay (the Strike date must be a trading day of the market), and no business days in between need to be inferred. When Japan is closed the day after the trade date, a 明日開盤價 product can be checked as soon as the Strike date's price file exists, with nothing to re-paste. VWAP prices stay blank for the term sheet to fill.
 - **Risk level**: volatility comes from the trade date's price file (as in the database; since #682 ADR 0035's known "backup one day later" gap is gone), ratings from the 評等 sheet, and the ETF list from the configuration only (the fallback list plus supplementary ETFs). When it is pending, RR goes to manual review and the reason (for example, the issuer is missing from the 評等 sheet, or the trade date's price file cannot be found) is shown in the check tab's status line and in `fcn-batch`'s output (#615).
-- **Products not checked** (manual review, no manual release, the rest of the batch goes on): missing from the order sheet or with problems there (blank required fields, conflicting rows…), missing from 交易明細 (or all cancelled, or with bad trade rows), no usable price from the price files (see above), or calculated check terms that are not 「完成」 (cross-check differences, the holiday calendar…). Cross-check differences cannot be released.
+- **Products not checked** (manual review, no manual release, the rest of the batch goes on): missing from the order sheet or with problems there (blank required fields, a TDCC on several rows…), missing from 交易明細 (or all cancelled, or with bad trade rows), no usable price from the price files (see above), or calculated check terms that are not 「完成」 (cross-check differences, the holiday calendar…). Cross-check differences cannot be released.
 - **Output**: result workbook and report bundle names start with `參考條件表_備援`; the check record stores the source as `{"source": "備援檔", "file", "path", "sha256", "price_files": [{"file", "sha256"}, …]}` (all sha256 taken before reading); the source snapshot keeps those sha256, so any change to the workbook or a price file used after reading stops checking, saving, and the report bundle until the preview is reloaded. A price file that appears after loading (and was not used) does not matter.
 
 ### Decided (by the user on 2026-12-01 and 2026-12-11)

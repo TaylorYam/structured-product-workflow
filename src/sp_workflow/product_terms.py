@@ -2,7 +2,7 @@
 
 除了這裡，`workflow.product` 沒有別的地方寫入；核對寫回（`check_source.write_back`，ADR 0013）也呼叫這裡的
 `backfill`／`lock_checked`。讀商品條件（`Stored`、`read_many`、`read`、`locked`）與上手代號 `issuer_code` 在
-`product_store`（#437）；這裡留著舊名字的別名一個版本。對外：
+`product_store`（#437）。對外：
 - `draft_from`：起單建檔讀到的一列（#86、#97、ADR 0009、0010），或人工維護打開的 TDCC（#115、ADR 0017）→
   可以編輯的 `Draft`。`Draft.mode`（`Mode`）由草稿的確認狀態（`Draft.review`，`status.OrderReview`）推出，決定
   檢查與寫入走哪一套規則：起單資料匯入、已鎖住更正（#55、ADR 0014）、人工維護未鎖住、人工維護新建。
@@ -13,8 +13,7 @@
   一起存，商品條件、交易明細各在 `workflow.term_correction`、`workflow.trade_row_correction` 留紀錄。
 - `backfill`／`lock_checked`：核對寫回寫一格並記 `workflow.backfill_log`（`log_backfill`）、核對通過鎖住這檔。
 - `create_backfilled`：回補既有的 FCN 以外商品（#303，`product_backfill`）建立一檔鎖住的商品條件，來源「歷史回補」。
-- `missing_products`：人工維護「檢查」列出的商品。設定 `ImportConfig`／`load_import_config` 在 `import_config`（#493），
-  這裡留舊名字的別名一個版本。
+- `missing_products`：人工維護「檢查」列出的商品。設定 `ImportConfig`／`load_import_config` 在 `import_config`（#493）。
 不能存檔時丟 `TermsError`（訊息是給作業人員看的中文）。
 
 寫入每一檔照同樣的順序：鎖住這檔的商品條件列（與交易明細列）、確認打開之後沒變、依 `Mode` 檢查、組資料庫欄位
@@ -51,8 +50,7 @@ from fcn_checker.products import PRODUCT_RULES, SUPPORTED_PRODUCTS, product_name
 from sp_workflow import import_run
 from sp_workflow.check_terms import CalcLine, recalculate, recalculate_corrected
 from sp_workflow.database import OperatorError, require_in_transaction
-from sp_workflow.import_config import ImportConfig as ImportConfig  # 設定搬到 import_config（#493）：
-from sp_workflow.import_config import load_import_config as load_import_config  # 舊的 import 路徑留一個版本
+from sp_workflow.import_config import ImportConfig
 from sp_workflow.order_terms import TDCC_FIELD, OrderRow, describe, unknown_issuer
 from sp_workflow.product_record import (
     CHOICES,
@@ -82,10 +80,7 @@ from sp_workflow.product_record import (
     same_value,
     to_json,
 )
-from sp_workflow.product_store import CheckTermsState as CheckTermsState  # 讀取端搬到 product_store（#437）：
-from sp_workflow.product_store import IssuerLookup as IssuerLookup  # 舊的 import 路徑留一個版本
 from sp_workflow.product_store import Stored, issuer_code, lifecycle_status, locked, read
-from sp_workflow.product_store import read_many as read_many
 from sp_workflow.status import ImportResult, OrderReview, ProductSource
 from sp_workflow.trade_rows import (
     CHECK_TERM_FIELDS,
@@ -113,7 +108,6 @@ _TYPES: dict[FieldKind, tuple[type, ...]] = {
     FieldKind.DATE: (dt.date,),
 }
 
-_CONFLICT = "起單建檔裡這檔有好幾列、這欄不同，要填正確的值（正確是空白的話請改起單建檔後重新讀取）"
 # 人工維護可以空白的必填欄（#115）：任一商品種類的必填欄（含配息門檻、KO 降幅，#367、#537）；資料庫的商品種類不可空白（ADR 0016）
 _BLANK_ALLOWED = frozenset(LISTED) - {"Product"}
 REOPEN = "請再按一次「打開」重讀這一檔"  # 人工維護存檔被擋時；人工核對（`manual_check`）共用（#558）
@@ -226,7 +220,7 @@ class Draft:
         if name == TRADE_FIELD and follow:
             strike = self.values.get(STRIKE_FIELD)
             same = strike is not None and same_value(strike, self.values.get(TRADE_FIELD))
-            if same or (strike is None and STRIKE_FIELD not in self.row.must_fill):
+            if same or (strike is None and STRIKE_FIELD not in self.row.unresolved):
                 self.values[STRIKE_FIELD] = value
                 followed.append(STRIKE_FIELD)
         barrier = self.values.get(COUPON_BARRIER_FIELD)
@@ -272,7 +266,7 @@ def draft_from(
     """讀到的一檔 → 可以編輯的確認資料。`stored` 是 `read` 讀到的資料庫這檔（沒有時 None）。
 
     `row` 是起單建檔讀到的列（找到的才有草稿，呼叫端先看 `OrderRow.found`）：資料庫已有、還沒鎖住的商品，
-    起單建檔空白的欄帶入資料庫的值；好幾列不同、或起單建檔算不出來的欄（`OrderRow.must_fill`）不帶入，一定要
+    起單建檔空白的欄帶入資料庫的值；起單建檔算不出來的欄（`OrderRow.unresolved`）不帶入，一定要
     作業人員填。`checked` 是 False 時表示沒連資料庫看過（`stored` 是 None），匯入時不覆蓋資料庫裡的這檔。
 
     `row` 是 TDCC 時是人工維護打開這檔：資料庫有商品條件的帶出目前的值（已鎖住的照更正的規則）；沒有的是
@@ -286,7 +280,7 @@ def draft_from(
     values = dict(original)
     if fields is not None and not reason:
         for name, value in fields.items():
-            if values.get(name) is None and value is not None and name not in row.must_fill:
+            if values.get(name) is None and value is not None and name not in row.unresolved:
                 values[name] = value
     _default_participation(values)
     if original.get(COUPON_BARRIER_FIELD) is None:
@@ -379,9 +373,7 @@ def _value_problems(
     for name in FIELDS:
         value = values.get(name)
         if value is None:
-            if name in draft.row.conflicts:
-                problems[name] = _CONFLICT
-            elif name in draft.row.unresolved:
+            if name in draft.row.unresolved:
                 problems[name] = "起單建檔算不出來，要填"
             elif name in required and not (allow_blank and name in _BLANK_ALLOWED):
                 problems[name] = "必填"
@@ -616,7 +608,7 @@ def import_columns(row: OrderRow, config: ImportConfig) -> tuple[dict[str, objec
     不連資料庫；有擋匯入的問題時回傳 (None, {欄位: 問題})。
 
     和 `_import_one` 對資料庫沒有的商品同一套：`draft_from` 帶預設值（參與率、配息門檻），`problems` 檢查
-    （必填欄、好幾列不同、算不出來的 Strike date、商品規則、上手），`_product_for` 組欄（UF 換算、KO／KI 代碼、
+    （必填欄、算不出來的 Strike date、商品規則、上手），`_product_for` 組欄（UF 換算、KO／KI 代碼、
     單位面額預設、發行機構寫法）。備援核對（`backup_source`，#614）用。"""
     draft = draft_from(row, None, config, checked=False)
     found = problems(draft, config)
@@ -628,7 +620,7 @@ def import_columns(row: OrderRow, config: ImportConfig) -> tuple[dict[str, objec
 def _keep_database_values(draft: Draft, stored: Stored | None) -> dict[str, object]:
     """起單資料匯入：空白的欄不蓋掉資料庫的值，除非作業人員在畫面上看過那個值、刻意清空（打開時資料庫就有）。
 
-    好幾列不同、或起單建檔算不出來的欄（`OrderRow.must_fill`）一定要作業人員填，不用資料庫的值補。
+    起單建檔算不出來的欄（`OrderRow.unresolved`）一定要作業人員填，不用資料庫的值補。
     """
     values = dict(draft.values)
     if stored is None:
@@ -639,7 +631,7 @@ def _keep_database_values(draft: Draft, stored: Stored | None) -> dict[str, obje
             values.get(name) is None
             and value is not None
             and seen.get(name) is None
-            and name not in draft.row.must_fill
+            and name not in draft.row.unresolved
         ):
             values[name] = value
     return values
