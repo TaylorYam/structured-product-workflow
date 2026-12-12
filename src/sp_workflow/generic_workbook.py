@@ -1,11 +1,12 @@
 """回填通用直接寫回 ELN 通用工作簿（#691）：依這批每檔的交易日找當月 `ELN待建檔_yyyymm` 分頁，以「交易日期＋TDCC Code」
 交叉比對找出這批的列，用 `generic_backfill` 的每格決策回填，安全寫回原檔（`.xlsm`／`.xlsx`）。
 
-正式視窗（`backfill_workbook_from_database`）與之後的備援視窗（#690）共用 `backfill_workbook`：回填值的來源
-（`ValueSource`）與這批「TDCC → 交易日」都由呼叫端傳入，這裡不問作業人員日期。
+正式視窗（`backfill_workbook_from_database`）與備援視窗（#690，`backup_source.fill_generic_workbook`）共用
+`backfill_workbook`：回填值的來源（`ValueSource`）與這批「TDCC → 交易日」都由呼叫端傳入，這裡不問作業人員日期。
 
-- 交易日（正式視窗）：每檔要交易明細的交易日（`workflow.trade_row`，每一列）和起單建檔的 Trade date
-  （`workflow.product.trade_date`）一致，才用這個日期；有任何一檔不同或缺其中一邊，整份不寫、列出是哪幾檔。
+- 交易日：每檔要交易明細的交易日（每一列）和起單建檔的 Trade date 一致，才用這個日期（`agree_trade_dates`，兩個視窗
+  共用）；有任何一檔不同，整份不寫、列出是哪幾檔與兩邊各是哪天；缺其中一邊的檔不回填、列在說明，其他照做。
+  正式視窗兩邊都取資料庫（`workflow.trade_row`、`workflow.product.trade_date`），備援視窗取批次資料夾存下來的貼上內容。
 - 找分頁：這批交易日的年月 → `ELN待建檔_yyyymm`；跨月時每張都處理，缺任何一張整份不寫。其他分頁不讀也不動。
 - 表頭：分頁前 `header_search_rows` 列裡同時有 `TDCC Code`（參考條件表格式的 `key_column`）與 `交易日期` 的那一列，
   不假設在第幾列；表頭以上的列不動。欄位只依欄名對（參考條件表格式的欄名，`generic_backfill.find_columns`），
@@ -131,15 +132,13 @@ def agreed_trade_dates(
     - 有任何一檔兩邊不同（或交易明細的列之間不同）：丟 `GenericBackfillError`，整份不寫。
     - 缺其中一邊（資料庫沒有這檔、Trade date 空白、還沒有交易明細）：無法確認，這檔不回填，列在說明；
       每一檔都缺時丟錯。"""
-    agreed: dict[str, dt.date] = {}
-    differ: list[str] = []
-    missing: list[str] = []
+    found: dict[str, tuple[dt.date, Iterable[dt.date]] | str] = {}
     for tdcc in dict.fromkeys(tdccs):
-        found = stored.get(tdcc)
-        order_day = None if found is None else found.columns.get("trade_date")
-        trade_days = sorted({t.trade_date for t in trades.get(tdcc, ())})
-        if found is None:
-            missing.append(f"{tdcc}（資料庫沒有這檔）")
+        product = stored.get(tdcc)
+        order_day = None if product is None else product.columns.get("trade_date")
+        trade_days = [t.trade_date for t in trades.get(tdcc, ())]
+        if product is None:
+            found[tdcc] = "資料庫沒有這檔"
         elif not isinstance(order_day, dt.date) or not trade_days:
             lacks = "、".join(
                 what
@@ -149,8 +148,31 @@ def agreed_trade_dates(
                 )
                 if not ok
             )
-            missing.append(f"{tdcc}（沒有{lacks}）")
-        elif trade_days != [order_day]:
+            found[tdcc] = f"沒有{lacks}"
+        else:
+            found[tdcc] = (order_day, trade_days)
+    return agree_trade_dates(found)
+
+
+def agree_trade_dates(
+    found: Mapping[str, tuple[dt.date, Iterable[dt.date]] | str],
+) -> tuple[dict[str, dt.date], tuple[str, ...]]:
+    """這批每一檔（依順序）→ (起單建檔的 Trade date, 交易明細每一列的交易日)，或缺其中一邊時無法確認的原因：
+    兩邊相同的那個日期，以及給作業人員看的說明。正式視窗（`agreed_trade_dates`，資料庫）與備援視窗
+    （`backup_source.pasted_trade_dates`，批次資料夾存下來的貼上內容，#690）共用這一段判斷。
+
+    - 有任何一檔兩邊不同（或交易明細的列之間不同）：丟 `GenericBackfillError`，整份不寫，列出是哪幾檔、兩邊各是哪天。
+    - 缺其中一邊：這檔不回填，列在說明；每一檔都缺時丟錯。"""
+    agreed: dict[str, dt.date] = {}
+    differ: list[str] = []
+    missing: list[str] = []
+    for tdcc, sides in found.items():
+        if isinstance(sides, str):
+            missing.append(f"{tdcc}（{sides}）")
+            continue
+        order_day = sides[0]
+        trade_days = sorted(set(sides[1]))
+        if trade_days != [order_day]:
             shown = "、".join(day.isoformat() for day in trade_days)
             differ.append(f"{tdcc}（交易明細 {shown}，起單建檔 {order_day.isoformat()}）")
         else:

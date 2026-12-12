@@ -20,15 +20,19 @@ import json
 import shutil
 import tkinter as tk
 from pathlib import Path
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import pytest
 
 import fcn_checker.panel
+import test_backup_generic_workbook as generic_case
 from backup_synth import trade_rows, write_backup, xml_spreadsheet
 from fcn_checker.batch import Category
 from fcn_checker.condition_source import BACKUP_STEM
 from fcn_checker.panel import CheckTab
+from generic_workbook_synth import Sheet, build, row
+from order_synth import A as ORDER_A
+from order_synth import B as ORDER_B
 from sp_workflow import app, backup_app, backup_paste, database, mail_drafts
 from sp_workflow.backup_app import (
     BACKUP_KEY,
@@ -58,6 +62,10 @@ from sp_workflow.tabs import returning as tabs_returning
 from sp_workflow.tabs.base import set_if_chosen
 from sp_workflow.window_actions import ReturnResult
 from test_backup_source import OTHER, backup_of, pdfs_of, prices_of, spec, trade_line
+from test_generic_backfill import read_back as read_format
+from test_generic_backfill import sheet_row as format_row
+from test_generic_backfill import write_sheet as write_format
+from test_generic_workbook import table as generic_table
 from window_synth import texts
 
 
@@ -228,7 +236,7 @@ def test_backup_window_has_only_four_steps_and_says_it_writes_no_database(
     assert texts(window.check, ttk.Radiobutton) == [], "核對頁不出現「資料庫」選項"
     assert window.session.use_database, "條件來源固定是工作階段的來源（備援檔）"
     assert window.source_text.get() == NOTHING_CHOSEN
-    assert window.returning.generic_button.winfo_manager() == "", "回填通用要連資料庫，備援視窗不放"
+    assert window.returning.generic_button.winfo_manager() == "pack", "回填通用讀核對結果檔，不連資料庫（#690）"
     assert "尚未選擇：信箱、評等讀這份備援檔" in texts(master, ttk.Label)
     assert "尚未選擇：股價讀這個資料夾的每日價格檔" in texts(master, ttk.Label)
     assert "價格檔資料夾" in texts(master, ttk.Label), "頁首有價格檔資料夾那一列（#682）"
@@ -376,7 +384,7 @@ def test_return_puts_back_a_failed_product_as_pending_with_its_error_file(
     root = tmp_path / "商品"
     good_folder, failed_folder = product_folder(root, good), product_folder(root, failed)
     book = backup_of(tmp_path, good, failed, trades=[trade_line(good.product_code)])
-    window = open_window(master, tmp_path / "安裝", immediate)
+    window = open_window(master, tmp_path, immediate)
     window.root_folder.var.set(str(root))
     (tmp_path / "批次").mkdir()
     window.prepare.out_var.set(str(tmp_path / "批次"))
@@ -553,6 +561,100 @@ def test_mail_drafts_get_the_result_file_the_return_started_with(
     assert window.mail.result_var.get() == str(used)
 
 
+# ---------- 放回頁的回填通用（#690） ----------
+
+
+def generic_page(window: BackupWindow, tmp_path: Path):
+    """放回頁選好批次資料夾（準備清單、存下來的貼上內容）與核對結果檔，回傳 (放回頁, 批次資料夾, 核對結果檔)。"""
+    batch, result = generic_case.batch_folder(tmp_path), generic_case.result_file(tmp_path)
+    window.returning.batch_var.set(str(batch))
+    window.returning.result_var.set(str(result))
+    return window.returning, batch, result
+
+
+def test_generic_backfill_writes_the_generic_workbook_back_without_a_database(
+    master, tmp_path, immediate, no_database, monkeypatch
+) -> None:
+    window = open_window(master, tmp_path, immediate)
+    page, batch, result = generic_page(window, tmp_path)
+    workbook = build(
+        tmp_path / "ELN通用.xlsm",
+        {generic_case.OCT: Sheet([row(ORDER_A, generic_case.EARLIER), row(ORDER_A, generic_case.DAY)])},
+    )
+    monkeypatch.setattr(filedialog, "askopenfilename", lambda **kw: str(workbook))
+    monkeypatch.setattr(filedialog, "asksaveasfilename", lambda **kw: pytest.fail("直接寫回原檔，不問另存位置"))
+    asked: list[str] = []
+    monkeypatch.setattr(messagebox, "askokcancel", lambda title, text, **kw: asked.append(text) or True)
+
+    page.start_generic()
+
+    [question] = asked
+    assert "會直接寫回這份檔：ELN通用.xlsm" in question and "請先確認沒有人開著這份檔" in question
+    assert f"批次資料夾「{batch.name}」" in question and f"核對結果檔 {result.name}" in question
+    assert str(tmp_path) not in question, "只寫檔名"
+    assert [page.table.heading(c, "text") for c in page.table["columns"]] == ["TDCC", "Product", "回填（格）", "原因"]
+    assert page.copier.rows() == [[ORDER_A, "FCN", "13", ""]]
+    assert page.kpis.values == (
+        ("回填（格）", 13, False),
+        ("核對結果檔沒有（檔）", 0, False),
+        ("有格子沒填或不一致（檔）", 0, False),
+        ("比價日「-」改成核對結果檔日期（檔）", 0, False),
+    )
+    status = page.status_var.get()
+    assert f"分頁：{generic_case.OCT}；這批的交易日：2026-10-15。已寫回：{workbook}" in status
+    assert f"這批有 1 檔在通用工作簿找不到交易日期＋TDCC 相符的列：{ORDER_B}（2026-10-15）" in status
+    assert [r["ISIN Code"] for r in generic_table(workbook, generic_case.OCT)] == [None, generic_case.ISIN]
+    assert page.memory.load()["batch"] == str(batch)
+
+
+def test_generic_backfill_stops_before_writing_when_cancelled_or_without_the_saved_pastes(
+    master, tmp_path, immediate, no_database, monkeypatch
+) -> None:
+    window = open_window(master, tmp_path, immediate)
+    page, batch, _result = generic_page(window, tmp_path)
+    workbook = build(tmp_path / "ELN通用.xlsm", {generic_case.OCT: Sheet([row(ORDER_A, generic_case.DAY)])})
+    before = workbook.read_bytes()
+    monkeypatch.setattr(filedialog, "askopenfilename", lambda **kw: str(workbook))
+    monkeypatch.setattr(messagebox, "askokcancel", lambda *a, **kw: False)
+
+    page.start_generic()  # 確認框按取消
+
+    assert workbook.read_bytes() == before and page.table["columns"] == ("tdcc", "ts", "iis", "reason")
+
+    errors: list[str] = []
+    monkeypatch.setattr(messagebox, "showerror", lambda title, text, **kw: errors.append(text))
+    monkeypatch.setattr(messagebox, "askokcancel", lambda *a, **kw: pytest.fail("缺檔時不問"))
+    (batch / ORDER_FILE).unlink()
+
+    page.start_generic()
+
+    assert errors and f"批次資料夾「{batch.name}」裡沒有存下來的交易明細、起單建檔" in errors[0]
+    page.result_var.set("")
+    page.start_generic()
+    assert len(errors) == 2 and "回填通用要先選這批的批次資料夾" in errors[1]
+    assert workbook.read_bytes() == before
+
+
+def test_generic_backfill_still_fills_the_old_backfill_format_as_a_copy(
+    master, tmp_path, immediate, no_database, monkeypatch
+) -> None:
+    """選到沒有 `ELN待建檔_` 分頁的檔：照舊當 ELN 通用回補格式，選存檔位置、以核對結果檔回填另存（#616）。"""
+    window = open_window(master, tmp_path, immediate)
+    page, _batch, _result = generic_page(window, tmp_path)
+    source = write_format(tmp_path / "回補格式.xlsx", [format_row(ORDER_A)])
+    target = tmp_path / "回補格式_回填.xlsx"
+    monkeypatch.setattr(filedialog, "askopenfilename", lambda **kw: str(source))
+    monkeypatch.setattr(filedialog, "asksaveasfilename", lambda **kw: str(target))
+    monkeypatch.setattr(messagebox, "askokcancel", lambda *a, **kw: pytest.fail("另存新檔，不問寫回原檔"))
+
+    page.start_generic()
+
+    assert page.copier.rows() == [[ORDER_A, "FCN", "13", ""]]
+    assert ("核對結果檔沒有（檔）", 0, False) in page.kpis.values
+    assert read_format(target)[ORDER_A]["ISIN Code"] == generic_case.ISIN
+    assert f"回填結果：{target}" in page.status_var.get()
+
+
 def reopen(tk_root, install: Path, immediate) -> tuple[tk.Toplevel, BackupWindow]:
     """關掉後重開一次備援視窗（同一個 `--install-root`）。"""
     again = tk.Toplevel(tk_root)
@@ -725,7 +827,7 @@ def test_wrong_pastes_stop_the_preview_and_save_nothing(
 ) -> None:
     s = spec()
     book = backup_of(tmp_path, s)
-    window = open_window(master, tmp_path / "安裝", immediate)
+    window = open_window(master, tmp_path, immediate)
     ready(window, book)
     for path in (tmp_path / TRADE_FILE, tmp_path / ORDER_FILE):
         path.unlink()
@@ -746,7 +848,7 @@ def test_pdfs_outside_a_batch_folder_cannot_be_loaded(master, tmp_path, immediat
     """貼上的內容要存進批次資料夾：PDF 不在有準備清單的資料夾時不載入，說明要選批次資料夾裡的 PDF。"""
     s = spec()
     book = backup_of(tmp_path, s)
-    window = open_window(master, tmp_path / "安裝", immediate)
+    window = open_window(master, tmp_path, immediate)
     ready(window, book)
     (tmp_path / LIST_NAME).unlink()
     window.check._select_pdfs(pdfs_of(tmp_path, s))
@@ -760,7 +862,7 @@ def test_editing_a_paste_after_loading_asks_for_a_reload(master, tmp_path, immed
     """載入預覽後改了貼上區：預覽失效、要重新載入；核對完還沒存檔時不清掉結果，只提示結果是存下來的那兩份算的。"""
     s = spec()
     book = backup_of(tmp_path, s)
-    window = open_window(master, tmp_path / "安裝", immediate)
+    window = open_window(master, tmp_path, immediate)
     ready(window, book)
     check = window.check
     check._select_pdfs(pdfs_of(tmp_path, s))
@@ -786,7 +888,7 @@ def test_a_saved_paste_changed_after_loading_blocks_the_check(master, tmp_path, 
     """載入預覽之後，批次資料夾裡存下來的那兩份被改了：核對前擋下、要求重新載入（來源快照記了兩份的 sha256）。"""
     s = spec()
     book = backup_of(tmp_path, s)
-    window = open_window(master, tmp_path / "安裝", immediate)
+    window = open_window(master, tmp_path, immediate)
     ready(window, book)
     window.check._select_pdfs(pdfs_of(tmp_path, s))
     window.check.load()
@@ -832,7 +934,7 @@ def test_restoring_asks_before_replacing_different_content(
 ) -> None:
     s = spec()
     backup_of(tmp_path, s)
-    window = open_window(master, tmp_path / "安裝", immediate)
+    window = open_window(master, tmp_path, immediate)
     paste(window, tmp_path)
     window.check._select_pdfs(pdfs_of(tmp_path, s))
     window.trades.set("改過的內容")

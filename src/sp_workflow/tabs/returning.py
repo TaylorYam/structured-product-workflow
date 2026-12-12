@@ -14,7 +14,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from fcn_checker.check_config import ConfigPaths
 from fcn_checker.ui import Background, HintBar, NextButton
-from sp_workflow.generic_backfill import GenericReceipt
+from sp_workflow.generic_backfill import DATABASE, GenericReceipt
 from sp_workflow.generic_workbook import has_month_sheets
 from sp_workflow.local_settings import FolderMemory
 from sp_workflow.returning import PENDING_SUFFIX, ReturnReceipt
@@ -33,6 +33,7 @@ GENERIC_MEMORY = "generic_backfill"  # 回填通用上次選的資料夾
 
 class ReturnTab(Tab):
     MAIL_PAGE = "6 寄信草稿"  # 帶入通過 TDCC 的那一頁（完成訊息寫的名稱；備援視窗的步驟編號不同，#617）
+    GENERIC_SOURCE = DATABASE  # 回填通用的值從哪裡來（結果表的寫法；備援視窗是核對結果檔，#690）
 
     def __init__(
         self,
@@ -176,6 +177,19 @@ class ReturnTab(Tab):
 
     def _start_format(self, source: Path) -> None:
         """ELN 通用回補格式（#364）：選存檔位置（預設在原檔旁、檔名加「_回填」）後回填、另存。"""
+        target = self._format_target(source)
+        if target is None:
+            return
+        paths = self.config_paths()
+        self.runner.run_action(
+            lambda settings: fill_generic(settings, source, target, paths),
+            "回填中…",
+            self._filled,
+            before=self._starting_generic,
+        )
+
+    def _format_target(self, source: Path) -> Path | None:
+        """回補格式的回填結果存在哪裡（預設在原檔旁、檔名加「_回填」）；取消時 None。"""
         saved = filedialog.asksaveasfilename(
             title="回填結果存成",
             initialdir=str(source.parent),
@@ -183,15 +197,7 @@ class ReturnTab(Tab):
             defaultextension=".xlsx",
             filetypes=[("Excel 活頁簿", "*.xlsx")],
         )
-        if not saved:
-            return
-        target, paths = Path(saved), self.config_paths()
-        self.runner.run_action(
-            lambda settings: fill_generic(settings, source, target, paths),
-            "回填中…",
-            self._filled,
-            before=self._starting_generic,
-        )
+        return Path(saved) if saved else None
 
     def _starting_generic(self) -> None:
         self.next_button.withdraw()
@@ -201,21 +207,22 @@ class ReturnTab(Tab):
         for line in receipt.lines:
             why = "；".join((*line.reasons, *line.overwritten))  # 比價日「-」改成資料庫日期也列出，但不算問題（#418）
             self.add_row((line.tdcc, line.product, str(line.filled), why), problem=bool(line.reasons))
+        where = self.GENERIC_SOURCE
         kpis = (
             ("回填（格）", receipt.cells, False),
-            ("資料庫沒有（檔）", receipt.not_found, receipt.not_found > 0),
+            (f"{where}沒有（檔）", receipt.not_found, receipt.not_found > 0),
             ("有格子沒填或不一致（檔）", receipt.with_reasons, receipt.with_reasons > 0),
-            ("比價日「-」改成資料庫日期（檔）", receipt.with_overwrites, False),
+            (f"比價日「-」改成{where}日期（檔）", receipt.with_overwrites, False),
         )
         if receipt.sheets:  # 直接寫回通用工作簿（#691）
             days = "、".join(day.isoformat() for day in receipt.trade_dates)
             status = (
-                f"完成：{len(receipt.lines)} 列，回填 {receipt.cells} 格；資料庫沒有的 {receipt.not_found} 檔維持空白。"
+                f"完成：{len(receipt.lines)} 列，回填 {receipt.cells} 格；{where}沒有的 {receipt.not_found} 檔維持空白。"
                 f"分頁：{'、'.join(receipt.sheets)}；這批的交易日：{days}。已寫回：{receipt.path}"
             )
         else:
             status = (
-                f"完成：{len(receipt.lines)} 檔，回填 {receipt.cells} 格；資料庫沒有的 {receipt.not_found} 檔維持空白。"
+                f"完成：{len(receipt.lines)} 檔，回填 {receipt.cells} 格；{where}沒有的 {receipt.not_found} 檔維持空白。"
                 f"回填結果：{receipt.path}"
             )
         self.finish(kpis, "\n".join((status, *receipt.notes)))

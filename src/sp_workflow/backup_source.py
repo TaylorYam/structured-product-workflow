@@ -33,9 +33,13 @@
 起單建檔有問題（缺必填欄、同一檔好幾列…）、交易明細沒有這檔或這檔的交易列有問題、價格檔取不到價格（找不到檔、
 日期不符、缺代碼、值衝突、價格空白）、核對條件不是「完成」（交叉比對有差異、假日表…）。
 
-回填通用（#616）：`fill_generic` 以 TDCC 從核對結果檔「回填後」回填 ELN 通用回補格式（`generic_backfill`，
-`ResultFileValues`），每格的決策和正式視窗同一份。核對結果檔沒有 Strike date，明日開盤價的 Strike date 照起單資料匯入的
-規則從貼上存下來的起單建檔算（`later_strikes`，同 `order_terms.orders_from`；#683）。
+回填通用（#616、#690）：回填值都讀核對結果檔「回填後」（`generic_backfill.ResultFileValues`），每格的決策和正式視窗
+同一份。核對結果檔沒有 Strike date，明日開盤價的 Strike date 照起單資料匯入的規則從貼上存下來的起單建檔算
+（`later_strikes`，同 `order_terms.orders_from`；#683）。
+- `fill_generic_workbook`（#690）：直接寫回 ELN 通用工作簿，核心同正式視窗（#691，`generic_workbook.backfill_workbook`）。
+  這批是批次資料夾準備清單上的 TDCC，每檔的交易日讀同一個批次資料夾存下來的交易明細與起單建檔（`pasted_trade_dates`：
+  兩邊要相同，判斷同正式視窗的 `generic_workbook.agree_trade_dates`）。
+- `fill_generic`（#616）：ELN 通用回補格式以 TDCC 回填、另存新檔（`generic_backfill.backfill`）。
 """
 
 from __future__ import annotations
@@ -49,7 +53,7 @@ from typing import TYPE_CHECKING
 from fcn_checker.condition_source import ConditionSource
 from fcn_checker.orders.reference import Table
 from sp_workflow.backup_book import BackupBook, BackupBookError, read_backup
-from sp_workflow.backup_paste import ORDERS, TRADES, Pasted, PasteError, read_orders_file, read_pasted
+from sp_workflow.backup_paste import ORDERS, TRADES, Pasted, PasteError, files_in, read_orders_file, read_pasted
 from sp_workflow.check_source import IssuerCodes, RatingColumns, condition_row
 from sp_workflow.check_terms import (
     CHECK_TRADE_COLUMNS,
@@ -65,12 +69,15 @@ from sp_workflow.check_terms import (
 from sp_workflow.credit_ratings import RatingRows
 from sp_workflow.file_tools import sha256_file
 from sp_workflow.generic_backfill import GenericBackfillError, GenericReceipt, ResultFileValues, backfill
+from sp_workflow.generic_workbook import agree_trade_dates, backfill_workbook
 from sp_workflow.import_config import ImportConfig, ImportConfigError, load_import_config
 from sp_workflow.order_terms import NEXT_OPEN, NOT_FOUND, OrderRow, describe, is_next_open, orders_from
+from sp_workflow.preparation import LIST_NAME
 from sp_workflow.price_files import LAST_CLOSE, LAST_OPEN, TODAY_OPEN, VOLATILITY, PriceFolder, Unusable, file_name
 from sp_workflow.product_record import PRICING_FIELD, STRIKE_FIELD, TRADE_FIELD
 from sp_workflow.product_store import Stored, issuer_code
 from sp_workflow.product_terms import import_columns
+from sp_workflow.returning import ReturnError, batch_tdccs
 from sp_workflow.risk_level import PENDING, RiskLevel, RiskTerms, Volatility, assess, config_etfs
 from sp_workflow.status import ProductSource
 
@@ -316,25 +323,123 @@ def later_strikes(
 
 def fill_generic(source: Path, result: Path, orders: Path, target: Path, paths: ConfigPaths) -> GenericReceipt:
     """回填通用，不連資料庫（#616、ADR 0035）：ELN 通用回補格式 `source` 以 TDCC 從核對結果檔 `result` 的「回填後」
-    回填，寫到 `target`；明日開盤價看貼上存下來的起單建檔檔 `orders`（#683）。設定檔、起單建檔檔或核對結果檔讀不了時
-    整份不處理（`GenericBackfillError`）。"""
-    from fcn_checker.config import load_reference_format
-    from fcn_checker.ingestion import IngestionError
-
+    回填，寫到 `target`（另存新檔）；明日開盤價看貼上存下來的起單建檔檔 `orders`（#683）。設定檔、起單建檔檔或核對結果檔
+    讀不了時整份不處理（`GenericBackfillError`）。備援視窗放回頁選到沒有 `ELN待建檔_` 分頁的檔時走這裡（#690）；
+    有那種分頁的 ELN 通用工作簿直接寫回，見 `fill_generic_workbook`。"""
+    fmt, config = _generic_settings(paths)
     try:
-        fmt = load_reference_format(paths.reference_format)
-        config = load_import_config(paths)
         cells, _digest = read_orders_file(orders)
-    except IngestionError as exc:
-        raise GenericBackfillError(f"{str(exc).splitlines()[0]}，整份不處理") from exc
     except PasteError as exc:
-        raise GenericBackfillError(f"{exc}，整份不處理") from exc
-    except ImportConfigError as exc:
         raise GenericBackfillError(f"{exc}，整份不處理") from exc
     except OSError as exc:
         why = exc.strerror or type(exc).__name__  # 只寫檔名與原因，不印完整路徑
         raise GenericBackfillError(f"讀不到起單建檔檔 {orders.name}（{why}），整份不處理") from exc
     return backfill(ResultFileValues(result, fmt, later_strikes(cells, orders, config)), source, target, fmt)
+
+
+def fill_generic_workbook(workbook: Path, batch: Path, result: Path, paths: ConfigPaths) -> GenericReceipt:
+    """備援視窗的回填通用直接寫回 ELN 通用工作簿（#690，核心同正式視窗 #691 的 `generic_workbook.backfill_workbook`），
+    不連資料庫：
+    - 這批：批次資料夾 `batch` 準備清單上的 TDCC（同正式視窗）。
+    - 每檔的交易日：`batch` 裡存下來的貼上內容（#683），交易明細的交易日和起單建檔的 Trade date 要相同
+      （`pasted_trade_dates`）；有任何一檔不同時整份不寫，缺其中一邊的檔不回填、列在完成訊息。
+    - 回填值：核對結果檔 `result` 的「回填後」（`ResultFileValues`）；明日開盤價的 Strike date 由存下來的起單建檔算
+      （`later_strikes`）。
+    讀不到設定檔、準備清單或存下來的貼上內容時整份不寫（`GenericBackfillError`，訊息只寫檔名）。"""
+    fmt, config = _generic_settings(paths)
+    try:
+        tdccs = batch_tdccs(batch)
+    except ReturnError as exc:
+        why = str(exc).replace(str(batch / LIST_NAME), LIST_NAME)  # 只寫檔名，不印完整路徑
+        raise GenericBackfillError(f"{why}；這批的 TDCC 從批次資料夾的準備清單找，整份不寫") from exc
+    if not tdccs:
+        raise GenericBackfillError("批次資料夾的準備清單沒有 TDCC，不知道這批是哪幾檔，整份不寫")
+    trade_file, order_file = files_in(batch)
+    missing = [path.name for path in (trade_file, order_file) if not path.is_file()]
+    if missing:
+        raise GenericBackfillError(
+            f"批次資料夾「{batch.name}」裡沒有存下來的{'、'.join(missing)}（核對頁載入預覽時存的），"
+            "不知道這批每檔的交易日，整份不寫"
+        )
+    try:
+        pasted = read_pasted(trade_file, order_file)
+    except PasteError as exc:
+        raise GenericBackfillError(f"{exc}，整份不寫") from exc
+    except OSError as exc:
+        why = exc.strerror or type(exc).__name__
+        name = Path(exc.filename).name if exc.filename else trade_file.name
+        raise GenericBackfillError(f"讀不到 {name}（{why}），整份不寫") from exc
+    dates, notes = pasted_trade_dates(tdccs, pasted, config)
+    values = ResultFileValues(result, fmt, later_strikes(pasted.orders, order_file, config))
+    receipt = backfill_workbook(values, workbook, dates, fmt)
+    return replace(receipt, notes=(*notes, *receipt.notes))
+
+
+def pasted_trade_dates(
+    tdccs: Sequence[str], pasted: Pasted, config: ImportConfig
+) -> tuple[dict[str, dt.date], tuple[str, ...]]:
+    """這批每檔 → 貼上的交易明細每一列的交易日和起單建檔的 Trade date 都相同的那個日期，以及給作業人員看的說明
+    （#690；判斷同正式視窗，`generic_workbook.agree_trade_dates`）。交易明細取消的列不算（同每日匯入、備援核對），
+    起單建檔照起單資料匯入的規則讀（`order_terms.orders_from`）。
+
+    - 有任何一檔兩邊不同：丟 `GenericBackfillError`，整份不寫。
+    - 缺其中一邊（貼上的內容沒有這檔、這檔的列都已取消、Trade date 空白、這檔的列有問題）：這檔不回填，列在說明；
+      每一檔都缺時丟錯。"""
+    codes = tuple(dict.fromkeys(tdccs))
+    orders = orders_from(codes, pasted.orders, pasted.order_file, config.issuer_prefixes, config.calendar)
+    found: dict[str, tuple[dt.date, list[dt.date]] | str] = {}
+    for row in orders:
+        lacks = []
+        order_day = _day(row.values.get(TRADE_FIELD))
+        if row.status is NOT_FOUND:
+            lacks.append(f"貼上的「{ORDERS}」沒有這檔")
+        elif not row.found:  # 同一檔好幾列（#680）、TDCC 不是 12 碼
+            lacks.append(f"貼上的「{ORDERS}」這檔有問題：{describe(row.notes)}")
+        elif order_day is None:
+            lacks.append(f"貼上的「{ORDERS}」這檔的 Trade date 空白或看不懂")
+        trade_days = _pasted_trade_days(row.tdcc, pasted)
+        if isinstance(trade_days, str):
+            lacks.append(trade_days)
+        if lacks or order_day is None or isinstance(trade_days, str):
+            found[row.tdcc] = "；".join(lacks)
+        else:
+            found[row.tdcc] = (order_day, trade_days)
+    return agree_trade_dates(found)
+
+
+def _pasted_trade_days(tdcc: str, pasted: Pasted) -> list[dt.date] | str:
+    """貼上的交易明細裡這檔每一列（取消的不算）的交易日；沒有或有問題時回傳原因。"""
+    daily = pasted.daily
+    blocked = [line.detail for line in daily.blocked if line.tdcc == tdcc]
+    if blocked:
+        return f"貼上的「{TRADES}」這檔有問題：{'；'.join(blocked)}"
+    rows = daily.trades.get(tdcc)
+    if not rows:
+        return f"貼上的「{TRADES}」{'這檔的列都已取消' if daily.fcn_tdccs.get(tdcc) is False else '沒有這檔'}"
+    days = [day for row in rows if (day := _day(row.get("trade_date"))) is not None]
+    if len(days) != len(rows):
+        return f"貼上的「{TRADES}」這檔有交易日期空白或看不懂的列"
+    return days
+
+
+def _day(value: object) -> dt.date | None:
+    """日期格 → 日期（日期時間只取日期）；不是日期時 None。"""
+    if isinstance(value, dt.datetime):
+        return value.date()
+    return value if isinstance(value, dt.date) else None
+
+
+def _generic_settings(paths: ConfigPaths) -> tuple[ReferenceFormat, ImportConfig]:
+    """回填通用要用的參考條件表格式（欄名對照）與匯入設定（上手編號、交易所假日表）；讀不了時整份不處理。"""
+    from fcn_checker.config import load_reference_format
+    from fcn_checker.ingestion import IngestionError
+
+    try:
+        return load_reference_format(paths.reference_format), load_import_config(paths)
+    except IngestionError as exc:
+        raise GenericBackfillError(f"{str(exc).splitlines()[0]}，整份不處理") from exc
+    except ImportConfigError as exc:
+        raise GenericBackfillError(f"{exc}，整份不處理") from exc
 
 
 def book_problem(exc: BackupBookError, backup: Path) -> str:
