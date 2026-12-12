@@ -1,6 +1,6 @@
 # 0035: 不需資料庫的備援核對／Database-Free Backup Check
 
-- 狀態／Status: Accepted（已實作：備援檔讀取 #613、核對條件與 `fcn-batch --backup` #614、入口視窗 `spw-backup` #615、回填通用 #616、寄信草稿 #617、打包與發佈 #612、作業說明與回來重跑的驗證 #618、股價改讀每日價格檔 #682、交易明細與起單建檔改在視窗貼上 #683、正式視窗的回填通用直接寫回 ELN 通用工作簿 #691；公司電腦從公槽執行的實測仍待 #612，備援視窗放回頁還沒有「回填通用」按鈕（#690，共用 #691 的核心）／implemented: reading the backup workbook (#613), check terms with `fcn-batch --backup` (#614), the `spw-backup` entry window (#615), the generic backfill (#616), mail drafts (#617), packaging and release (#612), the operator guide with rerun verification (#618), prices from the daily price files (#682), trade rows and the order sheet pasted in the window (#683), and the regular window's generic backfill writing straight into the ELN generic workbook (#691); running from the shared drive on company computers is still to be tested in #612, and the backup window's return tab has no 回填通用 button yet (#690, reusing the #691 core)）
+- 狀態／Status: Accepted（已實作：備援檔讀取 #613、核對條件與 `fcn-batch --backup` #614、入口視窗 `spw-backup` #615、回填通用 #616、寄信草稿 #617、打包與發佈 #612、作業說明與回來重跑的驗證 #618、股價改讀每日價格檔 #682、交易明細與起單建檔改在視窗貼上 #683、正式視窗的回填通用直接寫回 ELN 通用工作簿 #691、備援視窗放回頁的回填通用 #690（共用 #691 的核心）；公司電腦從公槽執行的實測仍待 #612／implemented: reading the backup workbook (#613), check terms with `fcn-batch --backup` (#614), the `spw-backup` entry window (#615), the generic backfill (#616), mail drafts (#617), packaging and release (#612), the operator guide with rerun verification (#618), prices from the daily price files (#682), trade rows and the order sheet pasted in the window (#683), the regular window's generic backfill writing straight into the ELN generic workbook (#691), and the backup window's return-tab generic backfill (#690, reusing the #691 core); running from the shared drive on company computers is still to be tested in #612）
 - 日期／Date: 2026-11-30
 - 追蹤／Tracking: #608（提案／proposal）、#611（施作路線／implementation roadmap）
 - 補充／Completes: [ADR 0001](0001-postgresql-workflow-storage.md)（公司伺服器上線前的備援）、[ADR 0013](0013-check-from-database.md)（資料庫是正式紀錄）／ADR 0001 (a fallback until the company server exists) and ADR 0013 (the database is the record of truth)
@@ -99,6 +99,16 @@
 - **舊流程保留**：選的檔沒有 `ELN待建檔_` 分頁時照舊當 ELN 通用回補格式回填、另存（#364），成本只有一個判斷。
 - 已用本機真實工作簿的副本驗證：只有被改的分頁 XML 與 workbook.xml 不同（覆寫公式時另有 calcChain 與它的登記），VBA 與其他成員逐位元組相同，OOXML 結構驗證沒有錯誤。真實工作簿不進 repo，測試只用程式產生的合成 `.xlsm`。
 
+### 補充（2026-12-12，#690）
+
+使用者 2026-12-12 確認正式視窗（#691）沒問題後，備援視窗放回頁接上「回填通用」，**核心同一個**（`generic_workbook.backfill_workbook`），分頁、表頭、欄名、選列、公式格直接覆蓋、安全寫回與鎖定檢查都不另寫；只換兩個輸入，不連資料庫：
+
+- **回填值**：放回頁選的核對結果檔「回填後」（`ResultFileValues`）；明日開盤價的 Strike date 由批次資料夾存下來的起單建檔算（`backup_source.later_strikes`）。
+- **這批與交易日**：這批同正式視窗，是放回頁選的批次資料夾準備清單上的 TDCC；每檔的交易日讀同一個批次資料夾存下來的貼上內容（#683 的 `交易明細_貼上.txt`、`起單建檔_貼上.txt`）：交易明細每一列（取消的不算）的交易日和起單建檔的 Trade date 要相同。判斷和正式視窗共用一段（`generic_workbook.agree_trade_dates`；正式視窗的 `agreed_trade_dates` 行為與訊息不變）：有任何一檔不同時報錯、整份不寫，列出是哪幾檔、兩邊各是哪天；缺其中一邊（貼上的內容沒有這檔、這檔的列都已取消、Trade date 空白、這檔的列有問題）的檔不回填、列在完成訊息，每一檔都缺時報錯。不問作業人員日期。
+- **畫面**：按鈕、確認框（會直接寫回這份檔，請先確認沒有人開著）與結果表同正式視窗，原因與重點數字寫「核對結果檔」。批次資料夾裡沒有存下來的兩份貼上檔時先提示、不開始。
+- **舊流程保留**：選到沒有 `ELN待建檔_` 分頁的檔時照舊當 ELN 通用回補格式、另存（#616 的 `backup_source.fill_generic`，明日開盤價讀同一個批次資料夾存下來的起單建檔），成本只有一個判斷。
+- 回填通用的模組都不 import `psycopg`，備援執行檔的相依不變。
+
 ## English
 
 ### Context
@@ -192,3 +202,13 @@ Decided by the user on 2026-12-12: the generic backfill **writes straight into t
 - **Write order**: a temporary file in the same folder is written and reopened for checks (an intact zip, the same members in the same order, unchanged members identical, changed XML parseable, written cells reading back as intended), the source is confirmed unchanged meanwhile, and only then does `os.replace` swap it in; any failure leaves the source untouched and removes the temporary file. Locks are checked before starting and when replacing (an Excel `~$` lock file in the folder, no write access, a failed replace): the error names only the file and nothing is written. No extra backup is kept: only blank cells are filled (price cells are overwritten per the existing rule), the result table lists each product's filled cells and reasons, and backups would pile up in the shared folder. Nothing is rewritten when there is nothing to write.
 - **The old flow stays**: a chosen file without `ELN待建檔_` sheets is still filled as an ELN generic backfill format and saved as a copy (#364); keeping it costs one check.
 - Verified on a local copy of a real workbook: only the changed sheet XML and workbook.xml differ (plus calcChain and its entries when formulas are overwritten), VBA and every other member are byte-identical, and OOXML schema validation reports no errors. The real workbook stays out of the repository; tests use only synthetic `.xlsm` files built in code.
+
+### Addendum (2026-12-12, #690)
+
+After the user confirmed the regular window (#691) on 2026-12-12, the backup window's return tab gets 「回填通用」 on **the same core** (`generic_workbook.backfill_workbook`): sheets, header, column names, row selection, overwriting formula cells, safe write-back, and lock checks are not written again. Only two inputs change, and the database is never used:
+
+- **Values**: the 回填後 sheet of the result workbook chosen on the return tab (`ResultFileValues`); the next-day-open Strike date is computed from the order sheet saved in the batch folder (`backup_source.later_strikes`).
+- **Batch and trade dates**: the batch is, as in the regular window, the TDCCs on the preparation list of the batch folder chosen on the return tab; each product's trade date comes from the pasted content saved in that batch folder (#683's `交易明細_貼上.txt` and `起單建檔_貼上.txt`): the trade date of every trade row (cancelled rows excluded) must equal the order sheet's Trade date. The check is shared with the regular window (`generic_workbook.agree_trade_dates`; the regular `agreed_trade_dates` keeps its behaviour and messages): any product whose dates differ is an error and nothing is written, naming the products and both dates; a product missing one side (absent from the pasted content, all its rows cancelled, a blank Trade date, or a row with problems) is not filled and is listed in the completion message, and an error is raised when every product lacks a side. Operators are not asked for dates.
+- **Screen**: the button, the confirmation (the file is written in place, so make sure nobody has it open), and the result table are those of the regular window, with reasons and key figures naming 核對結果檔. Without the two saved paste files in the batch folder it says so and does not start.
+- **The old flow stays**: a chosen file without `ELN待建檔_` sheets is still filled as an ELN generic backfill format and saved as a copy (#616's `backup_source.fill_generic`, with next-day-open products read from the order sheet saved in the same batch folder); keeping it costs one check.
+- None of the generic-backfill modules imports `psycopg`, so the backup executable's dependencies are unchanged.

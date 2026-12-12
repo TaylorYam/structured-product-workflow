@@ -22,7 +22,10 @@
   存檔、回報包前擋下、要求重新載入。
   存檔照舊存進批次資料夾，不寫回資料庫（畫面寫 `NO_WRITE_BACK`）。風險等級待算的原因寫在核對頁的狀態列。
 - 準備、放回照現行，但從不登入資料庫（`NoDatabase`）：不讀 `.env`、不問密碼、不留步驟紀錄。
-- 放回頁沒有「回填通用」（要連資料庫）；放回完成後把通過的 TDCC 連同放回用的核對結果檔帶到寄信草稿頁（同正式視窗）。
+- 放回頁的「回填通用」（#690）同正式視窗的按鈕與流程，但不連資料庫（`BackupReturnTab`）：選 ELN 通用工作簿時直接寫回
+  原檔（核心同正式視窗 #691），回填值讀這頁選的核對結果檔「回填後」，這批是這頁選的批次資料夾準備清單上的 TDCC，
+  每檔的交易日讀那個批次資料夾存下來的交易明細與起單建檔（兩邊不同時整份不寫）；選到沒有 `ELN待建檔_` 分頁的檔時
+  照舊當 ELN 通用回補格式另存。放回完成後把通過的 TDCC 連同放回用的核對結果檔帶到寄信草稿頁（同正式視窗）。
 - 核對存檔後，放回頁與寄信草稿頁的「核對結果檔」都帶入剛存的那份（#633；仍可按「選擇…」換）。剛開視窗、
   還沒核對時寄信草稿頁的核對結果檔是空的，不帶舊檔。
 - 寄信草稿頁（`BackupMailTab`，#617）：寄信條件、收件人與副本、範本填值同正式視窗，商品資料讀核對結果檔「回填後」，
@@ -60,7 +63,8 @@ from sp_workflow import backup_paste, usage_log
 from sp_workflow.app import StepSidebar, WindowSize, _style_shell, batch_folder, batch_of, parse_args
 from sp_workflow.backup_mail import create_backup_drafts
 from sp_workflow.backup_package import default_install_root
-from sp_workflow.backup_source import NO_WRITE_BACK, BackupSource
+from sp_workflow.backup_source import NO_WRITE_BACK, BackupSource, fill_generic, fill_generic_workbook
+from sp_workflow.generic_backfill import RESULT_FILE
 from sp_workflow.local_settings import FILE_NAME, FolderMemory
 from sp_workflow.preparation import PrepareReceipt
 from sp_workflow.tabs.base import BackgroundFactory, DatabaseLogin, RootFolder
@@ -290,18 +294,89 @@ class PasteArea:
 
 
 class BackupReturnTab(ReturnTab):
-    """放回頁：照現行放回，完成後把通過的 TDCC 帶到寄信草稿頁（同正式視窗）；沒有「回填通用」（要連資料庫）。"""
+    """放回頁：照現行放回，完成後把通過的 TDCC 帶到寄信草稿頁（同正式視窗）。
+
+    「回填通用」（#690）同正式視窗的按鈕與流程，但不連資料庫：回填值讀這頁選的核對結果檔「回填後」，這批是這頁選的
+    批次資料夾準備清單上的 TDCC，每檔的交易日讀同一個批次資料夾存下來的交易明細與起單建檔（兩邊要相同）。
+    - 選到 ELN 通用工作簿（有 `ELN待建檔_yyyymm` 分頁）：確認沒有人開著後直接寫回原檔
+      （`backup_source.fill_generic_workbook`，核心同正式視窗 #691）。
+    - 選到沒有那種分頁的檔：照舊當 ELN 通用回補格式，選存檔位置後另存（`backup_source.fill_generic`，#616）。"""
 
     MAIL_PAGE = "4 寄信草稿"
+    GENERIC_SOURCE = RESULT_FILE
 
     def __init__(self, notebook: ttk.Notebook, memory: FolderMemory, db: DatabaseLogin, **kwargs) -> None:
         super().__init__(notebook, memory, db, **kwargs)
-        self.generic_button.pack_forget()
         self.started_result = ""  # 放回開始時的核對結果檔：完成時帶到寄信草稿頁（欄位在放回途中可能被改）
 
     def start(self) -> None:
         self.started_result = self.result_var.get().strip()
         super().start()
+
+    def _generic_inputs(self) -> tuple[Path, Path] | None:
+        """回填通用要的 (批次資料夾, 核對結果檔)：兩個都要選，批次資料夾裡要有核對頁載入預覽時存下來的交易明細、起單建檔；
+        不行時說清楚、回傳 None。"""
+        batch_text, result_text = self.batch_var.get().strip(), self.result_var.get().strip()
+        if not batch_text or not result_text:
+            messagebox.showerror(
+                BACKUP_TITLE,
+                "回填通用要先選這批的批次資料夾（有準備清單、存下來的交易明細與起單建檔的那個）與核對結果檔"
+                "（回填值讀它的「回填後」）。",
+                parent=self.frame,
+            )
+            return None
+        batch = Path(batch_text)
+        if not all(path.is_file() for path in backup_paste.files_in(batch)):
+            messagebox.showerror(
+                BACKUP_TITLE,
+                f"批次資料夾「{batch.name}」裡沒有存下來的交易明細、起單建檔（{backup_paste.TRADE_FILE}、"
+                f"{backup_paste.ORDER_FILE}，核對頁載入預覽時存的）。\n\n請選核對時用的那個批次資料夾。",
+                parent=self.frame,
+            )
+            return None
+        return batch, Path(result_text)
+
+    def _start_workbook(self, workbook: Path) -> None:
+        """直接寫回 ELN 通用工作簿（#690）：寫之前確認沒有人開著這份檔；不連資料庫。"""
+        inputs = self._generic_inputs()
+        if inputs is None:
+            return
+        batch, result = inputs
+        paths = self.config_paths()
+        if not messagebox.askokcancel(
+            BACKUP_TITLE,
+            f"會直接寫回這份檔：{workbook.name}\n請先確認沒有人開著這份檔（包括自己的 Excel）。\n\n"
+            f"只回填 TDCC 是這批、交易日期是那一檔交易日的列（這批：批次資料夾「{batch.name}」準備清單上的商品，"
+            f"交易日取那裡存下來的交易明細與起單建檔，兩邊要相同）。回填值讀核對結果檔 {result.name} 的「回填後」。"
+            "表上是公式的格子會直接寫成值。要繼續嗎？",
+            icon=messagebox.WARNING,
+            parent=self.frame,
+        ):
+            return
+        self.memory.remember(batch=str(batch))
+        self.runner.run_local(
+            lambda: fill_generic_workbook(workbook, batch, result, paths),
+            "回填中…",
+            self._filled,
+            before=self._starting_generic,
+        )
+
+    def _start_format(self, source: Path) -> None:
+        """ELN 通用回補格式（#616）：選存檔位置後以核對結果檔回填、另存；明日開盤價看批次資料夾存下來的起單建檔。"""
+        inputs = self._generic_inputs()
+        if inputs is None:
+            return
+        batch, result = inputs
+        target = self._format_target(source)
+        if target is None:
+            return
+        orders, paths = backup_paste.files_in(batch)[1], self.config_paths()
+        self.runner.run_local(
+            lambda: fill_generic(source, result, orders, target, paths),
+            "回填中…",
+            self._filled,
+            before=self._starting_generic,
+        )
 
 
 class BackupMailTab(MailDraftTab):
