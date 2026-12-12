@@ -230,7 +230,7 @@ def test_generic_backfill_asks_for_files_and_shows_its_own_columns(
         ("回填（格）", 38, False),
         ("資料庫沒有（檔）", 1, True),
         ("有格子沒填或不一致（檔）", 1, True),
-        ("比價日「-」改成資料庫日期（檔）", 1, False),
+        ("有覆寫的格子（檔）", 1, False),
     )
     assert page.next_button.winfo_manager() == "", "回填通用不是放回，收起帶到寄信草稿的下一步"
     assert page.memory.load()["generic_backfill"] == str(source.parent), "記住選檔的資料夾"
@@ -282,8 +282,14 @@ def test_generic_backfill_writes_a_month_workbook_back_after_confirming(
     def fill(settings, path, folder, paths):
         calls.append((path, folder))
         line = GenericLine("147000000001", "FCN", 13, ())
+        formula = GenericLine("147000000002", "FCN", 14, (), ("UL_1_執行價 原本是公式，改成資料庫的 80",))
         return GenericReceipt(
-            path, (line,), (MONTH,), (DAY,), ("這批有 1 檔在通用工作簿找不到交易日期是這批交易日的列：147000000009",)
+            path,
+            (line, formula),
+            (MONTH,),
+            (DAY,),
+            ("這批有 1 檔在通用工作簿找不到交易日期是這批交易日的列：147000000009",),
+            (("147000000008", "沒有交易明細"),),
         )
 
     monkeypatch.setattr(sp_workflow.tabs.returning, "fill_generic_workbook", fill)
@@ -294,8 +300,22 @@ def test_generic_backfill_writes_a_month_workbook_back_after_confirming(
     assert calls == [(workbook, batch)]
     assert "會直接寫回這份檔：ELN通用.xlsm" in asked[0] and "沒有人開著" in asked[0]
     assert [page.table.heading(c, "text") for c in page.table["columns"]] == ["TDCC", "Product", "回填（格）", "原因"]
+    assert page.copier.rows() == [
+        ["147000000001", "FCN", "13", ""],
+        ["147000000002", "FCN", "14", "UL_1_執行價 原本是公式，改成資料庫的 80"],
+        ["147000000008", "", "0", "無法確認交易日（沒有交易明細），沒有回填"],
+    ], "缺其中一邊、無法確認交易日的檔也列在結果表（#694）"
+    tags = [bool(page.table.item(i, "tags")) for i in page.table.get_children()]
+    assert tags == [False, False, True], "無法確認交易日的那檔標成問題；公式改成值只列出、不算問題"
+    assert page.kpis.values == (
+        ("回填（格）", 27, False),
+        ("資料庫沒有（檔）", 0, False),
+        ("有格子沒填或不一致（檔）", 0, False),
+        ("有覆寫的格子（檔）", 1, False),
+    ), "重點數字照舊只算回填的列；覆寫的 KPI 名稱涵蓋比價日「-」與公式（#694）"
     status = page.status_var.get()
-    assert f"分頁：{MONTH}；這批的交易日：2026-12-11。已寫回：{workbook}" in status
+    assert f"完成：2 列，回填 27 格；資料庫沒有的 0 檔維持空白。分頁：{MONTH}；這批的交易日：2026-12-11。" in status
+    assert f"已寫回：{workbook}" in status
     assert status.endswith("找不到交易日期是這批交易日的列：147000000009")
 
 

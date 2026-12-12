@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import shutil
 import tkinter as tk
@@ -384,7 +385,7 @@ def test_return_puts_back_a_failed_product_as_pending_with_its_error_file(
     root = tmp_path / "商品"
     good_folder, failed_folder = product_folder(root, good), product_folder(root, failed)
     book = backup_of(tmp_path, good, failed, trades=[trade_line(good.product_code)])
-    window = open_window(master, tmp_path, immediate)
+    window = open_window(master, tmp_path / "安裝", immediate)
     window.root_folder.var.set(str(root))
     (tmp_path / "批次").mkdir()
     window.prepare.out_var.set(str(tmp_path / "批次"))
@@ -598,7 +599,7 @@ def test_generic_backfill_writes_the_generic_workbook_back_without_a_database(
         ("回填（格）", 13, False),
         ("核對結果檔沒有（檔）", 0, False),
         ("有格子沒填或不一致（檔）", 0, False),
-        ("比價日「-」改成核對結果檔日期（檔）", 0, False),
+        ("有覆寫的格子（檔）", 0, False),
     )
     status = page.status_var.get()
     assert f"分頁：{generic_case.OCT}；這批的交易日：2026-10-15。已寫回：{workbook}" in status
@@ -633,6 +634,63 @@ def test_generic_backfill_stops_before_writing_when_cancelled_or_without_the_sav
     page.start_generic()
     assert len(errors) == 2 and "回填通用要先選這批的批次資料夾" in errors[1]
     assert workbook.read_bytes() == before
+
+
+def test_generic_backfill_shows_the_error_from_the_background_and_writes_nothing_when_dates_differ(
+    master, tmp_path, immediate, no_database, monkeypatch
+) -> None:
+    """背景執行緒丟的錯（交易明細與起單建檔的交易日不同，#694）：跳錯誤框、狀態列寫同一段話、結果表沒有資料、
+    重點數字是空的、原檔 bytes 不變。"""
+    window = open_window(master, tmp_path, immediate)
+    page = window.returning
+    trades = [generic_case.TRADES[0], generic_case.TRADES[1] | {"交易日期": dt.datetime(2026, 10, 14)}]
+    batch = generic_case.batch_folder(tmp_path, trades=trades)
+    page.batch_var.set(str(batch))
+    page.result_var.set(str(generic_case.result_file(tmp_path)))
+    workbook = build(
+        tmp_path / "ELN通用.xlsm",
+        {generic_case.OCT: Sheet([row(ORDER_A, generic_case.DAY), generic_case.jp_row(ORDER_B, generic_case.DAY)])},
+    )
+    before = workbook.read_bytes()
+    monkeypatch.setattr(filedialog, "askopenfilename", lambda **kw: str(workbook))
+    monkeypatch.setattr(messagebox, "askokcancel", lambda *a, **kw: True)
+    errors: list[str] = []
+    monkeypatch.setattr(messagebox, "showerror", lambda title, text, **kw: errors.append(text))
+
+    page.start_generic()
+
+    expected = (
+        f"這批有 1 檔交易明細的交易日和起單建檔的 Trade date 不同：{ORDER_B}（交易明細 2026-10-14，起單建檔 2026-10-15）。"
+        "整份不寫，請先更正後再按一次"
+    )
+    assert errors == [expected] and page.status_var.get() == expected
+    assert str(tmp_path) not in errors[0]
+    assert page.table.get_children() == () and page.kpis.values == ()
+    assert workbook.read_bytes() == before
+    assert not page.runner.working, "按鈕恢復，可以更正後再按一次"
+
+
+def test_generic_backfill_lists_products_missing_one_side_in_the_result_table(
+    master, tmp_path, immediate, no_database, monkeypatch
+) -> None:
+    """缺其中一邊、無法確認交易日的檔（#694）：不回填、其他照做，結果表也列一列並標成問題，同正式視窗。"""
+    window = open_window(master, tmp_path, immediate)
+    page = window.returning
+    batch = generic_case.batch_folder(tmp_path, (ORDER_A, ORDER_B, generic_case.C))
+    page.batch_var.set(str(batch))
+    page.result_var.set(str(generic_case.result_file(tmp_path)))
+    workbook = build(tmp_path / "ELN通用.xlsm", {generic_case.OCT: Sheet([row(ORDER_A, generic_case.DAY)])})
+    monkeypatch.setattr(filedialog, "askopenfilename", lambda **kw: str(workbook))
+    monkeypatch.setattr(messagebox, "askokcancel", lambda *a, **kw: True)
+
+    page.start_generic()
+
+    missing = "無法確認交易日（貼上的「起單建檔」沒有這檔；貼上的「交易明細」沒有這檔），沒有回填"
+    assert page.copier.rows() == [[ORDER_A, "FCN", "13", ""], [generic_case.C, "", "0", missing]]
+    assert [bool(page.table.item(i, "tags")) for i in page.table.get_children()] == [False, True]
+    assert ("有格子沒填或不一致（檔）", 0, False) in page.kpis.values, "重點數字照舊只算回填的列"
+    assert f"沒有回填：{generic_case.C}（貼上的「起單建檔」沒有這檔；" in page.status_var.get(), "完成訊息照舊"
+    assert [r["ISIN Code"] for r in generic_table(workbook, generic_case.OCT)] == [generic_case.ISIN]
 
 
 def test_generic_backfill_still_fills_the_old_backfill_format_as_a_copy(
@@ -827,7 +885,7 @@ def test_wrong_pastes_stop_the_preview_and_save_nothing(
 ) -> None:
     s = spec()
     book = backup_of(tmp_path, s)
-    window = open_window(master, tmp_path, immediate)
+    window = open_window(master, tmp_path / "安裝", immediate)
     ready(window, book)
     for path in (tmp_path / TRADE_FILE, tmp_path / ORDER_FILE):
         path.unlink()
@@ -848,7 +906,7 @@ def test_pdfs_outside_a_batch_folder_cannot_be_loaded(master, tmp_path, immediat
     """貼上的內容要存進批次資料夾：PDF 不在有準備清單的資料夾時不載入，說明要選批次資料夾裡的 PDF。"""
     s = spec()
     book = backup_of(tmp_path, s)
-    window = open_window(master, tmp_path, immediate)
+    window = open_window(master, tmp_path / "安裝", immediate)
     ready(window, book)
     (tmp_path / LIST_NAME).unlink()
     window.check._select_pdfs(pdfs_of(tmp_path, s))
@@ -862,7 +920,7 @@ def test_editing_a_paste_after_loading_asks_for_a_reload(master, tmp_path, immed
     """載入預覽後改了貼上區：預覽失效、要重新載入；核對完還沒存檔時不清掉結果，只提示結果是存下來的那兩份算的。"""
     s = spec()
     book = backup_of(tmp_path, s)
-    window = open_window(master, tmp_path, immediate)
+    window = open_window(master, tmp_path / "安裝", immediate)
     ready(window, book)
     check = window.check
     check._select_pdfs(pdfs_of(tmp_path, s))
@@ -888,7 +946,7 @@ def test_a_saved_paste_changed_after_loading_blocks_the_check(master, tmp_path, 
     """載入預覽之後，批次資料夾裡存下來的那兩份被改了：核對前擋下、要求重新載入（來源快照記了兩份的 sha256）。"""
     s = spec()
     book = backup_of(tmp_path, s)
-    window = open_window(master, tmp_path, immediate)
+    window = open_window(master, tmp_path / "安裝", immediate)
     ready(window, book)
     window.check._select_pdfs(pdfs_of(tmp_path, s))
     window.check.load()
@@ -934,7 +992,7 @@ def test_restoring_asks_before_replacing_different_content(
 ) -> None:
     s = spec()
     backup_of(tmp_path, s)
-    window = open_window(master, tmp_path, immediate)
+    window = open_window(master, tmp_path / "安裝", immediate)
     paste(window, tmp_path)
     window.check._select_pdfs(pdfs_of(tmp_path, s))
     window.trades.set("改過的內容")

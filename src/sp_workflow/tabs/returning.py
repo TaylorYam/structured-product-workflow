@@ -205,14 +205,17 @@ class ReturnTab(Tab):
 
     def _filled(self, receipt: GenericReceipt) -> None:
         for line in receipt.lines:
-            why = "；".join((*line.reasons, *line.overwritten))  # 比價日「-」改成資料庫日期也列出，但不算問題（#418）
+            # 覆寫的格子（比價日「-」、公式）也列出，但不算問題（#418）
+            why = "；".join((*line.reasons, *line.overwritten))
             self.add_row((line.tdcc, line.product, str(line.filled), why), problem=bool(line.reasons))
+        for tdcc, why in receipt.unconfirmed:  # 缺其中一邊、無法確認交易日而沒有回填的檔（#694；只列出，回填不變）
+            self.add_row((tdcc, "", "0", f"無法確認交易日（{why}），沒有回填"), problem=True)
         where = self.GENERIC_SOURCE
         kpis = (
             ("回填（格）", receipt.cells, False),
             (f"{where}沒有（檔）", receipt.not_found, receipt.not_found > 0),
             ("有格子沒填或不一致（檔）", receipt.with_reasons, receipt.with_reasons > 0),
-            (f"比價日「-」改成{where}日期（檔）", receipt.with_overwrites, False),
+            ("有覆寫的格子（檔）", receipt.with_overwrites, False),  # 比價日「-」改成來源日期、公式改成值（#694）
         )
         if receipt.sheets:  # 直接寫回通用工作簿（#691）
             days = "、".join(day.isoformat() for day in receipt.trade_dates)
