@@ -670,6 +670,32 @@ def test_generic_backfill_shows_the_error_from_the_background_and_writes_nothing
     assert not page.runner.working, "按鈕恢復，可以更正後再按一次"
 
 
+def test_generic_backfill_explains_a_preparation_list_that_is_not_an_excel_file(
+    master, tmp_path, immediate, no_database, monkeypatch
+) -> None:
+    """準備清單不是可讀的 Excel 檔（#697）：錯誤框與狀態列寫中文原因、只寫檔名，不寫例外名稱與完整路徑；原檔不變。"""
+    window = open_window(master, tmp_path, immediate)
+    page, batch, _result = generic_page(window, tmp_path)
+    (batch / LIST_NAME).write_bytes(b"not an Excel workbook")
+    workbook = build(tmp_path / "ELN通用.xlsm", {generic_case.OCT: Sheet([row(ORDER_A, generic_case.DAY)])})
+    before = workbook.read_bytes()
+    monkeypatch.setattr(filedialog, "askopenfilename", lambda **kw: str(workbook))
+    monkeypatch.setattr(messagebox, "askokcancel", lambda *a, **kw: True)
+    errors: list[str] = []
+    monkeypatch.setattr(messagebox, "showerror", lambda title, text, **kw: errors.append(text))
+
+    page.start_generic()
+
+    [error] = errors
+    assert (
+        error.startswith(f"讀不到準備清單：{LIST_NAME}（不是 Excel 檔或檔案已損壞）；")
+        and page.status_var.get() == error
+    )
+    assert str(tmp_path) not in error
+    assert not any(name in error for name in ("BadZipFile", "InvalidFileException", "Error", "Exception"))
+    assert workbook.read_bytes() == before
+
+
 def test_generic_backfill_lists_products_missing_one_side_in_the_result_table(
     master, tmp_path, immediate, no_database, monkeypatch
 ) -> None:

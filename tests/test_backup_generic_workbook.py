@@ -281,6 +281,7 @@ def broken_list(batch: Path, rows: list[list] | None) -> None:
 
 
 LIST_HEADER = ["TDCC", "種類", "商品資料夾", "輸出檔名", "SHA-256", "狀態"]
+EXCEPTION_NAMES = ("BadZipFile", "InvalidFileException", "Error", "Exception")  # 不該出現在作業人員看的訊息（#697）
 
 
 @pytest.mark.parametrize(
@@ -293,7 +294,7 @@ LIST_HEADER = ["TDCC", "種類", "商品資料夾", "輸出檔名", "SHA-256", "
             [LIST_HEADER, [A, "TS", "商品", None, "0", "已準備"]],
             f"準備清單第 2 列缺少商品資料夾、輸出檔名或 SHA-256（{LIST_NAME}）",
         ),
-        (None, f"讀不到準備清單：{LIST_NAME}（"),
+        (None, f"讀不到準備清單：{LIST_NAME}（不是 Excel 檔或檔案已損壞）"),
     ],
     ids=["empty", "missing-columns", "unknown-kind", "missing-fields", "not-excel"],
 )
@@ -311,6 +312,7 @@ def test_every_preparation_list_error_names_only_the_file(tmp_path: Path, rows, 
         text = str(error.value)
         assert message in text and text.endswith("；這批的 TDCC 從批次資料夾的準備清單找，整份不寫")
         assert str(tmp_path) not in text and str(folder) not in text and str(batch.resolve()) not in text
+        assert not any(name in text for name in EXCEPTION_NAMES), "不寫 Python 例外名稱（#697）"
     assert workbook.read_bytes() == before
 
 
@@ -328,6 +330,27 @@ def test_an_unreadable_preparation_list_gives_the_reason_without_the_path(tmp_pa
 
     assert str(error.value).startswith(f"讀不到準備清單：{LIST_NAME}（Permission denied）；")
     assert str(tmp_path) not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [OSError("磁碟出錯"), PermissionError(13, "", "x")],
+    ids=["no-strerror", "empty-strerror"],
+)
+def test_an_os_error_without_a_reason_says_the_file_cannot_be_opened(tmp_path: Path, monkeypatch, error) -> None:
+    """OSError 沒有系統原因時：寫「檔案打不開」，不寫例外名稱（#697）。"""
+    workbook = build(tmp_path / "通用.xlsm", {OCT: Sheet([row(A, DAY)])})
+    batch = batch_folder(tmp_path)
+
+    def fails(path, **kwargs):
+        raise error
+
+    monkeypatch.setattr(openpyxl, "load_workbook", fails)
+    with pytest.raises(GenericBackfillError) as raised:
+        run(tmp_path, workbook, batch)
+
+    assert str(raised.value).startswith(f"讀不到準備清單：{LIST_NAME}（檔案打不開）；")
+    assert "OSError" not in str(raised.value) and "PermissionError" not in str(raised.value)
 
 
 def test_pasted_trade_dates_ignore_cancelled_rows_and_need_both_sides(tmp_path: Path) -> None:

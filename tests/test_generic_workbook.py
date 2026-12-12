@@ -12,6 +12,7 @@ import datetime as dt
 import os
 import random
 import stat
+import zipfile
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -599,6 +600,34 @@ def test_the_main_window_needs_a_batch_with_trade_dates(pg, pg_settings, tmp_pat
     with pytest.raises(GenericBackfillError, match="這批 1 檔都無法確認交易日"):
         fill_generic_workbook(pg_settings, path, batch, PATHS)
 
+    assert path.read_bytes() == before
+
+
+def not_excel(path: Path, content: str) -> None:
+    """把 `path` 換成讀不了的 Excel 檔：`bytes` 不是 zip、`zip` 是 zip 但不是 Excel。"""
+    if content == "bytes":
+        path.write_bytes(b"not an Excel workbook")
+    else:
+        with zipfile.ZipFile(path, "w") as book:
+            book.writestr("readme.txt", "not an Excel workbook")
+
+
+@pytest.mark.parametrize("content", ["bytes", "zip"])
+def test_the_main_window_explains_a_preparation_list_that_is_not_an_excel_file(tmp_path: Path, content) -> None:
+    """準備清單不是可讀的 Excel 檔（#697）：中文說明、只寫檔名，不寫例外名稱與完整路徑；什麼都不寫。
+    讀準備清單在連資料庫之前，所以不需要資料庫。"""
+    path = build(tmp_path / "通用.xlsm", {DEC: Sheet([row(A, DAY)])})
+    before = path.read_bytes()
+    batch = preparation_list(tmp_path / "待核對_1", [A], [])
+    not_excel(batch / "準備清單.xlsx", content)
+
+    with pytest.raises(GenericBackfillError) as error:
+        fill_generic_workbook(None, path, batch, PATHS)
+
+    text = str(error.value)
+    assert text.startswith("讀不到準備清單：準備清單.xlsx（不是 Excel 檔或檔案已損壞）；")
+    assert str(tmp_path) not in text
+    assert not any(name in text for name in ("BadZipFile", "InvalidFileException", "KeyError", "Error", "Exception"))
     assert path.read_bytes() == before
 
 

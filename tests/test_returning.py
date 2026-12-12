@@ -17,6 +17,7 @@ from sp_workflow.returning import (
     PENDING_RETURNED,
     RETURNED,
     ReturnError,
+    batch_tdccs,
     return_to_folders,
 )
 from synth import make_pdf, make_product_folder, snapshot, ts_lines
@@ -306,8 +307,24 @@ def test_unreadable_result_file_is_rejected(batch: Path, tmp_path: Path) -> None
     broken = tmp_path / "broken.xlsx"
     broken.write_bytes(b"not excel")
 
-    with pytest.raises(ReturnError, match="讀不到核對結果檔"):
+    with pytest.raises(ReturnError) as error:
         return_to_folders(batch, broken, now=RETURNED_AT)
+
+    # 不是 Excel 檔時寫中文原因、只寫檔名，不寫 BadZipFile 等例外名稱與完整路徑（#697）
+    assert str(error.value) == error.value.brief == "讀不到核對結果檔：broken.xlsx（不是 Excel 檔或檔案已損壞）"
+
+
+def test_a_preparation_list_that_is_not_an_excel_file_is_explained_in_chinese(batch: Path, tmp_path: Path) -> None:
+    """正式視窗放回資料夾、回填通用取 TDCC 都讀準備清單（#697）：不是 Excel 檔時寫中文原因、只寫檔名；不寫放回清單。"""
+    (batch / "準備清單.xlsx").write_bytes(b"not an Excel workbook")
+    result = make_result_file(tmp_path / "r.xlsx", [A])
+    expected = "讀不到準備清單：準備清單.xlsx（不是 Excel 檔或檔案已損壞）"
+
+    for read in (lambda: return_to_folders(batch, result, now=RETURNED_AT), lambda: batch_tdccs(batch)):
+        with pytest.raises(ReturnError) as error:
+            read()
+        assert str(error.value) == error.value.brief == expected
+    assert not list(batch.glob("放回清單_*.xlsx"))
 
 
 def test_existing_return_list_is_never_overwritten(batch: Path, tmp_path: Path) -> None:
