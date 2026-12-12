@@ -2,7 +2,9 @@
 
 - 每格決策：表上空白 → 回填；已有相同值（含空值寫法）→ 相同；已有不同值 → 不一致，保留原值。
 - TS、IIS 兩欄的值不取自說明書，一律是打勾寫法（`checked_value`）：寫入就代表兩份都通過或人工放行（Issue #127）。
-- 期初定價為 VWAP 的商品，各標的四個價格欄也是回填欄位，但已有不同值時改為覆寫（Issue #122）。
+- 期初定價為 VWAP 的商品，各標的四個價格欄也是回填欄位，但已有不同值時改為覆寫（Issue #122）。進場價照說明書，
+  執行價、下限價、KO 價一律由進場價 × 參考條件表的比例算出（`price_at`，half-up 到 4 位），和說明書價格表比對：
+  任一格超過容差（`vwap_tolerance`）或比例看不懂 → 轉人工覆核，價格欄不回填（#698）。
 - 只寫入呼叫端交來的說明書：批量入口依每份的類別決定（整份 PASS 或人工放行，`BatchItem.fillable`）。
 - 每個決策帶一個目標（`backfill_values.Target`，標準欄位）；寫進「回填後」的決策由 `values` 轉成型別化的回填值（#444），
   資料庫寫回照值寫表。核對結果檔（result_file.py，Excel adapter）照決策的格子排版，參考條件表原檔不動。
@@ -24,6 +26,7 @@ from __future__ import annotations
 import datetime as dt
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from decimal import Decimal
 from enum import StrEnum
 from typing import Any
 
@@ -40,9 +43,9 @@ from .backfill_values import (
     Target,
     UnderlyingPrice,
 )
-from .fields import PRICE_COLUMNS
+from .fields import PRICE_COLUMNS, PRICE_FIELDS, price_at
 from .orders.reference import OrderRecord, price_key
-from .rules.kit import Context, doc_review, result
+from .rules.kit import Context, doc_review, price_item, result, to_decimal
 from .rules.reference import is_vwap, sheet_slots, standard_field
 from .schema import CheckResult, FieldStatus, Item, OrderValue, ParsedField
 from .schema import CheckStatus as S
@@ -71,6 +74,15 @@ _LABELS = {
 }
 WRITE_ACTIONS = (BackfillAction.FILL, BackfillAction.OVERWRITE)  # 儲存時寫進「回填後」的決策
 PRICES = "各標的價格"  # VWAP 價格欄合起來核對，項目用這個名稱
+# VWAP 由進場價算出的三個價格 → 參考條件表的比例（標準欄位；Excel 欄名由格式設定對到，不寫死位置，#698）
+VWAP_RATIOS = {"strike": "strike_pct", "ki": "ki_pct", "ko": "ko_pct"}
+VWAP_PLACES = 4  # 算出值 half-up 到 4 位（`price_at`）；說明書寫超過 4 位時容差以第 4 位計
+VWAP_TOLERANCE = (
+    "算出值（進場價 × 比例，half-up 到 4 位）與說明書值相差不超過說明書最後一位的半個單位"
+    "（說明書超過 4 位時以第 4 位計），剛好等於算相符"
+)
+VWAP_PRICE_MISMATCH = "vwap_price_mismatch"  # 算出值與說明書差超過容差
+VWAP_RATIO_UNREADABLE = "vwap_ratio_unreadable"  # 比例或進場價缺漏、看不懂
 CHECKED_FIELDS = tuple(m.field for m in CHECKED_MARKS)  # TS、IIS 欄
 
 
@@ -305,11 +317,56 @@ def lookback_end_date(ctx: Context) -> tuple[CheckResult | None, list[CellDecisi
     )
 
 
-def underlying_prices(ctx: Context) -> tuple[CheckResult | None, list[CellDecision]]:
-    """期初定價為 VWAP：UL_1～UL_5 的四個價格欄一律以說明書價格表覆寫。
+def vwap_tolerance(doc: Decimal) -> Decimal:
+    """VWAP 算出值和說明書值容許的差（#698）：說明書值最後一位的半個單位，例：2 位 → 0.005、4 位 → 0.00005；
+    說明書寫超過 4 位時以第 4 位計（算出值只到 4 位），整數 → 0.5。"""
+    exp = doc.as_tuple().exponent
+    places = min(max(-exp, 0), VWAP_PLACES) if isinstance(exp, int) else VWAP_PLACES
+    return Decimal(5).scaleb(-(places + 1))
 
-    說明書價格表上有的標的寫說明書的值（無 KI 時下限價為空值寫法）；沒有的標的四欄都寫空值寫法。
-    說明書明確判定 KO 價不適用時 KO 價也寫空值寫法（Non-Call = 天期時說明書交出 KO 價 = 期初價格，照寫）。
+
+def _vwap_ratios(
+    row: OrderRecord, needed: Sequence[str]
+) -> tuple[dict[str, Decimal], list[str], list[OrderValue | None]]:
+    """算 `needed`（strike／ki／ko）要用的參考條件表比例(%)：（價格 → 比例, 缺漏或看不懂的說明, 讀到的欄）。"""
+    ratios: dict[str, Decimal] = {}
+    problems: list[str] = []
+    ovs: list[OrderValue | None] = []
+    for col in needed:
+        key = VWAP_RATIOS[col]
+        header = row.header(key)
+        ov = row.get(key)
+        ovs.append(ov)
+        pct = to_decimal(ov.value) if ov is not None and ov.value is not None else None
+        if header is None:
+            problems.append(f"參考條件表格式設定沒有標準欄位 {key} 的欄名")
+        elif ov is None:
+            problems.append(f"參考條件表缺少「{header}」欄")
+        elif ov.value is None:
+            problems.append(f"「{header}」空白")
+        elif pct is None or not pct.is_finite() or pct <= 0:
+            problems.append(f"「{header}」的值 {ov.value} 看不懂")
+        else:
+            ratios[col] = pct
+    return ratios, problems, ovs
+
+
+def _vwap_label(row: OrderRecord, i: int, col: str) -> str:
+    """訊息裡的格子：UL_1（標的代號）執行價；表上沒有代號時只寫 UL_1 執行價。"""
+    ov = row.underlying(i)
+    label = price_item(i, col)
+    return label.replace(" ", f"（{ov.value}）", 1) if ov is not None and ov.value not in (None, "") else label
+
+
+def underlying_prices(ctx: Context) -> tuple[CheckResult | None, list[CellDecision]]:
+    """期初定價為 VWAP：UL_1～UL_5 的四個價格欄一律覆寫，進場價照說明書價格表，執行價、下限價、KO 價由
+    進場價 × 參考條件表的比例算出（`price_at`，half-up 到 4 位，同流程其他路徑，#698）。
+
+    算出值逐格和說明書價格表比對，差不超過容差（`vwap_tolerance`）才寫入（寫算出值）；任一格超過，或要用的比例
+    （K(%)／KI(%)／KO(%)，依欄名找）缺漏或看不懂、說明書價格列沒有進場價 → 轉人工覆核，各標的價格都不回填（沒有決策），
+    訊息逐格寫出算出值、說明書值與容差。
+    說明書價格表上沒有的標的四欄都寫空值寫法；無 KI 時下限價、說明書明確判定 KO 價不適用時 KO 價也寫空值寫法，
+    這些格子不比對、不需要比例（Non-Call = 天期時說明書交出 KO 價 = 期初價格，照算）。
     不是 VWAP 時沒有結果也沒有決策（價格欄由 `field.underlying_prices` 比對）。
     """
     if not is_vwap(ctx):
@@ -326,11 +383,72 @@ def underlying_prices(ctx: Context) -> tuple[CheckResult | None, list[CellDecisi
     if not table.ok:
         return doc_review(rid, key, table, None, ovs, item=item), []
     by_slot = dict(zip(sheet_slots(ctx, len(table.value)), table.value, strict=True))  # 表上第幾檔 → 說明書價格列
-    decisions = []
+    derived = [pf.key for pf in PRICE_FIELDS if pf.key in VWAP_RATIOS]  # 依價格欄順序：strike、ki、ko
+    needed = [c for c in derived if any(c in p.prices for p in by_slot.values())]
+    ratios, problems, ratio_ovs = _vwap_ratios(row, needed)
+    problems += [
+        f"說明書價格表 UL_{i} 沒有進場價" for i, p in sorted(by_slot.items()) if "initial" not in p.prices and p.prices
+    ]
+    if problems:
+        message = "期初定價 VWAP：無法由進場價 × 比例算出執行價／下限價／KO 價，價格不回填，請人工處理：" + "；".join(
+            problems
+        )
+        return (
+            result(
+                rid,
+                key,
+                S.REVIEW_REQUIRED,
+                pf=table,
+                ov=[*ovs, *ratio_ovs],
+                reason=VWAP_RATIO_UNREADABLE,
+                message=message,
+                item=item,
+            ),
+            [],
+        )
+    expected: dict[int, dict[str, Any]] = {}
+    computed: dict[str, Decimal] = {}  # 格子 → 算出值
+    documented: dict[str, Decimal] = {}  # 格子 → 說明書值
+    off: list[str] = []
     for i in range(1, n + 1):
         prices = by_slot[i].prices if i in by_slot else {}
+        cells: dict[str, Any] = {"initial": prices.get("initial", empty)}
+        for col in derived:
+            doc = prices.get(col)
+            if doc is None:  # 沒有這個標的、無 KI、KO 不適用：空值寫法，不比對
+                cells[col] = empty
+                continue
+            value, tol, label = price_at(prices["initial"], ratios[col]), vwap_tolerance(doc), _vwap_label(row, i, col)
+            computed[label], documented[label] = value, doc
+            if abs(value - doc) > tol:
+                off.append(f"{label} 算出 {value}、說明書 {doc}、容差 ±{format(tol, 'f')}")
+            cells[col] = value
+        expected[i] = cells
+    if off:
+        message = (
+            "期初定價 VWAP：執行價／下限價／KO 價由進場價 × 比例算出，與說明書價格表相差超過容差，"
+            "各標的價格不回填，請人工處理：" + "；".join(off)
+        )
+        return (
+            result(
+                rid,
+                key,
+                S.REVIEW_REQUIRED,
+                expected=computed,
+                actual=documented,
+                pf=table,
+                ov=[*ovs, *ratio_ovs],
+                reason=VWAP_PRICE_MISMATCH,
+                message=message,
+                tolerance=VWAP_TOLERANCE,
+                item=item,
+            ),
+            [],
+        )
+    decisions = []
+    for i in range(1, n + 1):
         for col in PRICE_COLUMNS:
-            d = _decide(row, UnderlyingPrice(i, col), prices.get(col, empty))
+            d = _decide(row, UnderlyingPrice(i, col), expected[i][col])
             if d.action == BackfillAction.MISMATCH:
                 d = replace(d, action=BackfillAction.OVERWRITE)
             decisions.append(d)
@@ -338,14 +456,28 @@ def underlying_prices(ctx: Context) -> tuple[CheckResult | None, list[CellDecisi
     message = "；".join(
         x
         for x in (
-            "期初定價 VWAP：表上價格不比對，以說明書價格表為準",
+            "期初定價 VWAP：表上價格不比對；進場價照說明書價格表，執行價／下限價／KO 價由進場價 × 比例算出，"
+            "與說明書相差都在容差內",
             _fill_message(decisions),
-            f"表上 {overwritten} 格與說明書不同，整份核對通過後覆寫" if overwritten else "",
+            f"表上 {overwritten} 格與寫入值不同，整份核對通過後覆寫" if overwritten else "",
         )
         if x
     )
     actual = {d.column: d.expected for d in decisions}
-    return result(rid, key, S.PASS, actual=actual, pf=table, ov=ovs, message=message, item=item), decisions
+    return (
+        result(
+            rid,
+            key,
+            S.PASS,
+            actual=actual,
+            pf=table,
+            ov=ovs,
+            message=message,
+            tolerance=VWAP_TOLERANCE,
+            item=item,
+        ),
+        decisions,
+    )
 
 
 def checked_marks(ctx: Context) -> tuple[CheckResult, list[CellDecision]]:

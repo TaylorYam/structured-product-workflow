@@ -1,6 +1,7 @@
 """欄位字彙：核對（`fcn_checker`）與流程（`sp_workflow`）共用的唯一宣告。
 
-- 標的價格欄（#433）：`PRICE_FIELDS`、`PRICE_COLUMNS`、`PRICE_SQL`。
+- 標的價格欄（#433）：`PRICE_FIELDS`、`PRICE_COLUMNS`、`PRICE_SQL`；價格的進位 `round_price` 與「基準價格 × 比例(%)」
+  `price_at`（流程的核對條件、比價與核對 VWAP 回填共用，#437、#698；`sp_workflow.product_record` 照名字轉出）。
 - 商品條件畫面的欄名（#434）：商品規則（`fcn_checker.products`）回答固定、必填、要空白、空白怎麼補時用的名字。
 
 標的價格欄：
@@ -18,6 +19,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal
 
 
 @dataclass(frozen=True)
@@ -39,6 +41,19 @@ PRICE_FIELDS = (
 )
 PRICE_COLUMNS = {f.key: f.column for f in PRICE_FIELDS}  # 價格的鍵 → `workflow.underlying_price` 的欄
 PRICE_SQL = ", ".join(PRICE_COLUMNS.values())  # SQL 的四個價格欄（依 `PRICE_FIELDS` 的順序）
+_PRICE = Decimal("0.0001")
+_HUNDRED = Decimal(100)
+
+
+def round_price(value: Decimal) -> Decimal:
+    """價格 half-up 到小數第 4 位（四個價格、回顧期初價格共用，#374）。"""
+    return value.quantize(_PRICE, rounding=ROUND_HALF_UP)
+
+
+def price_at(base: Decimal, pct: Decimal) -> Decimal:
+    """基準價格 × 比例(%)（執行價、下限價、KO 價；回顧執行價 = 回顧期初價格 × 執行價(%)，#374）。"""
+    return round_price(base * pct / _HUNDRED)
+
 
 # 商品條件畫面的欄名（起單建檔的欄名，`sp_workflow.product_record.FIELDS`）：商品規則（`fcn_checker.products`）
 # 回答哪些欄固定、必填、要空白、空白怎麼補時用這些名字（#434）
