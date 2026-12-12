@@ -289,7 +289,7 @@ S0 = Spec()
         (("cover", "連結一籃子股票", "連結單一股票"), "standard.product_name", S.MISMATCH),
         (("cover", "Early Redeemable Note", "Note"), "standard.product_name", S.MISMATCH),
         (
-            ("cover", "審查通過之日期：2026 年06 月11 日", "審查通過之日期：2025 年12 月18 日"),
+            ("cover", "審查通過之日期：2026 年11 月26 日", "審查通過之日期：2025 年12 月18 日"),
             "standard.approval_date",
             S.MISMATCH,
         ),

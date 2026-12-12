@@ -66,7 +66,7 @@ PRODUCT_TYPE = STANDARD["issuer"]["ubs"]["product_type"]
 DIST = STANDARD["distributor"]
 PHONE = "+886-2-5556-1313"  # 受託機構電話的國際寫法（審查標準 phone_equivalents）
 ISIN = "XS1999900092"
-APPROVAL = dt.date(2026, 6, 11)
+APPROVAL = dt.date(2026, 11, 26)
 Q4 = Decimal("0.0001")
 TICKERS = {
     "US": ("ZUA UW", "ZUB UN", "ZUC UW", "ZUD UN", "ZUE UW"),

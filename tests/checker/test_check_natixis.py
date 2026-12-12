@@ -397,7 +397,7 @@ def test_periodic_table_must_cover_non_call_to_the_last_period(tmp_path):
         (Edit("申購價金的 0%~5%", "申購價金的 0%~3%", "ts.ch四"), "standard.fees"),
         (Edit(f"地址：{ADDRESS}", "地址：台北市虛構路2號", "ts.cover"), "standard.distributor"),
         (Edit(f"負責人姓名：{DIST['chairman']}", "負責人姓名：林晉輝", "ts.ch二"), "standard.chairman"),
-        (Edit("2026 年06 月11 日", "2025 年12 月18 日", "ts.cover"), "standard.approval_date"),
+        (Edit("2026 年11 月26 日", "2025 年12 月18 日", "ts.cover"), "standard.approval_date"),
         (
             Edit(
                 "最低申購金額為1 單位商品面額，即10,000 美元", "最低申購金額為1 單位商品面額，即50,000 美元", "ts.ch四"

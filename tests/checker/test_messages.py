@@ -508,7 +508,7 @@ BARC_BROKEN_DOCUMENTS = {  # 說明書規格與改字
             Edit("為1.0000%(顯示", "為0.9999%%(顯示", "ts.art9"),
             Edit("刊印日期：2030 年1 月8 日", "刊印日期：2030 年3 月1 日", "ts.cover"),
             Edit("申購日期：2030 年1 月7 日", "申購日期：2030 年1 月8 日", "ts.ch四"),
-            Edit("2026 年6 月11 日", "2020 年1 月1 日", "ts.cover.approval_date"),
+            Edit("2026 年11 月26 日", "2020 年1 月1 日", "ts.cover.approval_date"),
             Edit("面額之100%", "面額之99%"),
             Edit(_TITLE, "錯的標題", "ts.title"),
             Edit(Spec().expected_name_zh(), "錯的名稱", "ts.art1"),

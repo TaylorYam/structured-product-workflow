@@ -63,7 +63,7 @@ DIST = STANDARD["distributor"]
 PHONE = "+886 2 5556 1313"  # 審查標準 phone_equivalents 的寫法
 ADDRESS = "台北市民生東路三段158號6樓"  # 審查標準 address_equivalents（沒有「松山區」）
 ISIN = "XS1999900061"
-APPROVAL = dt.date(2026, 6, 11)
+APPROVAL = dt.date(2026, 11, 26)
 Q4 = Decimal("0.0001")
 TICKERS = {
     "US": ("ZNA UW", "ZNB UN", "ZNC UW"),

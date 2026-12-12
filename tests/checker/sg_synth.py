@@ -69,7 +69,7 @@ DIST_SHORT = "玉山證券"  # 審查標準 name_equivalents 的 SG 第二章寫
 # 投資人須知相關機構壹 2. 的寫法（英文名沒有括號）
 GUARANTOR_ORG = STANDARD["issuer"]["sg"]["guarantor_name_equivalents"][0]
 AGENT_SHORT = "法商法國興業銀行台北分行"  # 投資人須知警語六、伍 4. 的總代理人簡稱（不核對）
-APPROVAL = dt.date(2026, 6, 11)
+APPROVAL = dt.date(2026, 11, 26)
 ZH = "一二三四五六七八九十"
 Q2, Q4 = Decimal("0.01"), Decimal("0.0001")
 

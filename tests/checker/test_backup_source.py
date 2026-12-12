@@ -83,8 +83,11 @@ RATING_LINES = [("BARC", "發行機構", "Barclays Bank PLC", "A+", "A1", "AA-",
 
 
 def spec(**changes) -> barc_synth.Spec:
-    """BARC 合成商品，日期換到假日表涵蓋的範圍（2026-10），發行機構評等同備援檔的評等分頁。"""
-    return barc_synth.Spec(**changes).with_(
+    """BARC 合成商品，日期換到假日表涵蓋的範圍（2026-10），發行機構評等同備援檔的評等分頁。
+
+    交易日早於 2026-11-26 的審查，封面印交易日當時最近一次的審查通過日期 2026-06-11（Issue #699）。
+    """
+    return barc_synth.Spec(**{"approval": dt.date(2026, 6, 11), **changes}).with_(
         trade_date=TRADE_DAY,
         issue_date=dt.date(2026, 11, 12),
         final_date=dt.date(2027, 5, 5),

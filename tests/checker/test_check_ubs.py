@@ -391,7 +391,7 @@ def test_price_table_names_must_match_the_ticker_table(tmp_path):
         (Edit(f"地址：{DIST['address']}", "地址：台北市虛構路2號", "ts.cover"), "standard.distributor"),
         (Edit(f"電話：{PHONE}", "電話：+886-2-5556-1314", "ts.general"), "standard.distributor"),
         (Edit(f"負責人姓名：{DIST['chairman']}", "負責人姓名：林晉輝", "ts.org"), "standard.chairman"),
-        (Edit("2026 年6 月11 日", "2025 年12 月18 日", "ts.cover"), "standard.approval_date"),
+        (Edit("2026 年11 月26 日", "2025 年12 月18 日", "ts.cover"), "standard.approval_date"),
         (Edit("最低申購金額：50,000.00 美元", "最低申購金額：10,000.00 美元", "ts.general"), "field.min_amounts"),
         (Edit("最低交易金額：50,000.00 美元", "最低交易金額：10,000.00 美元", "ts.art8"), "field.min_amounts"),
         (Edit("發行價格：100%，即", "發行價格：99%，即", "ts.art8"), "standard.issue_price"),

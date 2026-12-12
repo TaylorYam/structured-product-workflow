@@ -49,7 +49,7 @@ PHONE = "+886 2 5556 1313"  # 審查標準 phone_equivalents 的寫法
 GUARANTOR = "西班牙商虛構銀行股份有限公司（Fictional Bank, S.A.）"
 AGENT = '西班牙商虛構銀行股份有限公司臺北分公司("Fictional Taipei Branch")'
 ISIN = "XS1999900071"
-APPROVAL = dt.date(2026, 6, 11)
+APPROVAL = dt.date(2026, 11, 26)
 Q4 = Decimal("0.0001")
 TICKERS = ("ZBA UW", "ZBB UN", "ZBC UW", "ZBD UW")
 

@@ -317,7 +317,7 @@ def test_sheet_memory_flag_is_compared_with_article_7(tmp_path):
         ),
         (Edit("0%~5%", "0%~3%", "ts.ch四"), "standard.fees"),
         (Edit(f"受託機構聯絡方式：{PHONE}", "受託機構聯絡方式：+886 2 5556 1314", "ts.ch四"), "standard.distributor"),
-        (Edit("2026年6月11日", "2025年12月18日", "ts.cover"), "standard.approval_date"),
+        (Edit("2026年11月26日", "2025年12月18日", "ts.cover"), "standard.approval_date"),
         (Edit("連結一籃子股票結構型商品", "連結一籃子股權結構型商品", "ts.cover"), "standard.product_name"),
     ],
     ids=lambda x: x if isinstance(x, str) else x.old[:12],

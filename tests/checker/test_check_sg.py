@@ -256,7 +256,7 @@ S0 = Spec()
             S.MISMATCH,
         ),
         (("cover", "Memory Autocallable", "Autocallable"), "standard.product_name", S.MISMATCH),
-        (("cover", "2026年06月11日", "2025年12月18日"), "standard.approval_date", S.MISMATCH),
+        (("cover", "2026年11月26日", "2025年12月18日"), "standard.approval_date", S.MISMATCH),
     ],
 )
 def test_document_difference_is_reported(tmp_path, change, rule_id, status):

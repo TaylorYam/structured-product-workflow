@@ -337,7 +337,7 @@ def test_single_underlying_name_needs_review(tmp_path):
         (Edit(f"地址：{DIST_ADDRESS}", "地址：台北市虛構路2號", "ts.cover"), "standard.distributor"),
         (Edit("電話：(02)5556-1313", "電話：(02)5556-1314", "ts.cover"), "standard.distributor"),
         (Edit("(4) 負責人姓名：林晋輝", "(4) 負責人姓名：林晉輝", "ts.org"), "standard.chairman"),
-        (Edit("2026年6月11日", "2025年12月18日", "ts.cover"), "standard.approval_date"),
+        (Edit("2026年11月26日", "2025年12月18日", "ts.cover"), "standard.approval_date"),
         (Edit("商品面額的100.00%", "商品面額的99.00%", "ts.basic"), "standard.issue_price"),
         (Edit("商品風險程度：", "商品風險程度：RR5", "ts.basic"), "standard.risk_level"),
         (Edit("受託投資或受託買賣，投資人", "受託投資，投資人", "ts.warn"), "standard.forbidden_wording"),
