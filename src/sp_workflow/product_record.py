@@ -11,7 +11,8 @@
 - `product_rule`：Product 的值 → 商品規則（不支援時 None）；`default_coupon_barrier`：起單建檔、舊總表沒有配息門檻時的預設值
   （問商品規則，#367、#406、#434）。
 - `UnderlyingPrice`：一個標的的價格（一列 `workflow.underlying_price`，含價格基準日）；`round_price`／`price_at`：
-  價格的進位與「基準價格 × 比例(%)」（核對條件、比價與 `product_store` 共用，#437）。
+  價格的進位與「基準價格 × 比例(%)」（核對條件、比價與 `product_store` 共用，#437；定義在 `fcn_checker.fields`，
+  核對 VWAP 回填也用，#698）。
 - `same_value`：兩個值一樣嗎（數字不分 int 與 Decimal、不看小數位數）；商品條件寫入與核對寫回共用（#203）。
 
 `REQUIRED` 與欄位對照放在這裡、不放在 `product_terms`：`check_terms` 也要用，
@@ -28,7 +29,7 @@ import datetime as dt
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation
 from enum import Enum
 from typing import Any
 
@@ -39,6 +40,8 @@ from fcn_checker.fields import (
     PARTICIPATION_FIELD,
     STRIKE_PCT_FIELD,
 )
+from fcn_checker.fields import price_at as price_at  # 價格的進位與算價住在 fields（核對也用，#698），照名字轉出
+from fcn_checker.fields import round_price as round_price
 from fcn_checker.products import EXTRA_REQUIRED, PRODUCT_RULES, ProductRule, product_name
 
 UPFRONT_FIELD = "Upfront / NotePrice (%)"
@@ -122,7 +125,6 @@ REQUIRED = (
 LISTED = (*REQUIRED, *EXTRA_REQUIRED)
 
 # 資料庫商品欄位（標的價格的欄在 `fcn_checker.fields`，#433）
-_PRICE = Decimal("0.0001")
 _HUNDRED = Decimal(100)
 
 
@@ -143,16 +145,6 @@ class UnderlyingPrice:
     def effective_initial(self) -> Decimal | None:
         """有效期初價格：lookback 算出回顧期初價格就用它，否則進場價（表現的分母，#374、#404）。"""
         return self.initial if self.lookback is None else self.lookback
-
-
-def round_price(value: Decimal) -> Decimal:
-    """價格 half-up 到小數第 4 位（四個價格、回顧期初價格共用，#374）。"""
-    return value.quantize(_PRICE, rounding=ROUND_HALF_UP)
-
-
-def price_at(base: Decimal, pct: Decimal) -> Decimal:
-    """基準價格 × 比例(%)（執行價、下限價、KO 價；回顧執行價 = 回顧期初價格 × 執行價(%)，#374）。"""
-    return round_price(base * pct / _HUNDRED)
 
 
 def derived_prices(

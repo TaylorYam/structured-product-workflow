@@ -62,15 +62,35 @@ def test_vwap_overwrites_different_sheet_prices_and_records_the_old_values(tmp_p
 def test_vwap_term_sheet_with_other_problems_can_be_released_and_is_overwritten(tmp_path):
     spec = Spec()
     pdf = build_pdf(tmp_path / f"{spec.product_code}_TS.pdf", spec)
-    rows = [reference_row(spec, **{"K(%)": 71, "期初定價": "VWAP", **STALE})]
+    rows = [reference_row(spec, **{"Coupon p.a. (%)": 9.99, "期初定價": "VWAP", **STALE})]
     outcome = check_all(build_reference_sheet(tmp_path / "FCN參考條件.xlsx", rows), [pdf])
     item, iis = outcome.items
     assert item.report.status.value == "MISMATCH"
     assert item.release_problem == "", "覆寫的價格欄不算回填欄位已有不同的值"
     outcome.release(item)
-    outcome.release(iis)  # K(%) 投資人須知也對不起來；兩份都放行才回填
+    outcome.release(iis)  # 年利率投資人須知也對不起來；兩份都放行才回填
     receipt = save_batch(outcome, tmp_path / "reports", root=tmp_path, now=NOW)
     assert prices_of(row_of(receipt.output, spec.product_code)) == DOC_PRICES
+
+
+def test_vwap_prices_off_the_sheet_ratio_require_review_and_are_not_written(tmp_path):
+    """執行價由進場價 × 表上 K(%) 算出，和說明書價格表差超過容差 → 轉人工，價格欄不寫（#698）。"""
+    spec = Spec()
+    pdf = build_pdf(tmp_path / f"{spec.product_code}_TS.pdf", spec)
+    rows = [reference_row(spec, **{"K(%)": 71, "期初定價": "VWAP", **STALE})]
+    outcome = check_all(build_reference_sheet(tmp_path / "FCN參考條件.xlsx", rows), [pdf])
+    item = outcome.items[0]
+    [prices] = [r for r in item.report.results if r.rule_id == "backfill.underlying_prices"]
+    assert (prices.status.value, prices.reason_code) == ("REVIEW_REQUIRED", "vwap_price_mismatch")
+    # 123.45 × 71% = 87.6495；說明書 86.4150（4 位，容差 0.00005）
+    assert "UL_1（ZZA UN）執行價 算出 87.6495、說明書 86.4150、容差 ±0.00005" in prices.message, prices.message
+    assert any("執行價 算出 87.6495" in m for m in item.problem_messages), item.problem_messages
+    assert not [d for d in item.report.backfill if d.column.startswith("UL_")], "價格欄沒有回填決策"
+    assert item.release_problem == "回填值無法確定，請人工處理", "沿用回填規則轉人工的既有狀態：不能人工放行"
+    with pytest.raises(IngestionError, match="回填值無法確定"):
+        outcome.release(item)
+    receipt = save_batch(outcome, tmp_path / "reports", root=tmp_path, now=NOW)
+    assert not receipt.filled(item), "價格不寫（這份也不回填）"
 
 
 @pytest.mark.parametrize("pricing", ["開盤價", "收盤價"])

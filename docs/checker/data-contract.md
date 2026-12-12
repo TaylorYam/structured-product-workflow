@@ -59,7 +59,7 @@
 
 ## 4. 回填與人工放行
 
-`CellDecision` 有 `column`、`cell`、`sheet_value`、`expected`、`action`、`target`，動作為 `fill`、`match`、`mismatch`、`overwrite`。只有 VWAP 價格按規則覆寫，其他回填欄已有不同值時保留原值並阻擋回填。
+`CellDecision` 有 `column`、`cell`、`sheet_value`、`expected`、`action`、`target`，動作為 `fill`、`match`、`mismatch`、`overwrite`。只有 VWAP 價格按規則覆寫（執行價／下限價／KO 價的 `expected` 是進場價 × 比例算出的值，workflow #698），其他回填欄已有不同值時保留原值並阻擋回填。
 
 回填值（`fcn_checker.backfill_values`，#444）：`target` 是寫到哪個標準欄位，型別為 `ProductTerm`（ISIN、發行日、回顧結束日；人工放行時的單位面額）、`AutocallSlot`（比價日_1～12）、`UnderlyingPrice`（第幾檔標的的哪個價格，價格的鍵見 `fields.PRICE_FIELDS`）或 `CheckedMark`（TS、IIS）。核對時把動作是 `fill`、`overwrite` 的決策（TS、IIS 打勾除外）轉成 `BackfillValue`（`target`、`value`、`label`）放進 `CheckReport.backfill_values`：空值寫法轉成 None，`label` 是參考條件表欄名（回填紀錄給人看）。`BatchItem.backfill_values` 再加人工放行時說明書的單位面額。資料庫寫回只讀回填值、照 `target` 的型別寫表；核對結果檔照決策的 `cell` 排版。回填欄位（`ROW_FIELDS`，加上期初定價 VWAP 時的價格）只在 `backfill_values` 宣告。
 
