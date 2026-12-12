@@ -32,7 +32,7 @@ from sp_workflow.product_record import LISTED as REQUIRED_LISTED
 from sp_workflow.product_record import PRICING_FIELD, UNDERLYINGS
 from sp_workflow.product_store import Stored, lookback_text
 from sp_workflow.product_terms import Draft, MissingProduct, Receipt
-from sp_workflow.status import OrderReview
+from sp_workflow.status import OrderReview, Pricing
 from sp_workflow.tabs.base import (
     CELL_COPY_HINT,
     TITLE,
@@ -651,7 +651,8 @@ def autocall_text(result: AutocallResult) -> str:
 
 
 def _revisited_text(result: AutocallResult) -> str:
-    """已出場、事件全部來自比價的商品更正比價日後重新比價（#660）：出場事件怎麼變。"""
+    """已出場、事件全部來自比價的商品更正比價日後重新比價（#660）：出場事件怎麼變。事件清掉時，重比結果是在庫才寫
+    變回在庫；待確認、等股價還沒有結論，寫出實際狀態、請作業人員確認（#696）。"""
     receipt = result.receipt
     found = None if result.observation is None else result.observation.receipt
     if found is None:
@@ -665,7 +666,12 @@ def _revisited_text(result: AutocallResult) -> str:
     if change is None:
         return f"這檔已出場（{receipt.exited}），照更正後的比價日重新比價，結果相同，出場事件沒有變。"
     if not change.current:
-        return f"這檔照更正後的比價日重新比價，不再出場：出場事件（{events_text(change.previous)}）已清掉、變回在庫。"
+        cleared = events_text(change.previous)
+        state = next((r for r in found.results if r.tdcc == receipt.tdcc), None)
+        if state is not None and state.status == Pricing.ON_BOOK:
+            return f"這檔照更正後的比價日重新比價，不再出場：出場事件（{cleared}）已清掉、變回在庫。"
+        status = "" if state is None else f"，結果{state.status}" + (f"（{state.reason}）" if state.reason else "")
+        return f"注意：這檔照更正後的比價日重新比價{status}，還沒有結論：原本的出場事件（{cleared}）已清掉，請確認。"
     return (
         f"這檔照更正後的比價日重新比價，出場事件由 {events_text(change.previous)} 改為 {events_text(change.current)}。"
     )
