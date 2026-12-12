@@ -1,7 +1,8 @@
-"""「5 放回」分頁（`sp_workflow.tabs.returning`）：做完後的重點數字（#85）、帶入新的核對結果時收起上一次的結果、步驟紀錄沒寫進去的提示（#151）、放回完成帶入寄信草稿（#281）、回填通用（#364）。"""
+"""「5 放回」分頁（`sp_workflow.tabs.returning`）：做完後的重點數字（#85）、帶入新的核對結果時收起上一次的結果、步驟紀錄沒寫進去的提示（#151）、放回完成帶入寄信草稿（#281）、回填通用（#364；選通用工作簿時直接寫回，#691）。"""
 
 from __future__ import annotations
 
+import datetime as dt
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox
@@ -9,6 +10,7 @@ from tkinter import filedialog, messagebox
 import pytest
 
 import sp_workflow.tabs.returning
+from generic_workbook_synth import Sheet, build, row
 from sp_workflow.generic_backfill import NOT_FOUND, GenericLine, GenericReceipt
 from sp_workflow.mail_drafts import DRAFTED, DraftOutcome, DraftReceipt
 from sp_workflow.returning import (
@@ -23,6 +25,8 @@ from sp_workflow.returning import (
 from sp_workflow.step_records import Recorded
 from sp_workflow.window_actions import DraftResult, ReturnResult
 from window_synth import new_window
+
+MONTH, DAY = "ELN待建檔_202612", dt.date(2026, 12, 11)
 
 
 def test_return_page_shows_key_figures_when_done(master, tmp_path: Path) -> None:
@@ -259,3 +263,61 @@ def test_cancelling_the_save_dialog_does_nothing(master, tmp_path: Path, monkeyp
     window.returning.start_generic()
 
     assert window.returning.table["columns"] == ("tdcc", "ts", "iis", "reason")
+
+
+def test_generic_backfill_writes_a_month_workbook_back_after_confirming(
+    master, tmp_path: Path, monkeypatch, immediate
+) -> None:
+    window = new_window(master, tmp_path, background=immediate, logged_in=True)
+    page = window.returning
+    workbook = build(tmp_path / "ELN通用.xlsm", {MONTH: Sheet([row("147000000001", DAY)])})
+    batch = tmp_path / "待核對_1"
+    page.batch_var.set(str(batch))
+    monkeypatch.setattr(filedialog, "askopenfilename", lambda **kw: str(workbook))
+    monkeypatch.setattr(filedialog, "asksaveasfilename", lambda **kw: pytest.fail("直接寫回原檔，不問另存位置"))
+    asked: list[str] = []
+    monkeypatch.setattr(messagebox, "askokcancel", lambda title, text, **kw: asked.append(text) or True)
+    calls: list[tuple] = []
+
+    def fill(settings, path, folder, paths):
+        calls.append((path, folder))
+        line = GenericLine("147000000001", "FCN", 13, ())
+        return GenericReceipt(
+            path, (line,), (MONTH,), (DAY,), ("這批有 1 檔在通用工作簿找不到交易日期是這批交易日的列：147000000009",)
+        )
+
+    monkeypatch.setattr(sp_workflow.tabs.returning, "fill_generic_workbook", fill)
+    monkeypatch.setattr(sp_workflow.tabs.returning, "fill_generic", lambda *a: pytest.fail("不是回補格式"))
+
+    page.start_generic()
+
+    assert calls == [(workbook, batch)]
+    assert "會直接寫回這份檔：ELN通用.xlsm" in asked[0] and "沒有人開著" in asked[0]
+    assert [page.table.heading(c, "text") for c in page.table["columns"]] == ["TDCC", "Product", "回填（格）", "原因"]
+    status = page.status_var.get()
+    assert f"分頁：{MONTH}；這批的交易日：2026-12-11。已寫回：{workbook}" in status
+    assert status.endswith("找不到交易日期是這批交易日的列：147000000009")
+
+
+def test_writing_a_month_workbook_back_needs_a_batch_folder_and_a_confirmation(
+    master, tmp_path: Path, monkeypatch, immediate
+) -> None:
+    window = new_window(master, tmp_path, background=immediate, logged_in=True)
+    page = window.returning
+    page.batch_var.set("")
+    workbook = build(tmp_path / "ELN通用.xlsm", {MONTH: Sheet([row("147000000001", DAY)])})
+    monkeypatch.setattr(filedialog, "askopenfilename", lambda **kw: str(workbook))
+    monkeypatch.setattr(sp_workflow.tabs.returning, "fill_generic_workbook", lambda *a: pytest.fail("不回填"))
+    errors: list[str] = []
+    monkeypatch.setattr(messagebox, "showerror", lambda title, text, **kw: errors.append(text))
+    monkeypatch.setattr(messagebox, "askokcancel", lambda *a, **k: pytest.fail("沒有批次資料夾就不問"))
+
+    page.start_generic()
+
+    assert errors and "請先選這批的批次資料夾" in errors[0]
+
+    page.batch_var.set(str(tmp_path / "待核對_1"))
+    monkeypatch.setattr(messagebox, "askokcancel", lambda *a, **k: False)
+    page.start_generic()
+
+    assert page.table["columns"] == ("tdcc", "ts", "iis", "reason"), "取消就不回填"

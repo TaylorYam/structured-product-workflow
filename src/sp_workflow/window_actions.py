@@ -15,7 +15,8 @@ transaction（出錯整段不寫、原因放在結果裡），有改到才比價
 之後的重算失敗時匯入保留。
 transaction 的範圍（#205）：每日匯入、回補股價、歷史收盤價、起單資料匯入、舊商品補資料、其他商品回補（#303）與準備、
 放回、建草稿的步驟紀錄整批一個；進度頁的登記已寄出（含批次）、顧客贖回一檔一個（`_each`），寫不進去只影響那一檔、之前寫好的保留。
-回填通用（#364）只讀資料庫，寫的是作業人員選的 Excel。
+回填通用（#364）只讀資料庫，寫的是作業人員選的 Excel；直接寫回 ELN 通用工作簿（#691）時這批的 TDCC 取批次資料夾的準備清單、
+交易日取資料庫裡它們的交易日（`generic_workbook.backfill_workbook_from_database`）。
 這裡不自己寫 SQL：要判斷進度、查已寄出過的，問 `progress`、`step_records`。
 """
 
@@ -70,6 +71,7 @@ from sp_workflow.exposure import (
     load_choices,
 )
 from sp_workflow.generic_backfill import GenericBackfillError, GenericReceipt, backfill_generic
+from sp_workflow.generic_workbook import backfill_workbook_from_database
 from sp_workflow.import_config import ImportConfig, ImportConfigError, load_import_config
 from sp_workflow.legacy_backfill import BackfillReceipt, LegacyBackfillError, backfill_legacy
 from sp_workflow.lifecycle import (
@@ -127,7 +129,7 @@ from sp_workflow.progress import (
     sent_batch,
     still_pending_mail,
 )
-from sp_workflow.returning import ReturnReceipt, return_to_folders
+from sp_workflow.returning import ReturnError, ReturnReceipt, batch_tdccs, return_to_folders
 from sp_workflow.risk_level import RiskLevel, risk_levels
 from sp_workflow.step_records import (
     SENT_STEP,
@@ -144,6 +146,8 @@ from sp_workflow.trade_rows import TradeRowsDraft, load_trade_rows, trade_produc
 
 if TYPE_CHECKING:
     import psycopg
+
+    from fcn_checker.config import ReferenceFormat
 
 _Rows = TypeVar("_Rows")  # 寫完重讀的全部列（`_write_then_reload`）
 
@@ -561,12 +565,33 @@ def run_return(settings: ConnectionSettings | None, batch: Path, result: Path) -
 
 def fill_generic(settings: ConnectionSettings, source: Path, target: Path, paths: ConfigPaths) -> GenericReceipt:
     """回填通用（#364）：ELN 通用回補格式以 TDCC 從資料庫回填，寫到 `target`；讀不到參考條件表格式就整份不處理。只讀資料庫。"""
-    try:
-        fmt = load_reference_format(paths.reference_format)
-    except IngestionError as exc:
-        raise GenericBackfillError(f"{_first_line(exc)}，整份不處理") from exc
+    fmt = _generic_format(paths)
     with connect(settings) as conn:
         return backfill_generic(conn, source, target, fmt)
+
+
+def fill_generic_workbook(
+    settings: ConnectionSettings, workbook: Path, batch: Path, paths: ConfigPaths
+) -> GenericReceipt:
+    """回填通用直接寫回 ELN 通用工作簿（#691）：這批是批次資料夾準備清單上的 TDCC，交易日取資料庫裡它們的交易日，
+    回填值取資料庫；寫回原檔。讀不到參考條件表格式或準備清單時整份不寫。只讀資料庫。"""
+    fmt = _generic_format(paths)
+    try:
+        tdccs = batch_tdccs(batch)
+    except ReturnError as exc:
+        raise GenericBackfillError(f"{exc}；這批的 TDCC 從批次資料夾的準備清單找，整份不寫") from exc
+    if not tdccs:
+        raise GenericBackfillError("批次資料夾的準備清單沒有 TDCC，不知道這批是哪幾檔，整份不寫")
+    with connect(settings) as conn:
+        return backfill_workbook_from_database(conn, workbook, tdccs, fmt)
+
+
+def _generic_format(paths: ConfigPaths) -> ReferenceFormat:
+    """回填通用讀參考條件表格式（欄名對照）；讀不到時整份不處理。"""
+    try:
+        return load_reference_format(paths.reference_format)
+    except IngestionError as exc:
+        raise GenericBackfillError(f"{_first_line(exc)}，整份不處理") from exc
 
 
 # ---------- 6 寄信草稿 ----------

@@ -7,6 +7,8 @@
   `reference_values` 的 `cell_value`、`sheet_underlying`、`sheet_dates`）。核對結果檔沒有 Strike date：明日開盤價的
   Strike date 由呼叫端從備援檔的起單建檔算好傳進來（`backup_source.later_strikes`）。
 
+直接寫回 ELN 通用工作簿（#691，選分頁、選列與安全寫回）在 `generic_workbook`，每格決策沿用這裡的 `fill_row`、`find_columns`。
+
 ELN 通用回補格式的版面同核對結果檔「回填後」（沒有分公司欄）。表頭依參考條件表格式找（只看第一張工作表、`TDCC Code`
 那一列，`fcn_checker.orders.reference.locate`），欄位依欄名對、不看欄位字母；缺回填要用的欄時整份不處理。
 - 每列以 TDCC 向來源要這檔的回填值（`FillValues`）：`ISIN Code` ← ISIN；`比價日_1`～`比價日_12` ← 比價日（不需要填的
@@ -104,8 +106,14 @@ class GenericLine:
 
 @dataclass(frozen=True)
 class GenericReceipt:
+    """回填結果。直接寫回通用工作簿（#691，`generic_workbook`）時另外記用了哪幾張分頁、哪幾個交易日與給作業人員看的補充說明；
+    回補格式另存（#364）時這三個是空的。"""
+
     path: Path
     lines: tuple[GenericLine, ...]
+    sheets: tuple[str, ...] = ()
+    trade_dates: tuple[dt.date, ...] = ()
+    notes: tuple[str, ...] = ()
 
     @property
     def cells(self) -> int:
@@ -251,7 +259,7 @@ def backfill(values: ValueSource, source: Path, target: Path, fmt: ReferenceForm
         raise GenericBackfillError(f"{where}{problem}，無法確定表頭在哪一列，整份不處理") from exc
     sheet = book[layout.sheet]
     by_header = header_columns(sheet, layout)
-    columns = _columns(sheet, by_header, fmt)
+    columns = find_columns(sheet, by_header, fmt)
     headers = {cols[0]: name for name, cols in by_header.items()}
     key = columns["product_code"]
     rows = [
@@ -262,14 +270,14 @@ def backfill(values: ValueSource, source: Path, target: Path, fmt: ReferenceForm
     found = values.read(sorted({tdcc for _, tdcc in rows}))
     dates = date_format(sheet, layout.first_data_row)
     lines = tuple(
-        _fill_row(sheet, r, tdcc, columns, headers, found.get(tdcc, values.missing), values.name, fmt, dates)
+        fill_row(sheet, r, tdcc, columns, headers, found.get(tdcc, values.missing), values.name, fmt, dates)
         for r, tdcc in rows
     )
     save_export(book, target)
     return GenericReceipt(target, lines)
 
 
-def _columns(sheet: Worksheet, by_header: Mapping[str, list[int]], fmt: ReferenceFormat) -> dict[str, int]:
+def find_columns(sheet: Worksheet, by_header: Mapping[str, list[int]], fmt: ReferenceFormat) -> dict[str, int]:
     """標準欄位 → 欄號（同一標準欄位的欄名取表上先出現的）；缺回填要用的欄時丟 `GenericBackfillError`。"""
     found = {
         std: by_header[name][0]
@@ -293,7 +301,7 @@ class _Fill:
     overwrite_dash: bool = False  # 比價日：表上是空值寫法（`-`）、來源有日期時覆寫並列出（#418）
 
 
-def _fill_row(
+def fill_row(
     sheet: Worksheet,
     row: int,
     tdcc: str,

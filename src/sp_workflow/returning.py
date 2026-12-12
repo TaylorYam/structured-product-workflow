@@ -1,6 +1,6 @@
 """放回資料夾：把批次資料夾的 `<TDCC>_TS.pdf`、`<TDCC>_IIS.pdf` 複製回各自的商品資料夾（#5、#9、#17）。
 
-對外只有 `return_to_folders`。依據是核對工具存下的核對結果檔：
+對外是 `return_to_folders`，以及回填通用直接寫回通用工作簿（#691）取這批 TDCC 用的 `batch_tdccs`。依據是核對工具存下的核對結果檔：
 - 「回填後」工作表 `TS/IIS完成檢核` 為 `V` 的商品（說明書與投資人須知都通過或人工放行）用標準檔名放回；
 - 「錯誤清單」上的 PDF（沒通過、也沒人工放行）檔名加 `_待確認` 放回，同商品通過的那份仍用標準檔名；
 - 核對結果檔裡沒出現的商品（還沒核對）不放回。
@@ -144,6 +144,13 @@ def return_to_folders(batch_dir: Path, result_file: Path, *, now: dt.datetime | 
         returned = sum(any(s.startswith(RETURNED) for s in (o.ts, o.iis)) for o in outcomes)
         raise ReturnError(f"已放回 {returned} 個商品，但放回清單寫不進去：{list_path}（{exc}）") from None
     return ReturnReceipt(list_path, tuple(outcomes))
+
+
+def batch_tdccs(batch_dir: Path) -> list[str]:
+    """這批準備清單上的 TDCC（已準備的依清單順序，再來是準備時跳過的），不重複；回填通用直接寫回通用工作簿用（#691）。
+    找不到或讀不了準備清單時丟 `ReturnError`。"""
+    prepared, skipped = _read_preparation_list(batch_dir / LIST_NAME)
+    return [tdcc for tdcc in dict.fromkeys([*prepared, *sorted(skipped)]) if tdcc]
 
 
 def _read_preparation_list(path: Path) -> tuple[dict[str, dict[DocKind, _Prepared]], set[str]]:
