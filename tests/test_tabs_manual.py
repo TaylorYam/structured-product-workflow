@@ -834,6 +834,24 @@ def test_the_autocall_result_says_a_cleared_exit_is_back_on_book() -> None:
     assert "提出異議" not in text, "事件全部來自比價的不再只提醒"
 
 
+@pytest.mark.parametrize(
+    ("status", "reason", "shown"),
+    [
+        (Pricing.TO_CONFIRM, "疑似拆股：XYZ", "待確認（疑似拆股：XYZ）"),
+        (Pricing.WAIT_PRICES, "缺 2026-12-17 股價：XYZ", "等股價（缺 2026-12-17 股價：XYZ）"),
+        (Pricing.WAIT_PRICES, "", "等股價"),
+    ],
+)
+def test_the_autocall_result_does_not_call_an_unsettled_revisit_back_on_book(status, reason, shown) -> None:
+    """#696：重比停在待確認或等股價時，事件照樣清掉，但訊息寫實際狀態、請確認，不說不再出場或變回在庫。"""
+    text = revisited(changes=[EventChange(A_TDCC, (("KO", "2026-11-18", None),), ())], status=status, reason=reason)
+
+    assert text.endswith(
+        f"注意：這檔照更正後的比價日重新比價，結果{shown}，還沒有結論：原本的出場事件（KO 2026-11-18）已清掉，請確認。"
+    )
+    assert "變回在庫" not in text and "不再出場" not in text
+
+
 def test_the_autocall_result_says_how_the_exit_changed() -> None:
     change = EventChange(A_TDCC, (("KO", "2026-11-18", None),), (("KO", "2026-12-17", None),))
 
