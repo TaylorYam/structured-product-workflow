@@ -1,6 +1,8 @@
 """「5 放回」分頁：選批次資料夾與核對結果檔，把核對通過的 TS／IIS 複製回商品資料夾；登入了資料庫時同時留步驟紀錄（#151）。
 放回完成後把通過的 TDCC 帶到「6 寄信草稿」（#281）。
-「回填通用」（#364）：選一份 ELN 通用回補格式的 Excel，以 TDCC 從資料庫回填、另存新檔（`sp_workflow.generic_backfill`）；
+「回填通用」：選 ELN 通用工作簿（有 `ELN待建檔_yyyymm` 分頁）時直接寫回原檔（#691，`sp_workflow.generic_workbook`）：
+這批是這頁選的批次資料夾準備清單上的 TDCC，每檔的交易日取資料庫（交易明細和起單建檔要一致），寫之前先確認沒有人開著這份檔；
+選的檔沒有 `ELN待建檔_` 分頁時照舊當 ELN 通用回補格式，以 TDCC 從資料庫回填、另存新檔（#364，`sp_workflow.generic_backfill`）。
 結果表換成回填通用的欄，再放回時換回來。"""
 
 from __future__ import annotations
@@ -13,10 +15,11 @@ from tkinter import filedialog, messagebox, ttk
 from fcn_checker.check_config import ConfigPaths
 from fcn_checker.ui import Background, HintBar, NextButton
 from sp_workflow.generic_backfill import GenericReceipt
+from sp_workflow.generic_workbook import has_month_sheets
 from sp_workflow.local_settings import FolderMemory
 from sp_workflow.returning import PENDING_SUFFIX, ReturnReceipt
 from sp_workflow.tabs.base import TITLE, BackgroundFactory, DatabaseLogin, Tab, ask_dir, record_note
-from sp_workflow.window_actions import ReturnResult, fill_generic, run_return
+from sp_workflow.window_actions import ReturnResult, fill_generic, fill_generic_workbook, run_return
 
 RETURN_COLUMNS = (("tdcc", "TDCC", 130), ("ts", "TS", 70), ("iis", "IIS", 70), ("reason", "原因", 450))
 GENERIC_COLUMNS = (
@@ -128,18 +131,51 @@ class ReturnTab(Tab):
             button.configure(state=tk.DISABLED if busy else tk.NORMAL)
 
     def start_generic(self) -> None:
-        """回填通用（#364）：選 ELN 通用回補格式的 Excel 與存檔位置（預設在原檔旁、檔名加「_回填」），在背景回填。"""
+        """回填通用：選 ELN 通用工作簿（直接寫回，#691）或 ELN 通用回補格式（另存新檔，#364），在背景回填。"""
         if self.working:
             return
         chosen = filedialog.askopenfilename(
-            title="選擇要回填的 ELN 通用回補格式",
+            title="選擇 ELN 通用工作簿（或 ELN 通用回補格式）",
             initialdir=self.memory.load().get(GENERIC_MEMORY) or None,
-            filetypes=[("Excel", "*.xlsx"), ("全部檔案", "*.*")],
+            filetypes=[("Excel", "*.xlsm *.xlsx"), ("全部檔案", "*.*")],
         )
         if not chosen:
             return
         source = Path(chosen)
         self.memory.remember(**{GENERIC_MEMORY: str(source.parent)})
+        if has_month_sheets(source):
+            self._start_workbook(source)
+        else:
+            self._start_format(source)
+
+    def _start_workbook(self, workbook: Path) -> None:
+        """直接寫回 ELN 通用工作簿（#691）：這批取這頁的批次資料夾；寫之前確認沒有人開著這份檔。"""
+        batch_text = self.batch_var.get().strip()
+        if not batch_text:
+            messagebox.showerror(
+                TITLE,
+                "直接寫回通用工作簿要知道這批是哪幾檔、哪幾天：請先選這批的批次資料夾（有準備清單的那個）。",
+            )
+            return
+        batch, paths = Path(batch_text), self.config_paths()
+        if not messagebox.askokcancel(
+            TITLE,
+            f"會直接寫回這份檔：{workbook.name}\n請先確認沒有人開著這份檔（包括自己的 Excel）。\n\n"
+            f"只回填 TDCC 是這批、交易日期是那一檔交易日的列（這批：批次資料夾「{batch.name}」準備清單上的商品，"
+            "交易日取資料庫）。表上是公式的格子會直接寫成值。要繼續嗎？",
+            icon=messagebox.WARNING,
+        ):
+            return
+        self.memory.remember(batch=str(batch))
+        self.runner.run_action(
+            lambda settings: fill_generic_workbook(settings, workbook, batch, paths),
+            "回填中…",
+            self._filled,
+            before=self._starting_generic,
+        )
+
+    def _start_format(self, source: Path) -> None:
+        """ELN 通用回補格式（#364）：選存檔位置（預設在原檔旁、檔名加「_回填」）後回填、另存。"""
         saved = filedialog.asksaveasfilename(
             title="回填結果存成",
             initialdir=str(source.parent),
@@ -150,14 +186,16 @@ class ReturnTab(Tab):
         if not saved:
             return
         target, paths = Path(saved), self.config_paths()
-
-        def starting() -> None:
-            self.next_button.withdraw()
-            self.use_columns(GENERIC_COLUMNS)
-
         self.runner.run_action(
-            lambda settings: fill_generic(settings, source, target, paths), "回填中…", self._filled, before=starting
+            lambda settings: fill_generic(settings, source, target, paths),
+            "回填中…",
+            self._filled,
+            before=self._starting_generic,
         )
+
+    def _starting_generic(self) -> None:
+        self.next_button.withdraw()
+        self.use_columns(GENERIC_COLUMNS)
 
     def _filled(self, receipt: GenericReceipt) -> None:
         for line in receipt.lines:
@@ -169,11 +207,18 @@ class ReturnTab(Tab):
             ("有格子沒填或不一致（檔）", receipt.with_reasons, receipt.with_reasons > 0),
             ("比價日「-」改成資料庫日期（檔）", receipt.with_overwrites, False),
         )
-        self.finish(
-            kpis,
-            f"完成：{len(receipt.lines)} 檔，回填 {receipt.cells} 格；資料庫沒有的 {receipt.not_found} 檔維持空白。"
-            f"回填結果：{receipt.path}",
-        )
+        if receipt.sheets:  # 直接寫回通用工作簿（#691）
+            days = "、".join(day.isoformat() for day in receipt.trade_dates)
+            status = (
+                f"完成：{len(receipt.lines)} 列，回填 {receipt.cells} 格；資料庫沒有的 {receipt.not_found} 檔維持空白。"
+                f"分頁：{'、'.join(receipt.sheets)}；這批的交易日：{days}。已寫回：{receipt.path}"
+            )
+        else:
+            status = (
+                f"完成：{len(receipt.lines)} 檔，回填 {receipt.cells} 格；資料庫沒有的 {receipt.not_found} 檔維持空白。"
+                f"回填結果：{receipt.path}"
+            )
+        self.finish(kpis, "\n".join((status, *receipt.notes)))
 
     def _done(self, result: ReturnResult) -> None:
         recorded, receipt = result.recorded, result.receipt
