@@ -859,7 +859,7 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
     line(f"計價幣別：{ccy}")
     line("發行機構：" + STANDARD["issuer"]["hsbc"]["issuer_name"])
     line("電話：+852-0000-0000")
-    line("[受託或銷售機構]審查通過之日期：2026年6月11日")
+    line("[受託或銷售機構]審查通過之日期：2026年11月26日")
     line(f"(參考性審閱版)內容，刊印日期：{zh_date_tight(s.trade_date)}")
     line(f"(最終版)刊印日期：{zh_date_tight(s.trade_date)}")
     line("受託或銷售機構之名稱、電話及地址：" + STANDARD["distributor"]["name"])

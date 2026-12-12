@@ -56,7 +56,7 @@ DISTRIBUTOR = STANDARD["distributor"]
 ISSUER_NAME = STANDARD["issuer"]["barc"]["issuer_name"]
 FEES = dict(STANDARD["fees"])
 SYNTH_ISIN = "XS0000000000"  # 合成說明書封面的 ISIN
-APPROVAL_DATE = dt.date(2026, 6, 11)  # 封面受託或銷售機構審查通過之日期
+APPROVAL_DATE = dt.date(2026, 11, 26)  # 封面受託或銷售機構審查通過之日期
 
 
 @dataclass
@@ -74,6 +74,7 @@ class Spec(ProductSpec):
     first_callable: int = field(init=False, default=1)
     monthly: Decimal | None = None  # 月配息率；None → 由年利率推算
     guaranteed: int | None = None  # 保證配息期；None → Daily 為 1、Period End 為 0
+    approval: dt.date = APPROVAL_DATE  # 封面審查通過之日期；交易日早於最新審查日的合成商品給當時的日期（Issue #699）
     # ---- BARC 專屬的文件選項 ----
     guaranteed_text: int | None = None  # §13(7) 定義句的期數；None → 同 guaranteed
     omit: frozenset[str] = frozenset()  # 不畫的項目："trade_date"／"issue_date"（改寫另行公告）、"strike_def"
@@ -331,7 +332,7 @@ def build_pdf(path: Path, s: Spec, *, edits: Sequence[Edit] = (), iis: bool = Tr
         f"{d_name}，電話：{d_phone}，地址：{d_addr}",
         lambda v: [v[: v.find("，地址：") + 3], v[v.find("，地址：") + 3 :]] if "，地址：" in v else [v],
     )
-    cover("受託或銷售機構審查通過之日期:", "approval_date", zh_date(APPROVAL_DATE))
+    cover("受託或銷售機構審查通過之日期:", "approval_date", zh_date(s.approval))
     w.line(41.0, "警語：", size=12, gap=18)
     first, rest = split_at(w.edit(FIXED_WARNING), 40)
     with w.verbatim():

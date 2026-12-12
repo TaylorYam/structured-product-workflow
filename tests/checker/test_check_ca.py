@@ -432,7 +432,7 @@ def test_price_table_rows_must_match_the_ticker_table(tmp_path):
         (Edit("申購價金的0%~5%", "申購價金的0%~3%", "ts.ch四"), "standard.fees"),
         (Edit(f"地址：{DIST['address']}", "地址：台北市虛構路2號", "ts.cover"), "standard.distributor"),
         (Edit(f"(d) 負責人姓名：{DIST['chairman']}", "(d) 負責人姓名：林晉輝", "ts.ch二"), "standard.chairman"),
-        (Edit("2026 年06 月11 日", "2025 年12 月18 日", "ts.cover"), "standard.approval_date"),
+        (Edit("2026 年11 月26 日", "2025 年12 月18 日", "ts.cover"), "standard.approval_date"),
         (Edit("最低申購金額： 10,000 美元", "最低申購金額： 50,000 美元", "ts.ch四"), "field.min_amounts"),
         (Edit("商品面額的100%", "商品面額的99%", "ts.art6"), "standard.issue_price"),
         (Edit("Autocall Note (Unsecured)", "Autocall Note (Secured)", "ts.cover"), "standard.product_name"),

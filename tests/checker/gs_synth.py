@@ -74,7 +74,7 @@ def ratings_after(r: Ratings) -> str:
     return "，".join(parts) + "，經DBRS評定為「A（high）」及經R&I評為「A」"
 
 
-APPROVAL = dt.date(2026, 6, 11)
+APPROVAL = dt.date(2026, 11, 26)
 Q4 = Decimal("0.0001")
 TICKERS = {  # 依代號排序（GS 說明書的順序）
     "US": ("ZGA UN", "ZGB UW", "ZGC UW", "ZGD UN", "ZGE UW"),

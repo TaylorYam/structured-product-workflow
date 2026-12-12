@@ -75,14 +75,33 @@ def test_missing_trade_date_needs_review(tmp_path):
 
 def test_repo_standard_keeps_every_known_approval_date():
     """2025-06-24：Nomura 2025 年文件寫的日期（Issue #239）；2024-03-20、2024-08-28：Natixis、Citi 2024 年文件寫的日期
-    （Issue #261）；作業人員都確認是受託機構真實的歷次審查日期。"""
+    （Issue #261）；作業人員都確認是受託機構真實的歷次審查日期。2026-11-26：最新一次（Issue #699），舊日期都保留。"""
     assert load_review_standard(REVIEW_STANDARD).approval_dates == (
         D(2024, 3, 20),
         D(2024, 8, 28),
         D(2025, 6, 24),
         D(2025, 12, 18),
         D(2026, 6, 11),
+        D(2026, 11, 26),
     )
+
+
+@pytest.mark.parametrize(
+    "trade_date,expected",
+    [
+        (D(2026, 6, 11), D(2026, 6, 11)),
+        (D(2026, 11, 25), D(2026, 6, 11)),  # 新審查前一天：仍用前一次
+        (D(2026, 11, 26), D(2026, 11, 26)),  # 審查當天起用新日期（Issue #699）
+        (D(2026, 12, 13), D(2026, 11, 26)),
+    ],
+)
+def test_repo_standard_expects_the_latest_date_on_or_before_the_trade_date(tmp_path, trade_date, expected):
+    """用 repo 審查標準本身（不換清單）核對合成說明書：說明書印 expected，交易日 trade_date → 通過。"""
+    pdf_spec = Spec(trade_date=trade_date, approval=expected)
+    pdf = build_pdf(tmp_path / f"{pdf_spec.product_code}_TS.pdf", pdf_spec)
+    sheet = build_reference_sheet(tmp_path / "FCN參考條件.xlsx", [reference_row(pdf_spec)])
+    [r] = results(check_sheet(pdf, sheet, load_config(review_standard=REVIEW_STANDARD)), "standard.approval_date")
+    assert (r.status, r.expected, r.actual) == (PASS, expected, expected)
 
 
 def test_dates_are_sorted_when_loaded(tmp_path):

@@ -336,7 +336,7 @@ def test_sheet_non_call_is_compared_with_article_16(tmp_path):
             Edit(f"地址:{ADDRESS}(營業活動所在地)", "地址:台北市虛構路2號(營業活動所在地)", "ts.cover"),
             "standard.distributor",
         ),
-        (Edit("2026年6月11日", "2025年12月18日", "ts.cover"), "standard.approval_date"),
+        (Edit("2026年11月26日", "2025年12月18日", "ts.cover"), "standard.approval_date"),
         (Edit("最低申購為5單位", "最低申購為1單位", "ts.ch四"), "field.min_amounts"),
         (Edit("× 100%", "× 99%", "ts.ch四"), "standard.issue_price"),
         (Edit("股權連結結構型商品（無擔保）", "股權連結結構型債券（無擔保）", "ts.cover"), "standard.product_name"),

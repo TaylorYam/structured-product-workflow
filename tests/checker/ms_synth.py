@@ -41,7 +41,7 @@ WARNING = STANDARD["issuer"]["ms"]["fixed_warning"]
 WARNING_CH1 = STANDARD["issuer"]["ms"]["fixed_warning_openings"][0] + WARNING[WARNING.index("。") + 1 :] + "。"
 ISSUER = STANDARD["issuer"]["ms"]["issuer_name"]
 DIST = STANDARD["distributor"]
-TRADE, ISSUE, APPROVAL = dt.date(2030, 1, 7), dt.date(2030, 1, 14), dt.date(2026, 6, 11)
+TRADE, ISSUE, APPROVAL = dt.date(2030, 1, 7), dt.date(2030, 1, 14), dt.date(2026, 11, 26)
 RATING_NAMES = {MOODYS: "穆迪(Moody's)", SP: "標準普爾(S&P)", FITCH: "惠譽(Fitch)"}
 
 

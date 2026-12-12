@@ -434,7 +434,7 @@ def test_guarantor_name_comparison_ignores_precomposed_and_combining_accents():
     [
         (Edit("惠譽AA", "惠譽AA-", "ts"), "standard.credit_rating"),
         (Edit("股份有限公司台北分行", "股份有限公司台北分公司", "ts.cover"), "standard.agent_name"),
-        (Edit("2026年06月11日", "2025年12月18日", "ts.cover"), "standard.approval_date"),
+        (Edit("2026年11月26日", "2025年12月18日", "ts.cover"), "standard.approval_date"),
     ],
     ids=["fitch", "agent-branch", "approval-date"],
 )

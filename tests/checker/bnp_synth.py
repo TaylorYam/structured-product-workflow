@@ -68,7 +68,7 @@ def ratings_text(r: Ratings, *, is_: bool = False) -> str:
     return "/".join(f"{names[a]}{'為' if is_ else ''}{v}" for a, v in r.stated(MOODYS, SP, FITCH))
 
 
-APPROVAL = dt.date(2026, 6, 11)
+APPROVAL = dt.date(2026, 11, 26)
 PROSPECTUS = dt.date(2026, 5, 21)
 ZH = "一二三四五六七八九十"
 OFFSHORE_RMB = "境外人民幣"
