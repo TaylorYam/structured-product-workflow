@@ -12,11 +12,13 @@
 from __future__ import annotations
 
 import datetime as dt
+import os
 import random
 import subprocess
 import sys
 from pathlib import Path
 
+import openpyxl
 import pytest
 
 from backup_synth import ORDER_LINES, TRADES, write_pasted
@@ -28,6 +30,7 @@ from sp_workflow.backup_source import fill_generic_workbook, pasted_trade_dates
 from sp_workflow.generic_backfill import RESULT_NOT_FOUND, GenericBackfillError
 from sp_workflow.generic_workbook import WorkbookLockedError
 from sp_workflow.import_config import load_import_config
+from sp_workflow.preparation import LIST_NAME
 from test_generic_backfill_result import result_row, write_result
 from test_generic_workbook import CALC_CHAIN, PATHS, no_calc_chain, preparation_list, table
 
@@ -185,6 +188,11 @@ def test_products_missing_one_side_are_listed_and_the_rest_are_filled(tmp_path: 
         "這批有 3 檔無法確認交易日（交易明細和起單建檔要都有、而且相同），沒有回填："
         f"{A}（貼上的「交易明細」這檔的列都已取消）、{C}（貼上的「起單建檔」沒有這檔）、{D}（貼上的「交易明細」沒有這檔）"
     )
+    assert receipt.unconfirmed == (
+        (A, "貼上的「交易明細」這檔的列都已取消"),
+        (C, "貼上的「起單建檔」沒有這檔"),
+        (D, "貼上的「交易明細」沒有這檔"),
+    ), "結果表另列這三檔、標成問題（#694）"
     assert [r["ISIN Code"] for r in table(workbook, OCT)] == [None, ISIN, None, None]
 
 
@@ -258,6 +266,68 @@ def test_missing_inputs_in_the_batch_folder_write_nothing(tmp_path: Path) -> Non
         run(tmp_path, workbook, empty)
     assert str(tmp_path) not in str(error.value), "只寫檔名"
     assert workbook.read_bytes() == before
+
+
+def broken_list(batch: Path, rows: list[list] | None) -> None:
+    """把批次資料夾的準備清單換成 `rows`（第一列是表頭）；None 時換成不是 Excel 的內容。"""
+    path = batch / LIST_NAME
+    if rows is None:
+        path.write_bytes(b"not an Excel workbook")
+        return
+    book = openpyxl.Workbook()
+    for line in rows:
+        book.active.append(line)
+    book.save(path)
+
+
+LIST_HEADER = ["TDCC", "種類", "商品資料夾", "輸出檔名", "SHA-256", "狀態"]
+
+
+@pytest.mark.parametrize(
+    ("rows", "message"),
+    [
+        ([], f"準備清單是空的：{LIST_NAME}"),
+        ([["TDCC", "狀態"]], f"準備清單少了欄：種類、商品資料夾、輸出檔名、SHA-256（{LIST_NAME}）"),
+        ([LIST_HEADER, [A, "PPT", "商品", "x.pdf", "0", "已準備"]], f"準備清單第 2 列的種類看不懂：PPT（{LIST_NAME}）"),
+        (
+            [LIST_HEADER, [A, "TS", "商品", None, "0", "已準備"]],
+            f"準備清單第 2 列缺少商品資料夾、輸出檔名或 SHA-256（{LIST_NAME}）",
+        ),
+        (None, f"讀不到準備清單：{LIST_NAME}（"),
+    ],
+    ids=["empty", "missing-columns", "unknown-kind", "missing-fields", "not-excel"],
+)
+def test_every_preparation_list_error_names_only_the_file(tmp_path: Path, rows, message) -> None:
+    """準備清單讀不了的每一種情況（#694）：訊息只寫檔名，不出現完整路徑（批次資料夾用不同寫法傳入也一樣）；什麼都不寫。"""
+    workbook = build(tmp_path / "通用.xlsm", {OCT: Sheet([row(A, DAY)])})
+    before = workbook.read_bytes()
+    batch = batch_folder(tmp_path)
+    broken_list(batch, rows)
+    spelled = Path(f"{tmp_path}{os.sep}.{os.sep}{batch.name}")  # 同一個資料夾，路徑寫法不同
+
+    for folder in (batch, spelled):
+        with pytest.raises(GenericBackfillError) as error:
+            run(tmp_path, workbook, folder)
+        text = str(error.value)
+        assert message in text and text.endswith("；這批的 TDCC 從批次資料夾的準備清單找，整份不寫")
+        assert str(tmp_path) not in text and str(folder) not in text and str(batch.resolve()) not in text
+    assert workbook.read_bytes() == before
+
+
+def test_an_unreadable_preparation_list_gives_the_reason_without_the_path(tmp_path: Path, monkeypatch) -> None:
+    """讀準備清單時的 OSError（原文帶完整路徑）：只寫檔名與原因（#694）。"""
+    workbook = build(tmp_path / "通用.xlsm", {OCT: Sheet([row(A, DAY)])})
+    batch = batch_folder(tmp_path)
+
+    def denied(path, **kwargs):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(openpyxl, "load_workbook", denied)
+    with pytest.raises(GenericBackfillError) as error:
+        run(tmp_path, workbook, batch)
+
+    assert str(error.value).startswith(f"讀不到準備清單：{LIST_NAME}（Permission denied）；")
+    assert str(tmp_path) not in str(error.value)
 
 
 def test_pasted_trade_dates_ignore_cancelled_rows_and_need_both_sides(tmp_path: Path) -> None:

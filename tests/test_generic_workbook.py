@@ -348,7 +348,8 @@ def test_vwap_prices_typed_by_hand_are_the_initial_price_and_its_percentages(tmp
 def test_next_day_open_prices_are_the_open_after_the_strike_date_and_its_percentages(tmp_path: Path) -> None:
     """明日開盤價（日股，ADR 0011、#598）：起單建檔算出 Strike date = 交易日之後標的市場的下一個營業日；核對條件取
     Strike date 之後第一份股價檔的「最新開盤價」當進場價，執行價／下限價／KO 價 = 股價檔原值 × 比例，各自 half-up 到
-    小數第 4 位（`check_terms.calculate`）。回填看 Strike date ≠ Trade date，表上期初定價寫開盤價也照寫四個價格。"""
+    小數第 4 位（`check_terms.calculate`）。回填看 Strike date ≠ Trade date，表上期初定價寫開盤價也照寫四個價格。
+    開盤價用 5 位小數（#694），分得出「原值 × 比例」（目前的規則）和「四捨五入後的進場價 × 比例」。"""
     thu, fri, mon = dt.date(2026, 10, 15), dt.date(2026, 10, 16), dt.date(2026, 10, 19)
     terms = ProductTerms(
         tdcc=A,
@@ -366,20 +367,19 @@ def test_next_day_open_prices_are_the_open_after_the_strike_date_and_its_percent
     trades = [TradeRow(thu, "JPY", Decimal(100000), "台北", Decimal("0.0199"))]
     quotes = {
         (fri, "DDD JT"): Quote(Decimal(1), Decimal(1)),  # 週五的檔是週四的價格：不用
-        (mon, "DDD JT"): Quote(Decimal("3500"), Decimal("3456.789")),  # 週一的檔：週五（Strike date）的開盤價
+        (mon, "DDD JT"): Quote(Decimal("3500"), Decimal("3456.78915")),  # 週一的檔：週五（Strike date）的開盤價
     }
     calculation = calculate(terms, trades, [fri, mon], quotes, set(), CONFIG.calendar)
     assert calculation.status == DONE and calculation.price_date == mon
     assert calculation.prices == (
         UnderlyingPrice(
-            1,
-            "DDD JT",
-            Decimal("3456.789"),
-            Decimal("3456.789") * Decimal("0.8"),
-            Decimal("2246.9129"),
-            Decimal("3456.789"),
+            1, "DDD JT", Decimal("3456.7892"), Decimal("2765.4313"), Decimal("2246.9129"), Decimal("3456.7892")
         ),
-    ), "3456.789 × 80% = 2765.4312；× 65% = 2246.91285 → 2246.9129"
+    ), "進場價 3456.78915 → 3456.7892；原值 × 80% = 2765.43132 → 2765.4313；× 65% = 2246.9129475 → 2246.9129"
+    rounded = derived_prices(Decimal("3456.7892"), Decimal(80), Decimal(65), Decimal(100), "EKI")
+    assert rounded == (Decimal("2765.4314"), Decimal("2246.9130"), Decimal("3456.7892")), (
+        "若用四捨五入後的進場價 × 比例，執行價與下限價都會多 0.0001：這個測試分得出兩種算法"
+    )
     found = FillValues(ISIN, {n: {1: DAY_1, 6: DAY_6}.get(n) for n in range(1, 13)}, calculation.prices, fri)
     month = "ELN待建檔_202610"
     jp = row(
@@ -393,11 +393,11 @@ def test_next_day_open_prices_are_the_open_after_the_strike_date_and_its_percent
     assert receipt.lines[0].reasons == () and receipt.lines[0].filled == 13 + 4
     out = table(path, month)[0]
     assert [out[f"UL_1_{p}"] for p in ("進場價", "執行價", "下限價", "KO價")] == [
-        3456.789,
-        2765.4312,
+        3456.7892,
+        2765.4313,
         2246.9129,
-        3456.789,
-    ]
+        3456.7892,
+    ], "回填照核對條件算的值寫（股價檔原值 × 比例），不是四捨五入後的進場價 × 比例"
 
 
 def test_dates_reuse_a_date_style_and_merged_cells_are_split(tmp_path: Path) -> None:
@@ -582,6 +582,7 @@ def test_the_main_window_takes_the_batch_from_the_folder_and_its_dates_from_the_
     assert receipt.notes == (
         f"這批有 1 檔無法確認交易日（交易明細和起單建檔要都有、而且相同），沒有回填：{C}（資料庫沒有這檔）",
     )
+    assert receipt.unconfirmed == ((C, "資料庫沒有這檔"),), "結果表另列一列（#694）"
     out = table(path, DEC)
     assert [r["ISIN Code"] for r in out] == [None, ISIN, ISIN], "其他日期那列不動"
     assert members(path)["xl/vbaProject.bin"] == VBA

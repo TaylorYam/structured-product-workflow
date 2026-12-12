@@ -5,7 +5,8 @@
 `backfill_workbook`：回填值的來源（`ValueSource`）與這批「TDCC → 交易日」都由呼叫端傳入，這裡不問作業人員日期。
 
 - 交易日：每檔要交易明細的交易日（每一列）和起單建檔的 Trade date 一致，才用這個日期（`agree_trade_dates`，兩個視窗
-  共用）；有任何一檔不同，整份不寫、列出是哪幾檔與兩邊各是哪天；缺其中一邊的檔不回填、列在說明，其他照做。
+  共用）。有任何一檔兩邊不同：整份不寫、列出是哪幾檔與兩邊各是哪天。缺其中一邊的檔：這檔不回填，列在完成訊息
+  （`notes`）與結果表（`GenericReceipt.unconfirmed`，標成問題），其他檔照做；這批每一檔都缺時才報錯、整份不寫。
   正式視窗兩邊都取資料庫（`workflow.trade_row`、`workflow.product.trade_date`），備援視窗取批次資料夾存下來的貼上內容。
 - 找分頁：這批交易日的年月 → `ELN待建檔_yyyymm`；跨月時每張都處理，缺任何一張整份不寫。其他分頁不讀也不動。
 - 表頭：分頁前 `header_search_rows` 列裡同時有 `TDCC Code`（參考條件表格式的 `key_column`）與 `交易日期` 的那一列，
@@ -84,6 +85,9 @@ if TYPE_CHECKING:
 SHEET_PREFIX = "ELN待建檔_"
 TRADE_DATE = "交易日期"  # 選列用的欄（程式不寫它）
 
+# 這批每檔（依順序）→ (起單建檔的 Trade date, 交易明細每一列的交易日)，或缺其中一邊時無法確認的原因
+TradeDateSides = Mapping[str, tuple[dt.date, Iterable[dt.date]] | str]
+
 _MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 _PKG = "{http://schemas.openxmlformats.org/package/2006/relationships}"
@@ -119,9 +123,10 @@ def backfill_workbook_from_database(
 ) -> GenericReceipt:
     """正式視窗（#691）：這批每檔的交易日取資料庫，回填值取資料庫（`DatabaseValues`）。交易日要交易明細的交易日
     （`workflow.trade_row`）和起單建檔的 Trade date（`workflow.product.trade_date`）兩邊一致（`agreed_trade_dates`）。"""
-    batch, notes = agreed_trade_dates(tdccs, read_many(conn, tdccs), stored_trades(conn, tdccs))
+    sides = _database_sides(tdccs, read_many(conn, tdccs), stored_trades(conn, tdccs))
+    batch, notes = agree_trade_dates(sides)
     receipt = backfill_workbook(DatabaseValues(conn), path, batch, fmt)
-    return replace(receipt, notes=(*notes, *receipt.notes))
+    return replace(receipt, notes=(*notes, *receipt.notes), unconfirmed=unconfirmed_trade_dates(sides))
 
 
 def agreed_trade_dates(
@@ -132,6 +137,13 @@ def agreed_trade_dates(
     - 有任何一檔兩邊不同（或交易明細的列之間不同）：丟 `GenericBackfillError`，整份不寫。
     - 缺其中一邊（資料庫沒有這檔、Trade date 空白、還沒有交易明細）：無法確認，這檔不回填，列在說明；
       每一檔都缺時丟錯。"""
+    return agree_trade_dates(_database_sides(tdccs, stored, trades))
+
+
+def _database_sides(
+    tdccs: Sequence[str], stored: Mapping[str, Stored], trades: Mapping[str, Sequence[TradeRow]]
+) -> TradeDateSides:
+    """這批每檔（依順序）→ (資料庫起單建檔的 Trade date, 交易明細每一列的交易日)，或缺其中一邊時的原因。"""
     found: dict[str, tuple[dt.date, Iterable[dt.date]] | str] = {}
     for tdcc in dict.fromkeys(tdccs):
         product = stored.get(tdcc)
@@ -151,12 +163,10 @@ def agreed_trade_dates(
             found[tdcc] = f"沒有{lacks}"
         else:
             found[tdcc] = (order_day, trade_days)
-    return agree_trade_dates(found)
+    return found
 
 
-def agree_trade_dates(
-    found: Mapping[str, tuple[dt.date, Iterable[dt.date]] | str],
-) -> tuple[dict[str, dt.date], tuple[str, ...]]:
+def agree_trade_dates(found: TradeDateSides) -> tuple[dict[str, dt.date], tuple[str, ...]]:
     """這批每一檔（依順序）→ (起單建檔的 Trade date, 交易明細每一列的交易日)，或缺其中一邊時無法確認的原因：
     兩邊相同的那個日期，以及給作業人員看的說明。正式視窗（`agreed_trade_dates`，資料庫）與備援視窗
     （`backup_source.pasted_trade_dates`，批次資料夾存下來的貼上內容，#690）共用這一段判斷。
@@ -194,6 +204,12 @@ def agree_trade_dates(
         else ()
     )
     return agreed, notes
+
+
+def unconfirmed_trade_dates(found: TradeDateSides) -> tuple[tuple[str, str], ...]:
+    """缺其中一邊、無法確認交易日而沒有回填的檔：(TDCC, 原因)，依順序；放進 `GenericReceipt.unconfirmed`，
+    結果表各列一列、標成問題（#694）。只是列出來，哪幾檔回填不變（`agree_trade_dates`）。"""
+    return tuple((tdcc, why) for tdcc, why in found.items() if isinstance(why, str))
 
 
 def backfill_workbook(

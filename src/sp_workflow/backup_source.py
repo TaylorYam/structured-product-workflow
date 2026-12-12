@@ -48,7 +48,7 @@ import datetime as dt
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from fcn_checker.condition_source import ConditionSource
 from fcn_checker.orders.reference import Table
@@ -69,7 +69,7 @@ from sp_workflow.check_terms import (
 from sp_workflow.credit_ratings import RatingRows
 from sp_workflow.file_tools import sha256_file
 from sp_workflow.generic_backfill import GenericBackfillError, GenericReceipt, ResultFileValues, backfill
-from sp_workflow.generic_workbook import agree_trade_dates, backfill_workbook
+from sp_workflow.generic_workbook import TradeDateSides, agree_trade_dates, backfill_workbook, unconfirmed_trade_dates
 from sp_workflow.import_config import ImportConfig, ImportConfigError, load_import_config
 from sp_workflow.order_terms import NEXT_OPEN, NOT_FOUND, OrderRow, describe, is_next_open, orders_from
 from sp_workflow.preparation import LIST_NAME
@@ -170,15 +170,31 @@ def _stored(row: OrderRow, pasted: Pasted, prices: PriceFolder, config: ImportCo
 
 def _trades(tdcc: str, pasted: Pasted) -> list[TradeRow] | str:
     """貼上的交易明細裡這檔的交易列（取消的不算，同每日匯入）；沒有或有問題時回傳原因。"""
+    found = _pasted_trades(tdcc, pasted)
+    if isinstance(found, _NoTrades):
+        return f"{found.why}；{FIX_PASTE}" if found.blocked else f"{found.why}，不核對"
+    return [TradeRow(*(trade[column] for column in CHECK_TRADE_COLUMNS)) for trade in found]
+
+
+class _NoTrades(NamedTuple):
+    """貼上的交易明細沒有這檔能用的列：原因，以及是不是這檔的列有問題（`blocked`；否則是沒有這檔或都已取消）。"""
+
+    why: str
+    blocked: bool
+
+
+def _pasted_trades(tdcc: str, pasted: Pasted) -> list[dict[str, Any]] | _NoTrades:
+    """貼上的交易明細裡這檔的列（取消的不算，同每日匯入）；核對（`_trades`）與回填通用的交易日（`_pasted_trade_days`）
+    共用，兩邊各自在原因後面接自己的說法。"""
     daily = pasted.daily
     blocked = [line.detail for line in daily.blocked if line.tdcc == tdcc]
     if blocked:
-        return f"貼上的「{TRADES}」這檔有問題：{'；'.join(blocked)}；{FIX_PASTE}"
+        return _NoTrades(f"貼上的「{TRADES}」這檔有問題：{'；'.join(blocked)}", blocked=True)
     found = daily.trades.get(tdcc)
     if not found:
         why = "這檔的列都已取消" if daily.fcn_tdccs.get(tdcc) is False else "沒有這檔"
-        return f"貼上的「{TRADES}」{why}，不核對"
-    return [TradeRow(*(trade[column] for column in CHECK_TRADE_COLUMNS)) for trade in found]
+        return _NoTrades(f"貼上的「{TRADES}」{why}", blocked=False)
+    return found
 
 
 _Prices = tuple[list[dt.date], dict[tuple[dt.date, str], Quote]]
@@ -350,7 +366,7 @@ def fill_generic_workbook(workbook: Path, batch: Path, result: Path, paths: Conf
     try:
         tdccs = batch_tdccs(batch)
     except ReturnError as exc:
-        why = str(exc).replace(str(batch / LIST_NAME), LIST_NAME)  # 只寫檔名，不印完整路徑
+        why = exc.brief or f"讀不了準備清單 {LIST_NAME}"  # 只寫檔名，不印完整路徑（`ReturnError.brief`）
         raise GenericBackfillError(f"{why}；這批的 TDCC 從批次資料夾的準備清單找，整份不寫") from exc
     if not tdccs:
         raise GenericBackfillError("批次資料夾的準備清單沒有 TDCC，不知道這批是哪幾檔，整份不寫")
@@ -369,10 +385,11 @@ def fill_generic_workbook(workbook: Path, batch: Path, result: Path, paths: Conf
         why = exc.strerror or type(exc).__name__
         name = Path(exc.filename).name if exc.filename else trade_file.name
         raise GenericBackfillError(f"讀不到 {name}（{why}），整份不寫") from exc
-    dates, notes = pasted_trade_dates(tdccs, pasted, config)
+    sides = _pasted_sides(tdccs, pasted, config)
+    dates, notes = agree_trade_dates(sides)
     values = ResultFileValues(result, fmt, later_strikes(pasted.orders, order_file, config))
     receipt = backfill_workbook(values, workbook, dates, fmt)
-    return replace(receipt, notes=(*notes, *receipt.notes))
+    return replace(receipt, notes=(*notes, *receipt.notes), unconfirmed=unconfirmed_trade_dates(sides))
 
 
 def pasted_trade_dates(
@@ -385,6 +402,12 @@ def pasted_trade_dates(
     - 有任何一檔兩邊不同：丟 `GenericBackfillError`，整份不寫。
     - 缺其中一邊（貼上的內容沒有這檔、這檔的列都已取消、Trade date 空白、這檔的列有問題）：這檔不回填，列在說明；
       每一檔都缺時丟錯。"""
+    return agree_trade_dates(_pasted_sides(tdccs, pasted, config))
+
+
+def _pasted_sides(tdccs: Sequence[str], pasted: Pasted, config: ImportConfig) -> TradeDateSides:
+    """這批每檔（依順序）→ (起單建檔的 Trade date, 交易明細每一列的交易日)，或缺其中一邊時的原因
+    （`generic_workbook.agree_trade_dates` 的輸入）。"""
     codes = tuple(dict.fromkeys(tdccs))
     orders = orders_from(codes, pasted.orders, pasted.order_file, config.issuer_prefixes, config.calendar)
     found: dict[str, tuple[dt.date, list[dt.date]] | str] = {}
@@ -404,18 +427,14 @@ def pasted_trade_dates(
             found[row.tdcc] = "；".join(lacks)
         else:
             found[row.tdcc] = (order_day, trade_days)
-    return agree_trade_dates(found)
+    return found
 
 
 def _pasted_trade_days(tdcc: str, pasted: Pasted) -> list[dt.date] | str:
     """貼上的交易明細裡這檔每一列（取消的不算）的交易日；沒有或有問題時回傳原因。"""
-    daily = pasted.daily
-    blocked = [line.detail for line in daily.blocked if line.tdcc == tdcc]
-    if blocked:
-        return f"貼上的「{TRADES}」這檔有問題：{'；'.join(blocked)}"
-    rows = daily.trades.get(tdcc)
-    if not rows:
-        return f"貼上的「{TRADES}」{'這檔的列都已取消' if daily.fcn_tdccs.get(tdcc) is False else '沒有這檔'}"
+    rows = _pasted_trades(tdcc, pasted)
+    if isinstance(rows, _NoTrades):
+        return rows.why
     days = [day for row in rows if (day := _day(row.get("trade_date"))) is not None]
     if len(days) != len(rows):
         return f"貼上的「{TRADES}」這檔有交易日期空白或看不懂的列"

@@ -78,7 +78,14 @@ class _ErrorLine(NamedTuple):
 
 
 class ReturnError(OperatorError):
-    """整批無法放回（核對結果檔或準備清單有問題）；訊息是給作業人員看的中文。"""
+    """整批無法放回（核對結果檔或準備清單有問題）；訊息是給作業人員看的中文。
+
+    `brief` 是同一件事、只寫檔名不寫完整路徑的說法（備援視窗的回填通用用，#694）；讀準備清單（`batch_tdccs`）的
+    每個錯誤都有，其他是 None。"""
+
+    def __init__(self, message: str, brief: str | None = None) -> None:
+        super().__init__(message)
+        self.brief = brief
 
 
 @dataclass(frozen=True)
@@ -156,14 +163,15 @@ def batch_tdccs(batch_dir: Path) -> list[str]:
 def _read_preparation_list(path: Path) -> tuple[dict[str, dict[DocKind, _Prepared]], set[str]]:
     """準備清單上已準備的商品（兩種文件都在），以及準備時跳過的 TDCC。"""
     if not path.is_file():
-        raise ReturnError(f"批次資料夾裡找不到準備清單：{path}")
+        raise ReturnError(f"批次資料夾裡找不到準備清單：{path}", f"批次資料夾裡找不到準備清單：{path.name}")
     rows = _read_rows(path, None, "準備清單")
     if not rows:
-        raise ReturnError(f"準備清單是空的：{path}")
+        raise ReturnError(f"準備清單是空的：{path}", f"準備清單是空的：{path.name}")
     header = [str(h) if h is not None else "" for h in rows[0]]
     missing = [c for c in _PREP_COLUMNS if c not in header]
     if missing:
-        raise ReturnError(f"準備清單少了欄：{'、'.join(missing)}（{path}）")
+        lacks = f"準備清單少了欄：{'、'.join(missing)}"
+        raise ReturnError(f"{lacks}（{path}）", f"{lacks}（{path.name}）")
     prepared: dict[str, dict[DocKind, _Prepared]] = {}
     skipped: set[str] = set()
     for row_number, row in enumerate(rows[1:], start=2):
@@ -175,9 +183,11 @@ def _read_preparation_list(path: Path) -> tuple[dict[str, dict[DocKind, _Prepare
         try:
             kind = DocKind(record["種類"])
         except ValueError:
-            raise ReturnError(f"準備清單第 {row_number} 列的種類看不懂：{record['種類']}（{path}）") from None
+            wrong = f"準備清單第 {row_number} 列的種類看不懂：{record['種類']}"
+            raise ReturnError(f"{wrong}（{path}）", f"{wrong}（{path.name}）") from None
         if not all(record[c] for c in ("商品資料夾", "輸出檔名", "SHA-256")):
-            raise ReturnError(f"準備清單第 {row_number} 列缺少商品資料夾、輸出檔名或 SHA-256（{path}）")
+            lacks = f"準備清單第 {row_number} 列缺少商品資料夾、輸出檔名或 SHA-256"
+            raise ReturnError(f"{lacks}（{path}）", f"{lacks}（{path.name}）")
         prepared.setdefault(tdcc, {})[kind] = _Prepared(
             kind, Path(str(record["商品資料夾"])), str(record["輸出檔名"]), str(record["SHA-256"])
         )
@@ -267,11 +277,14 @@ def _read_sheets(path: Path, sheets: tuple[str | None, ...], label: str) -> list
     try:
         wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
     except Exception as exc:  # openpyxl 對壞檔丟出的例外型別不固定
-        raise ReturnError(f"讀不到{label}：{path}（{exc}）") from None
+        # 只寫檔名時不接例外原文（OSError 的原文帶完整路徑）：OSError 寫原因，其他寫例外型別
+        why = (exc.strerror if isinstance(exc, OSError) else None) or type(exc).__name__
+        raise ReturnError(f"讀不到{label}：{path}（{exc}）", f"讀不到{label}：{path.name}（{why}）") from None
     try:
         for sheet in sheets:
             if sheet is not None and sheet not in wb.sheetnames:
-                raise ReturnError(f"{label}裡找不到「{sheet}」工作表：{path}")
+                found = f"{label}裡找不到「{sheet}」工作表"
+                raise ReturnError(f"{found}：{path}", f"{found}：{path.name}")
         return [list((wb[s] if s else wb.worksheets[0]).iter_rows(values_only=True)) for s in sheets]
     finally:
         wb.close()

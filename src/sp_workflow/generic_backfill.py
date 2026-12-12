@@ -106,14 +106,16 @@ class GenericLine:
 
 @dataclass(frozen=True)
 class GenericReceipt:
-    """回填結果。直接寫回通用工作簿（#691，`generic_workbook`）時另外記用了哪幾張分頁、哪幾個交易日與給作業人員看的補充說明；
-    回補格式另存（#364）時這三個是空的。"""
+    """回填結果。直接寫回通用工作簿（#691，`generic_workbook`）時另外記用了哪幾張分頁、哪幾個交易日、給作業人員看的補充說明，
+    以及缺其中一邊、無法確認交易日而沒有回填的檔（`unconfirmed`：(TDCC, 原因)，結果表另列、標成問題，#694）；
+    回補格式另存（#364）時這四個是空的。"""
 
     path: Path
     lines: tuple[GenericLine, ...]
     sheets: tuple[str, ...] = ()
     trade_dates: tuple[dt.date, ...] = ()
     notes: tuple[str, ...] = ()
+    unconfirmed: tuple[tuple[str, str], ...] = ()
 
     @property
     def cells(self) -> int:
@@ -130,7 +132,7 @@ class GenericReceipt:
 
     @property
     def with_overwrites(self) -> int:
-        """有比價日「-」改成來源日期的列（#418）。"""
+        """有覆寫格子的列：比價日「-」改成來源日期（#418），或表上的公式改成來源的值（#691）。"""
         return sum(bool(line.overwritten) for line in self.lines)
 
 
