@@ -441,7 +441,7 @@ def _recalculate(
     `recalculate_corrected`。"""
     products = [terms_of(s.tdcc, s.columns) for s in found]
     keys = [p.tdcc for p in products]
-    trades = _trades(conn, keys)
+    trades = stored_trades(conn, keys)
     price_dates = [d for (d,) in conn.execute("SELECT DISTINCT price_date FROM workflow.price_import ORDER BY 1")]
     quotes = _quotes(conn, products, price_dates)
     released = _released(conn, keys)
@@ -555,7 +555,8 @@ def terms_of(tdcc: str, values: Mapping[str, Any]) -> ProductTerms:
     )
 
 
-def _trades(conn: psycopg.Connection, tdccs: Sequence[str]) -> dict[str, list[TradeRow]]:
+def stored_trades(conn: psycopg.Connection, tdccs: Sequence[str]) -> dict[str, list[TradeRow]]:
+    """資料庫裡這幾檔的交易明細列（依 TDCC、貼上順序）；沒有交易明細的檔不在結果裡。回填通用比對交易日也用（#691）。"""
     found: dict[str, list[TradeRow]] = {}
     for tdcc, *values in conn.execute(
         f"SELECT tdcc, {', '.join(CHECK_TRADE_COLUMNS)} FROM workflow.trade_row WHERE tdcc = ANY(%s) ORDER BY tdcc, row_seq",

@@ -1,7 +1,8 @@
-"""合成的 ELN 通用工作簿（#691）：直接用 XML 組出 `.xlsm`，有 VBA 部件、公式（含共用公式）、外部連結、圖形、表單控制項、
-註解、定義名稱、calcChain，以及多張 `ELN待建檔_yyyymm` 分頁。商品、TDCC、價格與日期全部虛構。
+"""合成的 ELN 通用工作簿（#691）：直接用 XML 組出 `.xlsm`，有 VBA 部件、公式（一般、共用公式、陣列公式）、外部連結、
+圖形、表單控制項、註解、定義名稱、calcChain（每個公式格一筆），以及多張 `ELN待建檔_yyyymm` 分頁。商品、TDCC、價格與日期
+全部虛構。
 
-一列是 {欄名: 值}；值是文字、數字、日期，或 `F`（公式與上次算出來的值）。表頭列、欄的順序可以換（測試「表頭往下移」
+一列是 {欄名: 值}；值是文字、數字、日期，或 `F`（公式與上次算出來的值）、`Shared`（共用公式的主格或子格）、`Array`。表頭列、欄的順序可以換（測試「表頭往下移」
 「欄位順序打亂」）。資料列沒值的欄寫成有樣式的空白格（像真的工作簿那樣先拉好格式）。
 """
 
@@ -41,6 +42,25 @@ class F:
     cached: Any = None
 
 
+@dataclass(frozen=True)
+class Shared:
+    """共用公式（shared formula）的格子：主格有 `formula` 與 `ref`（整組的範圍），子格只有 `si`。"""
+
+    si: int
+    cached: Any = None
+    formula: str | None = None
+    ref: str | None = None
+
+
+@dataclass(frozen=True)
+class Array:
+    """陣列公式的主格（`ref` 是整個陣列的範圍；範圍內其他格只有值）。"""
+
+    formula: str
+    ref: str
+    cached: Any = None
+
+
 @dataclass
 class Sheet:
     rows: list[dict[str, Any]]
@@ -49,8 +69,8 @@ class Sheet:
     merges: list[str] = field(default_factory=list)
 
 
-def row(tdcc: str, day: dt.date | str, **cells: Any) -> dict[str, Any]:
-    """一列待建檔：ISIN、比價日空白，兩檔標的、收盤價（價格已填）。`day` 是交易日期（日期或文字）。"""
+def row(tdcc: str, day: dt.date | str | int, **cells: Any) -> dict[str, Any]:
+    """一列待建檔：ISIN、比價日空白，兩檔標的、收盤價（價格已填）。`day` 是交易日期（日期、文字或數字 20261211）。"""
     out: dict[str, Any] = {
         "TS/IIS完成檢核": F('IF(E3="","待檢核","V")', "待檢核"),
         "交易日期": day,
@@ -99,6 +119,15 @@ class _Strings:
 def _cell(ref: str, value: Any, strings: _Strings, formulas: list[str]) -> str:
     if value is None:
         return f'<c r="{ref}" s="{BLANK_STYLE}"/>'
+    if isinstance(value, Shared):
+        formulas.append(ref)
+        shown = "" if value.cached is None else f"<v>{value.cached}</v>"
+        if value.formula is None:
+            return f'<c r="{ref}"><f t="shared" si="{value.si}"/>{shown}</c>'
+        return f'<c r="{ref}"><f t="shared" ref="{value.ref}" si="{value.si}">{escape(value.formula)}</f>{shown}</c>'
+    if isinstance(value, Array):
+        formulas.append(ref)
+        return f'<c r="{ref}"><f t="array" ref="{value.ref}">{escape(value.formula)}</f><v>{value.cached}</v></c>'
     if isinstance(value, F):
         formulas.append(ref)
         cached = value.cached
@@ -338,3 +367,8 @@ def row_xml(path: Path, name: str) -> dict[int, str]:
 
     xml = members(path)[sheet_part(path, name)].decode()
     return {int(m.group(1)): m.group(0) for m in re.finditer(r'<row r="(\d+)"[^>]*?(?:/>|>.*?</row>)', xml, re.S)}
+
+
+def column(header: str) -> str:
+    """欄名 → 標準欄序（`HEADERS`）時的欄位字母。"""
+    return get_column_letter(HEADERS.index(header) + 1)

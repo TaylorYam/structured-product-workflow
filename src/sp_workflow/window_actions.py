@@ -16,7 +16,7 @@ transaction（出錯整段不寫、原因放在結果裡），有改到才比價
 transaction 的範圍（#205）：每日匯入、回補股價、歷史收盤價、起單資料匯入、舊商品補資料、其他商品回補（#303）與準備、
 放回、建草稿的步驟紀錄整批一個；進度頁的登記已寄出（含批次）、顧客贖回一檔一個（`_each`），寫不進去只影響那一檔、之前寫好的保留。
 回填通用（#364）只讀資料庫，寫的是作業人員選的 Excel；直接寫回 ELN 通用工作簿（#691）時這批的 TDCC 取批次資料夾的準備清單、
-交易日取資料庫裡它們的交易日（`generic_workbook.backfill_workbook_from_database`）。
+交易日取資料庫（交易明細和起單建檔要一致，`generic_workbook.backfill_workbook_from_database`）。
 這裡不自己寫 SQL：要判斷進度、查已寄出過的，問 `progress`、`step_records`。
 """
 
@@ -573,8 +573,8 @@ def fill_generic(settings: ConnectionSettings, source: Path, target: Path, paths
 def fill_generic_workbook(
     settings: ConnectionSettings, workbook: Path, batch: Path, paths: ConfigPaths
 ) -> GenericReceipt:
-    """回填通用直接寫回 ELN 通用工作簿（#691）：這批是批次資料夾準備清單上的 TDCC，交易日取資料庫裡它們的交易日，
-    回填值取資料庫；寫回原檔。讀不到參考條件表格式或準備清單時整份不寫。只讀資料庫。"""
+    """回填通用直接寫回 ELN 通用工作簿（#691）：這批是批次資料夾準備清單上的 TDCC，每檔的交易日取資料庫
+    （交易明細和起單建檔要一致），回填值取資料庫；寫回原檔。讀不到參考條件表格式或準備清單時整份不寫。只讀資料庫。"""
     fmt = _generic_format(paths)
     try:
         tdccs = batch_tdccs(batch)

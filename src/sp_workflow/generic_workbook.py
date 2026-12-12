@@ -1,25 +1,29 @@
-"""回填通用直接寫回 ELN 通用工作簿（#691）：依這批的交易日找當月 `ELN待建檔_yyyymm` 分頁，以「交易日期＋TDCC Code」
+"""回填通用直接寫回 ELN 通用工作簿（#691）：依這批每檔的交易日找當月 `ELN待建檔_yyyymm` 分頁，以「交易日期＋TDCC Code」
 交叉比對找出這批的列，用 `generic_backfill` 的每格決策回填，安全寫回原檔（`.xlsm`／`.xlsx`）。
 
 正式視窗（`backfill_workbook_from_database`）與之後的備援視窗（#690）共用 `backfill_workbook`：回填值的來源
-（`ValueSource`）、這批的 TDCC 與交易日都由呼叫端傳入，這裡不問作業人員日期。
+（`ValueSource`）與這批「TDCC → 交易日」都由呼叫端傳入，這裡不問作業人員日期。
 
-- 找分頁：這批每個交易日的年月 → `ELN待建檔_yyyymm`；跨月時每張都處理，缺任何一張整份不寫。其他分頁不讀也不動。
+- 交易日（正式視窗）：每檔要交易明細的交易日（`workflow.trade_row`，每一列）和起單建檔的 Trade date
+  （`workflow.product.trade_date`）一致，才用這個日期；有任何一檔不同或缺其中一邊，整份不寫、列出是哪幾檔。
+- 找分頁：這批交易日的年月 → `ELN待建檔_yyyymm`；跨月時每張都處理，缺任何一張整份不寫。其他分頁不讀也不動。
 - 表頭：分頁前 `header_search_rows` 列裡同時有 `TDCC Code`（參考條件表格式的 `key_column`）與 `交易日期` 的那一列，
   不假設在第幾列；表頭以上的列不動。欄位只依欄名對（參考條件表格式的欄名，`generic_backfill.find_columns`），
   不看欄位字母或位置；缺回填要用的欄整份不寫。
-- 選列：`交易日期`（日期格或文字，例：2026/12/11、2026-12-11、20261211）是這批交易日之一、而且 `TDCC Code` 是這批的列。
-  同一個交易日期＋TDCC 有好幾列（同一張或不同分頁）時都不填，原因寫出來；這批的 TDCC 找不到列時列在 `notes`。
-- 每格：`generic_backfill.fill_row`，規則不另訂。唯一的限制：表上是公式的格子不寫（保留公式，原因寫出來）——
-  改掉公式會弄壞共用公式（shared formula）與 calcChain，Excel 開檔時會要求修復。
+- 選列：`TDCC Code` 是這批的一檔、`交易日期`（日期格、文字或數字，例：2026/12/11、2026-12-11、20261211）是那一檔
+  自己的交易日。同一個交易日期＋TDCC 有好幾列（同一張或不同分頁）時都不填，原因寫出來；這批的 TDCC 找不到列、
+  交易日期是這批交易日但 TDCC 不是這批那天的列，都列在 `notes`。
+- 每格：`generic_backfill.fill_row`，規則不另訂。表上是公式的格子照樣寫成值（使用者決定，#691），覆寫的格子另外列出。
+  共用公式（shared formula）的格子被覆寫時，同一組其他格展開成各自的公式（依位置平移參照），其他列的公式不變；
+  有公式被覆寫時拿掉 calcChain（Excel 開檔時自己重建），Excel 才不會要求修復。陣列公式的範圍內不寫，整份不寫。
 
 安全寫回（不用 openpyxl 存整份、不用 Excel COM）：
 - 只讀 zip 裡的 workbook、關聯檔、sharedStrings、styles 與要處理的分頁 XML；回填值直接改進分頁 XML 裡那幾個 `<c>`
   （文字寫成 inline string，不動 sharedStrings；數字、日期寫 `<v>`；樣式沿用格子原本的 `s`，日期格不是日期格式時沿用
   同一欄、再來是這張表其他日期格的樣式，都沒有才在 styles 加一個「原樣式＋短日期」的格式）。拆開的合併儲存格同時
   從 `<mergeCells>` 拿掉。workbook.xml 的 `calcPr` 加 `fullCalcOnLoad="1"`，Excel 開檔時重算引用回填格的公式。
-- 其他 zip 成員（VBA、其他分頁、外部連結、圖形、表單控制項、註解、定義名稱、calcChain…）內容逐位元組保留，
-  順序與壓縮方式不變。
+- 其他 zip 成員（VBA、其他分頁、外部連結、圖形、表單控制項、註解、定義名稱…）內容逐位元組保留，順序與壓縮方式不變；
+  只有公式被覆寫時，calcChain 連同它在 workbook 關聯檔與 `[Content_Types].xml` 的登記一起拿掉。
 - 先寫到同資料夾的暫存檔，重開檢查（zip 完整、成員與順序相同、沒改的成員內容相同、改過的 XML 讀得了、寫的格子讀回來
   是要寫的值），再確認原檔在這段期間沒被改過，才用 `os.replace` 取代原檔；任何一步失敗原檔不動、暫存檔刪掉。
   不另留備份：只填空白格（價格欄覆寫照原規則），結果表逐檔列出回填格數與原因。
@@ -39,15 +43,16 @@ import re
 import tempfile
 import zipfile
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from xml.etree import ElementTree as ET
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, unescape
 
 import openpyxl
+from openpyxl.formula.translate import Translator
 from openpyxl.styles.numbers import BUILTIN_FORMATS, is_date_format
 from openpyxl.utils import column_index_from_string, get_column_letter
 from openpyxl.utils.datetime import CALENDAR_MAC_1904, CALENDAR_WINDOWS_1900, from_excel, to_excel
@@ -56,6 +61,7 @@ from openpyxl.worksheet.worksheet import Worksheet
 
 from fcn_checker.orders.reference import normalize_cell
 from fcn_checker.result_file import FALLBACK_DATE_FORMAT
+from sp_workflow.check_terms import TradeRow, stored_trades
 from sp_workflow.generic_backfill import (
     DatabaseValues,
     GenericBackfillError,
@@ -67,7 +73,7 @@ from sp_workflow.generic_backfill import (
     fill_row,
     find_columns,
 )
-from sp_workflow.product_store import read_many
+from sp_workflow.product_store import Stored, read_many
 
 if TYPE_CHECKING:
     import psycopg
@@ -84,6 +90,7 @@ _EAST_ASIAN_DATES = frozenset((*range(27, 37), *range(50, 59)))  # 中日韓語�
 _SHORT_DATE = 14  # 內建短日期格式（styles 沒有可沿用的日期格式時用）
 _TEXT_DATE = re.compile(r"(\d{4})\s*[/\-.年]\s*(\d{1,2})\s*[/\-.月]\s*(\d{1,2})\s*日?(?:\s.*)?")
 _PACKED_DATE = re.compile(r"(\d{4})(\d{2})(\d{2})")
+_MAX_SERIAL = 2958466  # Excel 日期序號上限（9999-12-31 的下一天）
 
 
 class WorkbookLockedError(GenericBackfillError):
@@ -109,52 +116,91 @@ def has_month_sheets(path: Path) -> bool:
 def backfill_workbook_from_database(
     conn: psycopg.Connection, path: Path, tdccs: Sequence[str], fmt: ReferenceFormat
 ) -> GenericReceipt:
-    """正式視窗（#691）：這批的交易日取資料庫裡這批 TDCC 的交易日（`trade_date`），回填值取資料庫（`DatabaseValues`）。
-    資料庫沒有這檔或沒有交易日的 TDCC 不算進交易日（列在 `notes`）；全部都沒有時整份不寫。"""
-    stored = read_many(conn, tdccs)
-    days: dict[str, dt.date] = {}
-    for tdcc in tdccs:
+    """正式視窗（#691）：這批每檔的交易日取資料庫，回填值取資料庫（`DatabaseValues`）。交易日要交易明細的交易日
+    （`workflow.trade_row`）和起單建檔的 Trade date（`workflow.product.trade_date`）兩邊一致（`agreed_trade_dates`）。"""
+    batch, notes = agreed_trade_dates(tdccs, read_many(conn, tdccs), stored_trades(conn, tdccs))
+    receipt = backfill_workbook(DatabaseValues(conn), path, batch, fmt)
+    return replace(receipt, notes=(*notes, *receipt.notes))
+
+
+def agreed_trade_dates(
+    tdccs: Sequence[str], stored: Mapping[str, Stored], trades: Mapping[str, Sequence[TradeRow]]
+) -> tuple[dict[str, dt.date], tuple[str, ...]]:
+    """這批每檔 → 交易明細每一列的交易日和起單建檔的 Trade date 都相同的那個日期，以及給作業人員看的說明。
+
+    - 有任何一檔兩邊不同（或交易明細的列之間不同）：丟 `GenericBackfillError`，整份不寫。
+    - 缺其中一邊（資料庫沒有這檔、Trade date 空白、還沒有交易明細）：無法確認，這檔不回填，列在說明；
+      每一檔都缺時丟錯。"""
+    agreed: dict[str, dt.date] = {}
+    differ: list[str] = []
+    missing: list[str] = []
+    for tdcc in dict.fromkeys(tdccs):
         found = stored.get(tdcc)
-        day = None if found is None else found.columns.get("trade_date")
-        if isinstance(day, dt.date):
-            days[tdcc] = day
-    if not days:
+        order_day = None if found is None else found.columns.get("trade_date")
+        trade_days = sorted({t.trade_date for t in trades.get(tdcc, ())})
+        if found is None:
+            missing.append(f"{tdcc}（資料庫沒有這檔）")
+        elif not isinstance(order_day, dt.date) or not trade_days:
+            lacks = "、".join(
+                what
+                for what, ok in (
+                    ("起單建檔的 Trade date", isinstance(order_day, dt.date)),
+                    ("交易明細", bool(trade_days)),
+                )
+                if not ok
+            )
+            missing.append(f"{tdcc}（沒有{lacks}）")
+        elif trade_days != [order_day]:
+            shown = "、".join(day.isoformat() for day in trade_days)
+            differ.append(f"{tdcc}（交易明細 {shown}，起單建檔 {order_day.isoformat()}）")
+        else:
+            agreed[tdcc] = order_day
+    if differ:
         raise GenericBackfillError(
-            f"這批 {len(tdccs)} 檔在資料庫都找不到交易日（還沒每日匯入或起單資料匯入？），不知道要回填哪幾天，整份不寫"
+            f"這批有 {len(differ)} 檔交易明細的交易日和起單建檔的 Trade date 不同：{'、'.join(differ)}。"
+            "整份不寫，請先更正後再按一次"
         )
-    receipt = backfill_workbook(DatabaseValues(conn), path, tdccs, set(days.values()), fmt)
-    missing = [tdcc for tdcc in tdccs if tdcc not in days]
+    if not agreed:
+        raise GenericBackfillError(
+            f"這批 {len(missing)} 檔都無法確認交易日（交易明細和起單建檔要都有、而且相同）：{'、'.join(missing)}。整份不寫"
+        )
     notes = (
-        (f"這批有 {len(missing)} 檔資料庫沒有這檔或沒有交易日，不算進這批的交易日：{'、'.join(missing)}",)
+        (
+            f"這批有 {len(missing)} 檔無法確認交易日（交易明細和起單建檔要都有、而且相同），沒有回填：{'、'.join(missing)}",
+        )
         if missing
         else ()
     )
-    return replace(receipt, notes=(*notes, *receipt.notes))
+    return agreed, notes
 
 
 def backfill_workbook(
     values: ValueSource,
     path: Path,
-    tdccs: Collection[str],
-    dates: Collection[dt.date],
+    batch: Mapping[str, dt.date],
     fmt: ReferenceFormat,
 ) -> GenericReceipt:
-    """回填 ELN 通用工作簿 `path`（原檔）裡 `交易日期` 是 `dates` 之一、`TDCC Code` 是 `tdccs` 之一的列，回填值取 `values`；
-    回傳每列的結果（依分頁、列的順序）。找不到分頁、表頭、缺欄、檔案被鎖住時丟 `GenericBackfillError`，什麼都不寫。"""
+    """回填 ELN 通用工作簿 `path`（原檔）裡 `TDCC Code` 是 `batch` 的一檔、`交易日期` 是那一檔的交易日（`batch` 的值）的列，
+    回填值取 `values`；回傳每列的結果（依分頁、列的順序）。找不到分頁、表頭、缺欄、檔案被鎖住時丟
+    `GenericBackfillError`，什麼都不寫。"""
     path = Path(path)
-    batch = {tdcc.strip() for tdcc in tdccs if tdcc and tdcc.strip()}
-    days = sorted(set(dates))
-    if not days:
-        raise GenericBackfillError("沒有這批的交易日，不知道要回填哪幾天，整份不寫")
+    batch = {tdcc.strip(): day for tdcc, day in batch.items() if tdcc and tdcc.strip()}
+    if not batch:
+        raise GenericBackfillError("沒有這批的 TDCC 與交易日，不知道要回填哪幾列，整份不寫")
+    days = sorted(set(batch.values()))
     _ensure_writable(path)
     raw = _read_bytes(path)
     package = _Package.load(path.name, raw)
     sheets = [_SheetPart.load(package, name, fmt) for name in _month_sheets(package, days)]
 
     groups: dict[tuple[dt.date, str], list[tuple[_SheetPart, int]]] = defaultdict(list)
+    others: list[tuple[_SheetPart, int]] = []  # 交易日期是這批的交易日、但 TDCC 不是這批那天的列
     for sheet in sheets:
-        for row, day, tdcc in sheet.batch_rows(set(days), batch):
-            groups[(day, tdcc)].append((sheet, row))
+        for row, day, tdcc in sheet.dated_rows(set(days)):
+            if batch.get(tdcc) == day:
+                groups[(day, tdcc)].append((sheet, row))
+            elif tdcc:
+                others.append((sheet, row))
     found = values.read(sorted({tdcc for (_, tdcc), hits in groups.items() if len(hits) == 1}))
 
     placed: list[tuple[int, int, GenericLine]] = []  # （分頁順序, 列號, 結果）
@@ -162,12 +208,11 @@ def backfill_workbook(
     for (day, tdcc), hits in groups.items():
         sheet, row = hits[0]
         if len(hits) > 1:
-            where = "、".join(f"「{s.name}」第 {r} 列" for s, r in hits)
             line = GenericLine(
                 tdcc,
                 sheet.product(row),
                 0,
-                (f"交易日期 {day.isoformat()}、TDCC {tdcc} 有 {len(hits)} 列（{where}），不回填",),
+                (f"交易日期 {day.isoformat()}、TDCC {tdcc} 有 {len(hits)} 列（{_places(hits)}），不回填",),
             )
         else:
             line = sheet.fill(row, tdcc, found.get(tdcc, values.missing), values.name, fmt)
@@ -175,14 +220,23 @@ def backfill_workbook(
     lines = tuple(line for _, _, line in sorted(placed, key=lambda p: (p[0], p[1])))
 
     notes = []
-    absent = sorted(batch - {tdcc for _, tdcc in groups})
+    absent = [tdcc for tdcc in sorted(batch) if (batch[tdcc], tdcc) not in groups]
     if absent:
-        notes.append(f"這批有 {len(absent)} 檔在通用工作簿找不到交易日期是這批交易日的列：{'、'.join(absent)}")
+        listed = "、".join(f"{tdcc}（{batch[tdcc].isoformat()}）" for tdcc in absent)
+        notes.append(f"這批有 {len(absent)} 檔在通用工作簿找不到交易日期＋TDCC 相符的列：{listed}")
+    if others:
+        notes.append(f"有 {len(others)} 列沒回填：交易日期是這批的交易日，但 TDCC 不是這批那天的（{_places(others)}）")
     if any(sheet.writes or sheet.unmerged for sheet in sheets):
         _save(path, raw, package, sheets)
     else:
         notes.append("沒有要寫的格子，通用工作簿沒有改")
     return GenericReceipt(path, lines, tuple(s.name for s in sheets), tuple(days), tuple(notes))
+
+
+def _places(hits: Sequence[tuple[_SheetPart, int]], shown: int = 10) -> str:
+    """「分頁」第 n 列、…（最多列 `shown` 個，其他寫「等」）。"""
+    listed = "、".join(f"「{sheet.name}」第 {row} 列" for sheet, row in hits[:shown])
+    return listed + ("等" if len(hits) > shown else "")
 
 
 # ---------- 檔案鎖定與讀檔 ----------
@@ -271,6 +325,7 @@ class _Package:
     styles: str | None
     date_styles: frozenset[int]
     changed: dict[str, bytes] = field(default_factory=dict)  # 要寫回的成員
+    removed: set[str] = field(default_factory=set)  # 拿掉的成員（公式被覆寫時的 calcChain）
     _date_xf: dict[int, int] = field(default_factory=dict)  # 原樣式 → 加上的日期樣式（styles 沒有可沿用的日期格式時）
 
     @classmethod
@@ -438,6 +493,7 @@ class _SheetPart:
     snapshot: Worksheet  # 只放這批的列，給 `fill_row` 用（openpyxl 的工作表，不存檔）
     writes: list[_Write] = field(default_factory=list)
     unmerged: set[str] = field(default_factory=set)
+    cleared_formulas: bool = False  # 寫回時有公式格被覆寫（`_patch_sheet` 設）
 
     @classmethod
     def load(cls, package: _Package, name: str, fmt: ReferenceFormat) -> _SheetPart:
@@ -454,22 +510,22 @@ class _SheetPart:
         columns = find_columns(snapshot, by_header, fmt)
         return cls(package, name, part, grid, header_row, by_header, columns, snapshot)
 
-    def batch_rows(self, days: set[dt.date], batch: set[str]) -> Iterable[tuple[int, dt.date, str]]:
-        """表頭以下 `交易日期` 是這批交易日、`TDCC Code` 是這批的列：(列號, 交易日, TDCC)，依列號。"""
+    def dated_rows(self, days: set[dt.date]) -> Iterable[tuple[int, dt.date, str]]:
+        """表頭以下 `交易日期` 是 `days` 之一的列：(列號, 交易日, TDCC)，依列號（TDCC 空白時是空字串）。"""
         date_column, key = self.by_header[TRADE_DATE][0], self.columns["product_code"]
         rows = sorted({r for r, _ in self.grid.cells if r > self.header_row})
         for r in rows:
-            tdcc = _text(self._value(r, key))
             day = _as_date(self._value(r, date_column), self.package.epoch)
-            if tdcc in batch and day in days:
-                yield r, day, tdcc
+            if day in days:
+                yield r, day, _text(self._value(r, key))
 
     def product(self, row: int) -> str:
         column = self.columns.get("product")
         return "" if column is None else _text(self._value(row, column))
 
     def fill(self, row: int, tdcc: str, found: Any, where: str, fmt: ReferenceFormat) -> GenericLine:
-        """以 `fill_row` 回填一列（先在 snapshot 上做），把改到的格子記成要寫的；公式格不寫（還原並寫原因）。"""
+        """以 `fill_row` 回填一列（先在 snapshot 上做），把改到的格子記成要寫的。表上是公式的格子也寫成值（#691 使用者決定），
+        另外列在 `overwritten`。"""
         sheet = self.snapshot
         watched = sorted(set(self.columns.values()))
         for column in watched:
@@ -485,26 +541,18 @@ class _SheetPart:
         headers = {cols[0]: header for header, cols in self.by_header.items()}
         line = fill_row(sheet, row, tdcc, self.columns, headers, found, where, fmt, FALLBACK_DATE_FORMAT)
         self.unmerged |= merged - {str(m) for m in sheet.merged_cells.ranges}
-        reverted, reasons = 0, list(line.reasons)
-        overwritten = list(line.overwritten)
+        formulas = []
         for column in watched:
             after = sheet.cell(row=row, column=column).value
-            old = before[column]
-            if type(after) is type(old) and after == old:
+            if type(after) is type(before[column]) and after == before[column]:
                 continue
             cell = self.grid.cells.get((row, column))
             if cell is not None and cell.formula:
-                header = headers[column]
-                reasons.append(
-                    f"{header} 表上是公式（目前是 {_shown(normalize_cell(old))}）、{where}是 {_shown(after)}，保留公式"
-                )
-                overwritten = [o for o in overwritten if not o.startswith(f"{header} ")]
-                reverted += 1
-                continue
+                formulas.append(f"{headers[column]} 原本是公式，改成{where}的 {_shown(after)}")
             self.writes.append(_Write(row, column, after))
-        if not reverted:
+        if not formulas:
             return line
-        return replace(line, filled=line.filled - reverted, reasons=tuple(reasons), overwritten=tuple(overwritten))
+        return replace(line, overwritten=(*line.overwritten, *formulas))
 
     def _value(self, row: int, column: int) -> Any:
         cell = self.grid.cells.get((row, column))
@@ -570,20 +618,25 @@ def _value(c: ET.Element, style: int, package: _Package) -> Any:
     if kind == "d":
         return dt.datetime.fromisoformat(text)
     number = float(text)
-    if style in package.date_styles:
+    if style in package.date_styles and 0 <= number < _MAX_SERIAL:  # 日期格式但數字超出日期範圍（例：20261211）照數字讀
         return from_excel(number, package.epoch)
     return int(number) if number.is_integer() and re.fullmatch(r"-?\d+", text.strip()) else number
 
 
 def _as_date(value: Any, epoch: dt.datetime) -> dt.date | None:
-    """`交易日期` 格 → 日期：日期格、日期序號或文字（2026/12/11、2026-12-11、2026年12月11日、20261211）；看不懂時 None。"""
+    """`交易日期` 格 → 日期：日期格、日期序號、數字 20261211 或文字（2026/12/11、2026-12-11、2026年12月11日、20261211）；
+    看不懂時 None。"""
     if isinstance(value, dt.datetime):
         return value.date()
     if isinstance(value, dt.date):
         return value
-    if isinstance(value, int | float) and not isinstance(value, bool) and 1 <= value < 2958466:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int | float) and 1 <= value < _MAX_SERIAL:
         found = from_excel(value, epoch)
         return found.date() if isinstance(found, dt.datetime) else None
+    if isinstance(value, int) or (isinstance(value, float) and value.is_integer()):
+        value = str(int(value))  # 數字格的 20261211
     if isinstance(value, str):
         text = value.strip()
         match = _TEXT_DATE.fullmatch(text) or _PACKED_DATE.fullmatch(text)
@@ -603,6 +656,8 @@ def _save(path: Path, raw: bytes, package: _Package, sheets: Sequence[_SheetPart
     for sheet in sheets:
         if sheet.writes or sheet.unmerged:
             package.changed[sheet.part] = _patch_sheet(sheet).encode("utf-8")
+    if any(sheet.cleared_formulas for sheet in sheets):
+        _drop_calc_chain(package)
     workbook = package.parts[package.workbook].decode("utf-8")
     package.changed[package.workbook] = _full_calc_on_load(workbook).encode("utf-8")
     try:
@@ -638,6 +693,8 @@ def _write_package(target: Path, package: _Package) -> None:
     """成員依原順序寫出：沒改的內容原樣，改過的換新內容；壓縮方式、時間與屬性沿用原本的。"""
     with zipfile.ZipFile(target, "w") as out:
         for info in package.infos:
+            if info.filename in package.removed:
+                continue
             copy = zipfile.ZipInfo(info.filename, info.date_time)
             copy.compress_type = info.compress_type
             copy.external_attr = info.external_attr
@@ -655,9 +712,10 @@ def _verify(temp: Path, package: _Package, sheets: Sequence[_SheetPart]) -> None
         with zipfile.ZipFile(temp) as z:
             if z.testzip() is not None:
                 raise fail("zip 內容損毀")
-            if [i.filename for i in z.infolist()] != [i.filename for i in package.infos]:
+            kept = [i for i in package.infos if i.filename not in package.removed]
+            if [i.filename for i in z.infolist()] != [i.filename for i in kept]:
                 raise fail("成員和原檔不同")
-            for info in package.infos:
+            for info in kept:
                 if z.read(info.filename) != package.changed.get(info.filename, package.parts[info.filename]):
                     raise fail(f"{info.filename} 內容不對")
     except (zipfile.BadZipFile, OSError):
@@ -671,8 +729,12 @@ def _verify(temp: Path, package: _Package, sheets: Sequence[_SheetPart]) -> None
         cells = _read_grid(package, sheet.name, sheet.part).cells if sheet.writes else {}
         for w in sheet.writes:
             got = cells.get((w.row, w.column))
-            if got is None or normalize_cell(got.value) != normalize_cell(_as_read(w.value)):
+            if got is None or normalize_cell(got.value) != normalize_cell(_as_read(w.value)) or got.formula:
                 raise fail(f"「{sheet.name}」{get_column_letter(w.column)}{w.row} 讀回來不是要寫的值")
+        written = {(w.row, w.column) for w in sheet.writes}
+        for position, cell in sheet.grid.cells.items() if sheet.writes else ():
+            if cell.formula and position not in written and not cells[position].formula:
+                raise fail(f"「{sheet.name}」{get_column_letter(position[1])}{position[0]} 的公式不見了")
 
 
 def _as_read(value: Any) -> Any:
@@ -683,7 +745,7 @@ def _as_read(value: Any) -> Any:
 
 def _patch_sheet(sheet: _SheetPart) -> str:
     """只改分頁 XML 裡要寫的 `<c>`（沒有就照欄的順序插進那一列）與拆開的合併儲存格，其他文字原樣。"""
-    xml = sheet.package.parts[sheet.part].decode("utf-8")
+    xml = _release_formulas(sheet, sheet.package.parts[sheet.part].decode("utf-8"))
     by_row: dict[int, list[_Write]] = defaultdict(list)
     for w in sheet.writes:
         by_row[w.row].append(w)
@@ -711,6 +773,101 @@ def _patch_sheet(sheet: _SheetPart) -> str:
         else:
             xml = re.sub(r"<mergeCells\b[^>]*>\s*</mergeCells>", "", xml, count=1)
     return xml
+
+
+@dataclass(frozen=True)
+class _Formula:
+    """分頁 XML 裡一個 `<f>`：所在格子、屬性、公式文字（XML 跳脫還原後）、在 XML 裡的位置。"""
+
+    cell: str
+    attrs: dict[str, str]
+    text: str
+    start: int
+    end: int
+
+
+def _formulas(xml: str) -> list[_Formula]:
+    found = []
+    for c in re.finditer(r"<c\b([^>]*?)(?:/>|>(.*?)</c>)", xml, re.S):
+        if c.group(2) is None:
+            continue
+        f = re.search(r"<f\b([^>]*?)(?:/>|>(.*?)</f>)", c.group(2), re.S)
+        ref = re.search(r'\br="([A-Z]+\d+)"', c.group(1))
+        if f is None or ref is None:
+            continue
+        attrs = dict(re.findall(r'([\w:]+)="([^"]*)"', f.group(1)))
+        text = unescape(f.group(2) or "", {"&quot;": '"', "&apos;": "'"})
+        found.append(_Formula(ref.group(1), attrs, text, c.start(2) + f.start(), c.start(2) + f.end()))
+    return found
+
+
+def _release_formulas(sheet: _SheetPart, xml: str) -> str:
+    """要寫的格子是公式時（#691：直接覆蓋）先整理公式，`_patch_row` 換掉格子時公式跟著拿掉：
+    - 共用公式（shared formula）：同一組（`si`）有格子要被覆寫時，這一組其他格展開成各自的一般公式（主格的公式依位置平移
+      參照），不管被覆寫的是主格還是子格，其他列的公式都不變。
+    - 陣列公式：要寫的格子在多格陣列公式的範圍裡時丟錯，整份不寫。
+    有公式被覆寫時設 `sheet.cleared_formulas`（拿掉 calcChain）。"""
+    written = {f"{get_column_letter(w.column)}{w.row}" for w in sheet.writes}
+    formulas = _formulas(xml)
+    for f in formulas:
+        kind = f.attrs.get("t")
+        if kind in ("array", "dataTable") and ":" in f.attrs.get("ref", ""):
+            bounds = CellRange(f.attrs["ref"])
+            inside = sorted(
+                ref
+                for ref in written
+                if ref in bounds and (bounds.min_row, bounds.min_col) != (bounds.max_row, bounds.max_col)
+            )
+            if inside:
+                raise GenericBackfillError(
+                    f"{sheet.package.name} 的「{sheet.name}」{inside[0]} 在陣列公式的範圍（{f.attrs['ref']}）裡，不能寫成值，整份不寫"
+                )
+    sheet.cleared_formulas = any(f.cell in written for f in formulas)
+    groups: dict[str, list[_Formula]] = defaultdict(list)
+    for f in formulas:
+        if f.attrs.get("t") == "shared" and "si" in f.attrs:
+            groups[f.attrs["si"]].append(f)
+    edits: list[tuple[int, int, str]] = []
+    for members in groups.values():
+        if not any(f.cell in written for f in members):
+            continue
+        master = next((f for f in members if "ref" in f.attrs and f.text), None)
+        if master is None:
+            raise GenericBackfillError(f"{sheet.package.name} 的「{sheet.name}」共用公式看不懂（找不到主格），整份不寫")
+        for f in members:
+            if f.cell in written:
+                continue
+            text = (
+                f.text
+                if f is master
+                else Translator(f"={master.text}", origin=master.cell).translate_formula(f.cell)[1:]
+            )
+            kept = "".join(f' {k}="{v}"' for k, v in f.attrs.items() if k not in ("t", "ref", "si"))
+            edits.append((f.start, f.end, f"<f{kept}>{escape(text)}</f>"))
+    for start, end, new in sorted(edits, reverse=True):
+        xml = xml[:start] + new + xml[end:]
+    return xml
+
+
+def _drop_calc_chain(package: _Package) -> None:
+    """拿掉 calcChain（連同 workbook 關聯檔與 `[Content_Types].xml` 的登記）；Excel 開檔時自己重建。沒有 calcChain 時不動。"""
+    rels_part = _rels_of(package.workbook)
+    rels = package.changed.get(rels_part, package.parts[rels_part]).decode("utf-8")
+    base = posixpath.dirname(package.workbook)
+    for rel in re.finditer(r"<Relationship\b[^>]*?/>", rels):
+        attrs = dict(re.findall(r'([\w:]+)="([^"]*)"', rel.group(0)))
+        if not attrs.get("Type", "").endswith("/calcChain"):
+            continue
+        target = _resolve(base, attrs.get("Target", ""))
+        package.changed[rels_part] = (rels[: rel.start()] + rels[rel.end() :]).encode("utf-8")
+        if target in package.parts:
+            package.removed.add(target)
+        types = package.changed.get("[Content_Types].xml", package.parts.get("[Content_Types].xml"))
+        if types is not None:
+            text = types.decode("utf-8")
+            text = re.sub(rf'<Override\b[^>]*?PartName="/{re.escape(target)}"[^>]*?/>', "", text)
+            package.changed["[Content_Types].xml"] = text.encode("utf-8")
+        return
 
 
 def _patch_row(sheet: _SheetPart, text: str, closed: bool, writes: Sequence[_Write]) -> str:

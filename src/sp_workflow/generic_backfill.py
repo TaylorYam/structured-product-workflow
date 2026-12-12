@@ -411,7 +411,9 @@ def _text(value: Any) -> str:
 
 
 def _shown(value: Any) -> str:
-    """原因裡的值：日期寫 YYYY-MM-DD，數字不帶多餘的 0。"""
+    """原因裡的值：空值寫「空白」，日期寫 YYYY-MM-DD，數字不帶多餘的 0。"""
+    if value is None:
+        return "空白"
     if isinstance(value, dt.date):
         return value.isoformat()
     if isinstance(value, Decimal):
