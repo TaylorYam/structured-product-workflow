@@ -141,6 +141,11 @@ def periods(ctx: IssuerContext) -> list[CheckResult]:
     ]
 
 
+def _periods(first: int, last: int) -> str:
+    """按比例條款的期別寫法：只有一期寫「7」，多期寫「3-6」（#710）。"""
+    return str(first) if first == last else f"{first}-{last}"
+
+
 def _has(pf: ParsedField, word: str) -> bool | None:
     return (word in squash(pf.value)) if pf.ok else None
 
@@ -312,7 +317,7 @@ def schedule(ctx: IssuerContext) -> list[CheckResult]:
                 pass  # DACN 範本沒有按比例條款，計息範圍另由 rules/sg_dacn.py 核對
             elif pr.ok and pr.value != (n + 1, len(rows)):
                 issues.append(
-                    f"配息按比例條款寫第 {pr.value[0]}-{pr.value[1]} 個配息週期，應為第 {n + 1}-{len(rows)} 個"
+                    f"配息按比例條款寫第 {_periods(*pr.value)} 個配息週期，應為第 {_periods(n + 1, len(rows))} 個"
                 )
             elif not pr.ok:
                 issues.append("找不到配息按比例條款「惟若自動提前出場事件發生於第k-n個配息週期」")

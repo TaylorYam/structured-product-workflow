@@ -1387,6 +1387,12 @@ def _snowball_scenarios(d: FlowDoc, s: SnowballSpec) -> None:
         d.text(28, f"＝{{[{total}×({close_text} / {strike_text}) / {total}}} -1＝{r}%（平均年化報酬率：{y}%））")
 
 
+def _prorate_periods(s: Spec) -> str:
+    """D 型按比例條款的期別：可出場只剩最後一期時 SG 寫單一期「第k個」（#710 真實樣本），否則「第k-n個」。"""
+    first = s.first_callable + 1
+    return str(first) if first == s.tenor else f"{first}-{s.tenor}"
+
+
 def _article8(d: FlowDoc, s: Spec, unit: str, worst_of: str) -> None:
     if isinstance(s, BenSpec):
         _ben_article8(d, s, unit)
@@ -1402,7 +1408,7 @@ def _article8(d: FlowDoc, s: Spec, unit: str, worst_of: str) -> None:
     elif s.autocall and s.ko_obs == "D":
         d.text(
             68,
-            f"配息金額＝每單位面額×配息率 , 惟若自動提前出場事件發生於第{s.first_callable + 1}-{s.tenor}個配息週期之任一預定交易日，該配息金額將依該配息週期起始日至發生該自動提前出場事件之日（含）且為預定交易日之總日數，除以該週期內為預定交易日之總日數按比例計算之。",
+            f"配息金額＝每單位面額×配息率 , 惟若自動提前出場事件發生於第{_prorate_periods(s)}個配息週期之任一預定交易日，該配息金額將依該配息週期起始日至發生該自動提前出場事件之日（含）且為預定交易日之總日數，除以該週期內為預定交易日之總日數按比例計算之。",
         )
     else:
         d.text(68, "配息金額＝每單位面額×配息率")
