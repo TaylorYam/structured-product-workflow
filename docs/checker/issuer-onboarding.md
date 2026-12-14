@@ -125,7 +125,18 @@
 
 新上手要碰的檔只有：`parsers/<上手>.py`、`parsers/<上手>_iis.py`、`rules/<上手>.py`、`rules/<上手>_iis.py`（有範本專屬檢查才需要）、`issuers.py` 的一個 `Template` 與 `REGISTRY` 一筆 `Issuer`、三個設定檔（`review_standard.toml` 的 `[issuer.<上手>]`、`issuer_prefixes.toml`、`reference_sheet.toml`）、合成測試與文件。
 
-已上線上手新增商品家族（例：Super Bull、BEN、DACN）時是「加一個範本物件＋兩段 TOML」：家族的 parser、規則（與投資人須知）各一檔，在 `issuers.py` 加一個 `Template`（`products` 寫該商品種類）放進該上手 `Issuer` 範本清單的前面（由專到泛：商品家族在前、FCN 最後），再在 `config/issuer_prefixes.toml` 的 `[auto_check_products]` 開放該上手、在 `config/review_standard.toml` 加 `[issuer.<上手>.product_names.<商品種類>]`。辨識時同一家上手由專到泛取第一個命中的範本（較專的範本認得出家族但版本不支援、或文件有該家族的標記寫法但不符家族範本（`DetectionResult.claimed`）時停在那裡），所以**不改**同上手 FCN 的 parser、不寫「不是某家族才算 FCN」的反向條件；`tests/checker/test_issuer_registry.py` 會檢查每個家族的合成文件在該上手剛好命中自己的範本、兩份 TOML 都有登記（Issue #436）。樣本不夠、先只做範本辨識的商品家族（例：Barclays BEN，workflow #645）在 `Template` 標 `detect_only=True`：說明書與投資人須知的 `detect` 認得出時一律交 `unsupported`（不支援的範本版本），`read`／`rules` 用 `issuers.py` 的 `_not_read`／`_no_rules`，不在 `[auto_check_products]` 開放、不加名稱樣板；之後有核對規則時拿掉這個標記並照上面補齊。共用的 `config.py`、`rules/review_standard.py` 不在清單裡；需要新的「一種基準」（所有上手都可能用到的新欄位）時才在 `ISSUER_KEYS` 加一列（並在 `IssuerStandard` 加同名欄位），另開 Issue。
+已上線上手新增商品家族（例：Super Bull、BEN、DACN）時是「加一個範本物件＋兩段 TOML」：家族的 parser、規則（與投資人須知）各一檔，在 `issuers.py` 加一個 `Template`（`products` 寫該商品種類）放進該上手 `Issuer` 範本清單的前面（由專到泛：商品家族在前、FCN 最後），再在 `config/issuer_prefixes.toml` 的 `[auto_check_products]` 開放該上手、在 `config/review_standard.toml` 加 `[issuer.<上手>.product_names.<商品種類>]`。辨識時同一家上手由專到泛取第一個命中的範本（較專的範本認得出家族但版本不支援、或文件有該家族的標記寫法但不符家族範本（`DetectionResult.claimed`）時停在那裡），所以**不改**同上手 FCN 的 parser、不寫「不是某家族才算 FCN」的反向條件；`tests/checker/test_issuer_registry.py` 會檢查每個家族的合成文件在該上手剛好命中自己的範本（Issue #436），以及下面的登記彼此一致（workflow #716）。樣本不夠、先只做範本辨識的商品家族（例：Barclays BEN，workflow #645）在 `Template` 標 `detect_only=True`：說明書與投資人須知的 `detect` 認得出時一律交 `unsupported`（不支援的範本版本），`read`／`rules` 用 `issuers.py` 的 `_not_read`／`_no_rules`，不在 `[auto_check_products]` 開放、不加名稱樣板；之後有核對規則時拿掉這個標記並照上面補齊。共用的 `config.py`、`rules/review_standard.py` 不在清單裡；需要新的「一種基準」（所有上手都可能用到的新欄位）時才在 `ISSUER_KEYS` 加一列（並在 `IssuerStandard` 加同名欄位），另開 Issue。
+
+新增一組（已上線上手 × 新商品家族，或把只做辨識的範本開放）要改的地方。「上手 X 開放商品種類 Y」只在 2、3 宣告，其他文件不再逐家列（`docs/architecture.md`、`docs/checker/architecture.md` 都指到支援範圍）：
+
+1. `src/fcn_checker/parsers/`、`src/fcn_checker/rules/`：家族的說明書與投資人須知 parser、規則（範本專屬的投資人須知檢查才需要 `rules/<上手>_<家族>_iis.py`）。
+2. `src/fcn_checker/issuers.py`：一個 `Template`（`products` 寫商品種類），放進該上手 `Issuer` 範本清單、FCN 範本前面。
+3. `config/issuer_prefixes.toml` 的 `[auto_check_products]`：該商品那一行加上手代號；新商品種類加一行。這個檔沒有 `version`／`effective_date`（程式不讀，核對紀錄記檔案 hash），改內容不必加號。
+4. `config/review_standard.toml`：`[issuer.<上手>.product_names.<商品種類>]` 名稱樣板，並在[審查標準](rules/review-standard.md)補一條說明。
+5. [支援範圍](support-matrix.md)：「開放自動核對的商品種類」表該商品那一列加上手（括號寫 Issue 編號），並加這一組的文件段落（範本規格、參考條件表對照、核對規則的連結與限制）；範本規格、參考條件表對照、核對規則文件照 §1～§5。
+6. 測試：在該上手的合成器（`tests/checker/<上手>_synth.py`）加家族的 Spec 與 `test_check_<上手>_<家族>.py`；`test_issuer_registry.py` 的 `FAMILY_SPECS`（依 `REGISTRY` 範本的反序）與 `test_fields_builder.py` 的 `SYNTH_SPECS` 各加一筆。
+
+漏改時會失敗的測試：2 與 3 對不上，`test_issuer_registry.py` 的 `test_registry_and_auto_check_products_declare_the_same_pairs` 列出是哪一組（哪邊多、哪邊少）；3 與 5 的表對不上，`test_support_matrix_table_matches_auto_check_products` 列出是哪個商品；4 漏了，`test_family_templates_have_product_name_templates`；6 的兩份清單漏了，`test_every_issuer_with_several_templates_is_covered`、`test_synth_specs_cover_every_term_sheet_template`。只做辨識的範本（`detect_only`）在 3 開放時，第一個測試也會失敗。
 
 ### 6.2a 新上手要提供什麼、哪些自動沿用（[ADR 0009](adr/0009-shared-rules-defined-per-rule.md)）
 
@@ -230,7 +241,7 @@
 - [ ] 開發者與作業人員各自完成螢光標記（開發者版本先完成）；交集與差異的決定已記錄
 - [ ] 範本規格、參考條件表對照文件與必要設定、核對規則、審查標準差異已合併
 - [ ] 實作 Issue 建立；必要時分階段；樣本不足的型態另開 Issue
-- [ ] 已在 `issuers.py` 登記新上手（新增商品家族：加一個範本放在 FCN 前面＋兩段 TOML，`test_issuer_registry.py` 補該家族的合成器）；既有上手的測試與本機真實樣本測試不變
+- [ ] 已在 `issuers.py` 登記新上手（新增商品家族：照 §6.1「新增一組要改的地方」，加一個範本放在 FCN 前面＋兩段 TOML、支援範圍表該商品那一列，`test_issuer_registry.py` 補該家族的合成器）；既有上手的測試與本機真實樣本測試不變
 - [ ] parser、規則、合成測試、本機真實樣本測試完成；驗收門檻全部達成
 - [ ] 信用評等（既有 14 家 #240～#243 都已做；新上手可以晚一點做，但要照這幾步補上，§6.2a）：說明書與投資人須知 parser 宣告 `RATINGS` tuple（只寫保證機構評等的宣告 `GUARANTOR_RATINGS`）並交出 `issuer_ratings`／`guarantor_ratings`、投資人須知 `PROVIDED` 加範本有的評等欄位、`issuers.py` 的 `Issuer` 標 `ratings=True`、合成器（`<上手>_synth.py`）照真實寫法畫出評等段落（保證機構評等照 `ProductSpec.guarantor_ratings`）並在 `tests/checker/test_ratings.py` 登記、該上手核對規則與範本規格文件改為核對評等、[共用核對規則](rules/shared-check-rules.md) §10 的上手與段落表加一列；真實樣本以初始評等表比對
 - [ ] 文件同步並合併

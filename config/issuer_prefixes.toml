@@ -4,9 +4,7 @@
 # 新增上手時在這裡登記一筆（[prefixes] 與 [unsupported_variants] 都要），並在上手註冊表（src/fcn_checker/issuers.py）登記範本。
 # 對照表有、但註冊表還沒有範本的上手 → 標示「未支援上手」，錯訊寫出上手代號。
 # 前三碼依作業人員提供的「發行機構 → TDCC 開頭」對照（2026-10-09 確認，Issue #149）。
-
-version = 36
-effective_date = 2026-12-03
+# 這個檔沒有 version／effective_date：程式不讀，核對紀錄記的是檔案 hash；改內容不必加號（workflow #716）。
 
 [prefixes]
 # 已有範本

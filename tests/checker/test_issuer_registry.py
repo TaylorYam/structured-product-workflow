@@ -2,7 +2,8 @@
 
 - 同代號有多個範本時，每個商品家族的合成說明書與投資人須知在該上手剛好命中自己的範本（取代以前「FCN 母 parser 要拒絕
   家族文件」的測試：母 parser 不再寫反向條件）。
-- 三份要一致的登記：註冊表的商品家族範本、`config/issuer_prefixes.toml` 的 `[auto_check_products]`、審查標準的
+- 「上手 X 開放商品種類 Y」只在註冊表（`Template.products`）與 `config/issuer_prefixes.toml` 的 `[auto_check_products]` 宣告，
+  兩邊雙向對照；支援範圍文件的開放表也對照設定檔（workflow #716）。可核對的商品家族範本另要有審查標準的
   `[issuer.<x>.product_names.<P>]`。
 - 只做範本辨識的範本（`Template.detect_only`，例：Barclays BEN，workflow #645）：合成文件在這家上手停在它（不支援的範本版本），
   不在 `[auto_check_products]` 開放、也不需要名稱樣板。
@@ -12,16 +13,32 @@
 from __future__ import annotations
 
 import importlib
+import re
 import tomllib
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from itertools import takewhile
 from pathlib import Path
 
 import fitz
 import pytest
 
 from fcn_checker.extraction import extract_lines
-from fcn_checker.issuers import CA_BEN, CA_SNOWBALL, CA_STEPDOWN, CA_SUPER_BULL, REGISTRY, by_code, detect, detect_iis
-from fcn_checker.products import FCN, FCN_EXPRESS
+from fcn_checker.issuers import (
+    CA_BEN,
+    CA_SNOWBALL,
+    CA_STEPDOWN,
+    CA_SUPER_BULL,
+    REGISTRY,
+    SG_SNOWBALL,
+    Issuer,
+    Template,
+    by_code,
+    detect,
+    detect_iis,
+)
+from fcn_checker.products import BEN, DACN, FCN, FCN_EXPRESS, SNOWBALL
+from fcn_checker.variants import ALL_ISSUERS
 from harness import CONFIG, iis_path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -115,20 +132,122 @@ def _toml(name: str) -> dict:
     return tomllib.loads((ROOT / "config" / name).read_text(encoding="utf-8"))
 
 
-def test_family_templates_are_registered_in_both_tomls():
-    """每個登記的商品家族範本，在 `[auto_check_products]` 開放給該上手，審查標準也有該上手該商品的名稱樣板；只做辨識的範本
-    （`detect_only`）反過來不開放（還沒有核對規則，參考條件表寫該商品時照「還沒開放」轉人工）。"""
-    opened = _toml("issuer_prefixes.toml")["auto_check_products"]
+Pair = tuple[str, str]  # （上手代號, 商品種類）
+
+
+def registry_vs_opened(registry: Sequence[Issuer], table: Mapping[str, Sequence[str]]) -> tuple[set[Pair], set[Pair]]:
+    """「上手 X 開放商品種類 Y」的兩處宣告（workflow #716）：註冊表的範本（`Template.products`）與 `[auto_check_products]`
+    原文 `table`（`"*"` 是註冊表的全部上手）。回傳（註冊表有可核對的範本、沒開放的組合，開放了、註冊表沒有可核對範本的組合）。
+
+    - 兩個方向都用展開後的組合比：`"*"` 展開成註冊表的每家上手，所以寫 `"*"` 的商品每家都要有範本。
+    - FCN_Express 例外：每個 FCN 範本都涵蓋，但只開放給設定檔列的上手——這是設定檔多帶的資訊，只檢查反向。
+    - 只做辨識的範本（`Template.detect_only`）不算可核對：開放這種組合算「沒有範本」。"""
+    declared = {(i.code, p) for i in registry for t in i.templates if not t.detect_only for p in t.products}
+    codes = {i.code for i in registry}
+    opened = {(c, p) for p, cs in table.items() for c in (codes if ALL_ISSUERS in cs else cs)}
+    return {pair for pair in declared if pair[1] != FCN_EXPRESS} - opened, opened - declared
+
+
+def test_registry_and_auto_check_products_declare_the_same_pairs():
+    """註冊表與 `[auto_check_products]` 雙向一致：任一邊多一組或少一組，錯訊列出是哪幾組（workflow #716）。"""
+    not_opened, no_template = registry_vs_opened(REGISTRY, _toml("issuer_prefixes.toml")["auto_check_products"])
+
+    assert not not_opened, f"註冊表有範本、[auto_check_products] 沒開放：{sorted(not_opened)}"
+    assert not no_template, (
+        f"[auto_check_products] 開放、註冊表沒有可核對的範本（只做辨識的不算）：{sorted(no_template)}"
+    )
+
+
+def _without(template: Template) -> tuple[Issuer, ...]:
+    return tuple(replace(i, templates=tuple(t for t in i.templates if t is not template)) for i in REGISTRY)
+
+
+def _edited(product: str, codes: list[str]) -> dict[str, list[str]]:
+    return {**_toml("issuer_prefixes.toml")["auto_check_products"], product: codes}
+
+
+def _lacking(product: str) -> set[Pair]:
+    """註冊表沒有 `product` 可核對範本的上手（`"*"` 開放時反向該列出的組合）。"""
+    return {
+        (i.code, product) for i in REGISTRY if not any(product in t.products and not t.detect_only for t in i.templates)
+    }
+
+
+@pytest.mark.parametrize(
+    ("registry", "table", "want"),
+    [
+        (REGISTRY, _edited(SNOWBALL, ["CA"]), ({("SG", SNOWBALL)}, set())),  # 設定檔少一組
+        (_without(SG_SNOWBALL), None, (set(), {("SG", SNOWBALL)})),  # 註冊表少一組
+        (REGISTRY, _edited(BEN, ["CA", "GS", "HSBC", "MS", "SG"]), (set(), {("GS", BEN)})),  # 設定檔多一組
+        (REGISTRY, _edited(BEN, ["BARC", "CA", "HSBC", "MS", "SG"]), (set(), {("BARC", BEN)})),  # 只做辨識的不算
+        (REGISTRY, _edited(FCN, ["BARC"]), ({(i.code, FCN) for i in REGISTRY if i.code != "BARC"}, set())),
+        (REGISTRY, _edited(FCN_EXPRESS, ["BARC"]), (set(), set())),  # FCN_Express 只開放部分上手是設定檔的資訊
+        (REGISTRY, _edited(DACN, [ALL_ISSUERS]), (set(), _lacking(DACN))),  # "*" 開出沒有範本的上手
+        (REGISTRY, _edited("Range Accrual", [ALL_ISSUERS]), (set(), _lacking("Range Accrual"))),  # 沒有任何範本
+    ],
+    ids=[
+        "toml-missing",
+        "registry-missing",
+        "toml-extra",
+        "detect-only",
+        "fcn-not-everywhere",
+        "express-subset",
+        "star-extra",
+        "star-unknown-product",
+    ],
+)
+def test_registry_comparison_names_the_pairs_that_differ(registry, table, want):
+    table = table or _toml("issuer_prefixes.toml")["auto_check_products"]
+    assert registry_vs_opened(registry, table) == want
+
+
+def test_star_cases_are_not_empty():
+    """上面 `"*"` 的兩個案例真的有該列出的組合（註冊表有上手沒有 DACN 範本），不是空集合對空集合。"""
+    assert _lacking(DACN) and len(_lacking("Range Accrual")) == len(REGISTRY)
+
+
+def test_family_templates_have_product_name_templates():
+    """每個可核對的商品家族範本，審查標準都有該上手該商品的名稱樣板；只做辨識的範本（`detect_only`）不需要。"""
     names = _toml("review_standard.toml")["issuer"]
     for issuer in REGISTRY:
         for template in issuer.templates:
             if template.detect_only:
-                for product in template.products:
-                    assert issuer.code not in opened.get(product, ()), (issuer.code, product)
                 continue
             for product in template.products - {FCN, FCN_EXPRESS}:
-                assert issuer.code in opened.get(product, ()), (issuer.code, product)
                 assert product in names[issuer.code.lower()].get("product_names", {}), (issuer.code, product)
+
+
+ALL_SHOWN = "全部"  # 支援範圍表上代表所有上手
+
+
+def _support_matrix_table() -> dict[str, frozenset[str]]:
+    """`docs/checker/support-matrix.md`「開放自動核對的商品種類」表：商品種類 → 上手代號（括號裡的 Issue 編號不看）。"""
+    text = (ROOT / "docs" / "checker" / "support-matrix.md").read_text(encoding="utf-8")
+    section = text.split("\n## 開放自動核對的商品種類\n", 1)[1].split("\n## ", 1)[0]
+    lines = section.splitlines()
+    start = next(n for n, line in enumerate(lines) if line.startswith("|"))
+    table = list(takewhile(lambda line: line.startswith("|"), lines[start:]))  # 標題後的第一張表
+    rows = [[cell.strip() for cell in line.strip("|").split("|")] for line in table if not line.startswith("|-")]
+    header, *body = rows
+    assert header == ["商品種類", "開放的上手"], header
+    out: dict[str, frozenset[str]] = {}
+    for product, issuers in body:
+        assert product not in out, f"支援範圍表 {product} 寫了兩列"
+        out[product] = frozenset(c.strip() for c in re.sub(r"（[^）]*）", "", issuers).split("、"))
+    return out
+
+
+def test_support_matrix_table_matches_auto_check_products():
+    """支援範圍文件的開放表照抄 `[auto_check_products]`（`"*"` 寫「全部」）：多一組、少一組或多一種商品都失敗（workflow #716）。"""
+    table = _toml("issuer_prefixes.toml")["auto_check_products"]
+    want = {p: frozenset({ALL_SHOWN} if ALL_ISSUERS in cs else cs) for p, cs in table.items()}
+    shown = _support_matrix_table()
+
+    differ = {p: (sorted(shown.get(p, ())), sorted(want.get(p, ()))) for p in shown.keys() | want.keys()}
+    differ = {p: pair for p, pair in differ.items() if pair[0] != pair[1]}
+    assert not differ, (
+        f"docs/checker/support-matrix.md 和 [auto_check_products] 不一致（商品：（文件, 設定檔））：{differ}"
+    )
 
 
 @pytest.mark.parametrize(

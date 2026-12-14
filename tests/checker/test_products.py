@@ -1,9 +1,11 @@
-"""自動核對的商品種類（#302）：上手編號對照設定檔的 `[auto_check_products]`，以及批量核對攔下沒開放的商品種類
+"""自動核對的商品種類（#302）：上手編號對照設定檔的 `[auto_check_products]` 的載入錯誤，以及批量核對攔下沒開放的商品種類
 （參考條件表 Product 欄；同不支援樣態：不跑規則、不能人工放行）；商品規則回答商品條件的問題（#434）、
 比價政策與核對樣態的問題（#435）。"""
 
 from __future__ import annotations
 
+import re
+import tomllib
 from decimal import Decimal
 from pathlib import Path
 
@@ -41,46 +43,43 @@ from harness import CONFIG, ISSUER_PREFIXES, check_all, load_config, with_iis
 from reference_synth import build_reference_sheet, reference_row
 
 REVIEW = CheckStatus.REVIEW_REQUIRED
-EXPRESS_OPENED = '\nFCN_Express = ["BARC", "CA", "HSBC"]\n'
+# `[auto_check_products]` 的 FCN_Express 那一行：只換掉整行，不寫死目前開放哪些上手（開放清單和註冊表的對照在
+# test_issuer_registry.py，workflow #716）
+EXPRESS_LINE = r"^FCN_Express = .*$"
 
 
-def prefixes_with(tmp_path: Path, old: str, new: str) -> Path:
-    text = ISSUER_PREFIXES.read_text(encoding="utf-8")
-    assert old in text
+def prefixes_with(tmp_path: Path, pattern: str, new: str) -> Path:
+    """上手編號對照設定檔換掉剛好一行（`pattern` 是整行的 regex）後另存。"""
+    text, n = re.subn(pattern, new, ISSUER_PREFIXES.read_text(encoding="utf-8"), flags=re.M)
+    assert n == 1, pattern
     p = tmp_path / "prefixes.toml"
-    p.write_text(text.replace(old, new), encoding="utf-8")
+    p.write_text(text, encoding="utf-8")
     return p
 
 
 # ---------------------------------------------------------------- 設定檔
 
 
-def test_repo_table_opens_fcn_everywhere_and_other_products_for_their_issuers():
+def test_loading_expands_star_and_keeps_the_listed_issuers(tmp_path):
+    """載入結果和設定檔原文一致（`"*"` 展開成上手編號對照的全部上手、其他照列），不寫死目前開放哪些上手。"""
     issuers = frozenset(CONFIG.issuer_prefixes.values())
+    raw = tomllib.loads(ISSUER_PREFIXES.read_text(encoding="utf-8"))["auto_check_products"]
+    assert CONFIG.auto_check_products == {p: issuers if "*" in cs else frozenset(cs) for p, cs in raw.items()}
 
-    expected = {
-        "FCN": issuers,
-        "FCN_Express": frozenset({"BARC", "CA", "HSBC"}),
-        "Super Bull": frozenset({"BNP", "CA", "HSBC"}),
-        "BEN": frozenset({"CA", "HSBC", "MS", "SG"}),
-        "DACN": frozenset({"BARC", "BNP", "CA", "DBS", "GS", "HSBC", "JPM", "MS", "NATIXIS", "NOMURA", "SG", "UBS"}),
-        "FCN_Stepdown": frozenset({"BARC", "BNP", "CA", "NATIXIS", "UBS"}),
-        "Snowball": frozenset({"CA", "SG"}),
-        "Snowball_Stepdown": frozenset({"CA"}),
-    }  # #304～#306、#310～#312、#314、#367～#371、#373、#375～#377、#544～#549、#600、workflow #601、#637、#641、#642、#666、#667
-    assert CONFIG.auto_check_products == expected
+    loaded = load_auto_check_products(prefixes_with(tmp_path, EXPRESS_LINE, 'FCN_Express = ["BARC"]'), issuers)
+    assert (loaded["FCN"], loaded["FCN_Express"]) == (issuers, frozenset({"BARC"}))
 
 
 @pytest.mark.parametrize(
-    ("old", "new", "message"),
+    ("pattern", "new", "message"),
     [
-        (EXPRESS_OPENED, '\nFCN_Express = ["FAKE"]\n', "FCN_Express 有上手編號對照沒有的上手：FAKE"),
-        (EXPRESS_OPENED, '\nFCN_Express = "BARC"\n', "FCN_Express 須是上手代號的清單"),
-        ("[auto_check_products]", "[products]", "[auto_check_products]不存在"),
+        (EXPRESS_LINE, 'FCN_Express = ["FAKE"]', "FCN_Express 有上手編號對照沒有的上手：FAKE"),
+        (EXPRESS_LINE, 'FCN_Express = "BARC"', "FCN_Express 須是上手代號的清單"),
+        (r"^\[auto_check_products\]$", "[products]", "[auto_check_products]不存在"),
     ],
 )
-def test_table_problems_fail_config_load(tmp_path, old, new, message):
-    path = prefixes_with(tmp_path, old, new)
+def test_table_problems_fail_config_load(tmp_path, pattern, new, message):
+    path = prefixes_with(tmp_path, pattern, new)
     with pytest.raises(IngestionError) as e:
         load_auto_check_products(path, CONFIG.issuer_prefixes.values())
     assert message in str(e.value)
@@ -106,7 +105,7 @@ def product_result(item):
 
 @pytest.mark.parametrize("product", ["FCN_Express", "Range Accrual"])
 def test_products_not_opened_for_the_issuer_stop_both_documents(tmp_path, product):
-    config = load_config(issuer_prefixes=prefixes_with(tmp_path, EXPRESS_OPENED, "\nFCN_Express = []\n"))
+    config = load_config(issuer_prefixes=prefixes_with(tmp_path, EXPRESS_LINE, "FCN_Express = []"))
     outcome = run(tmp_path, {"Product": product}, config)
     message = (
         f"目前樣態不支援自動核對：BARC 還沒開放「{product}」自動核對（參考條件表 Product）；請人工核對，不能人工放行"
@@ -123,7 +122,7 @@ def test_products_not_opened_for_the_issuer_stop_both_documents(tmp_path, produc
 
 @pytest.mark.parametrize("product", ["Super Bull", "BEN"])
 def test_products_not_opened_for_barc_go_to_manual_review_with_the_repo_table(tmp_path, product):
-    """Super Bull 沒開放 BARC（#310）、BEN 只開放 HSBC、CA（#375、#377）：照不支援樣態轉人工，不跑規則。"""
+    """Super Bull 沒開放 BARC（#310）、BEN 也沒有（Barclays BEN 只做範本辨識，workflow #645）：照不支援樣態轉人工，不跑規則。"""
     outcome = run(tmp_path, {"Product": product})
     message = (
         f"目前樣態不支援自動核對：BARC 還沒開放「{product}」自動核對（參考條件表 Product）；請人工核對，不能人工放行"
