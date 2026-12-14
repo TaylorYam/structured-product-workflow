@@ -2,11 +2,14 @@
 
 重點是 ADR 0012：匯入成功、之後的重算（或重讀）失敗時，匯入照樣寫進資料庫，原因放在結果裡；
 另一條連線（`pg`）看得到匯入，才算真的 commit 了。
+比價、自動拆股登記吞掉的程式錯誤記在本機錯誤紀錄（#720）：這幾個不連資料庫，用假的連線。
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import json
+from contextlib import nullcontext
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -16,9 +19,10 @@ import pytest
 from db_synth import csv_price, price, seed_mailbox, seed_waiting_for_mail, trade, write_daily, write_price_csv
 from fcn_checker.check_config import ConfigPaths
 from order_synth import CONFIG, SHEET, A, order_row, sheet_line, write_sheet
-from sp_workflow import window_actions
+from sp_workflow import split_calendar, window_actions
 from sp_workflow.check_terms import CheckTermsError
 from sp_workflow.database import DatabaseError, SchemaOutdatedError
+from sp_workflow.lifecycle import LifecycleError
 from sp_workflow.product_terms import drafts_from, write_batch
 from sp_workflow.progress import SentBatch
 from sp_workflow.status import ImportResult
@@ -374,3 +378,71 @@ def sent(pg, tdcc: str) -> int:
     return pg.execute(
         "SELECT count(*) FROM workflow.step_record WHERE tdcc = %s AND step = '已寄出'", (tdcc,)
     ).fetchone()[0]
+
+
+# ---------------------------------------------------------------- 吞掉的程式錯誤也留 traceback（#720）
+
+
+class FakeConnection:
+    """只用到 `transaction()` 的假連線：不連資料庫。"""
+
+    def transaction(self):
+        return nullcontext()
+
+
+def error_records(log) -> list[dict]:
+    return [
+        json.loads(line) for path in sorted(log.folder.glob("*.jsonl")) for line in path.read_text("utf-8").splitlines()
+    ]
+
+
+def test_a_crashed_observation_is_recorded_and_still_kept_in_the_result(monkeypatch, installed_error_log) -> None:
+    def broken(conn, calendar, **kwargs):
+        raise RuntimeError("壞掉了")
+
+    monkeypatch.setattr(window_actions, "observe_all", broken)
+
+    observation = window_actions._observe_after_write(FakeConnection(), object())
+
+    assert observation.error == "比價程式出錯（RuntimeError：壞掉了）", "畫面上的訊息不變"
+    (record,) = error_records(installed_error_log)
+    assert record["action"] == "比價" and record["type"] == "RuntimeError" and "broken" in record["traceback"]
+
+
+def test_an_expected_observation_failure_is_not_recorded(monkeypatch, installed_error_log) -> None:
+    def refused(conn, calendar, **kwargs):
+        raise LifecycleError("比價日不對")
+
+    monkeypatch.setattr(window_actions, "observe_all", refused)
+
+    assert window_actions._observe_after_write(FakeConnection(), object()).error == "比價日不對"
+    assert error_records(installed_error_log) == []
+
+
+def fetched() -> split_calendar.Fetched:
+    return split_calendar.Fetched(dt.date(2030, 1, 2), errors=("Nasdaq 沒抓到",))
+
+
+def test_a_crashed_split_registration_is_recorded(monkeypatch, installed_error_log) -> None:
+    def broken(conn, fetched, calendar, *, user=None):
+        raise RuntimeError("壞掉")
+
+    monkeypatch.setattr(split_calendar, "register_and_align", broken)
+
+    receipt = window_actions._register_from_calendar(FakeConnection(), fetched(), object())
+
+    assert receipt.errors == ("Nasdaq 沒抓到", "自動登記沒有完成，這次沒有登記（RuntimeError：壞掉）"), "訊息不變"
+    (record,) = error_records(installed_error_log)
+    assert record["action"] == "匯入自動拆股登記" and "broken" in record["traceback"]
+
+
+def test_an_operator_error_in_split_registration_is_not_recorded(monkeypatch, installed_error_log) -> None:
+    def refused(conn, fetched, calendar, *, user=None):
+        raise StockSplitError("拆股比例不對")
+
+    monkeypatch.setattr(split_calendar, "register_and_align", refused)
+
+    receipt = window_actions._register_from_calendar(FakeConnection(), fetched(), object())
+
+    assert receipt.errors[-1] == "自動登記沒有完成，這次沒有登記（StockSplitError：拆股比例不對）"
+    assert error_records(installed_error_log) == []

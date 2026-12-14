@@ -11,6 +11,7 @@
 拆股登記（#270）存檔後同樣重讀，並比價全部（受影響、由比價判定出場的商品重新比）；比價失敗時登記保留，原因放在結果裡。
 匯入自動拆股登記（#509，`split_calendar`）是每日匯入頁另一個按鈕，不碰每日匯入：連資料庫前抓行事曆，登記與對齊整段一個
 transaction（出錯整段不寫、原因放在結果裡），有改到才比價全部。
+比價程式出錯、自動拆股登記出了非預期的錯時只把一行原因放在結果裡，完整 traceback 用 `fcn_checker.error_log.report` 記在本機（#720）。
 可連結標的白名單（#273）分兩個動作（讀目前這一份 → 匯入），中間的確認與選檔留在視窗；匯入整份一個 transaction，
 之後的重算失敗時匯入保留。
 transaction 的範圍（#205）：每日匯入、回補股價、歷史收盤價、起單資料匯入、舊商品補資料、其他商品回補（#303）與準備、
@@ -29,6 +30,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 
+from fcn_checker import error_log
 from fcn_checker.check_config import ConfigPaths
 from fcn_checker.config import load_reference_format
 from fcn_checker.ingestion import IngestionError
@@ -53,7 +55,7 @@ from sp_workflow.daily_import import (
     import_price_csv,
     latest_import,
 )
-from sp_workflow.database import ConnectionSettings, DatabaseError, SchemaOutdatedError, connect
+from sp_workflow.database import ConnectionSettings, DatabaseError, OperatorError, SchemaOutdatedError, connect
 from sp_workflow.eln_whitelist import (
     WhitelistImport,
     WhitelistReceipt,
@@ -355,7 +357,8 @@ def _observe_after_write(
         return Observation(observe_all(conn, calendar, revisit=revisit))
     except (LifecycleError, psycopg.Error) as exc:
         return Observation(error=_first_line(exc))
-    except Exception as exc:  # 程式錯誤也不能讓已經寫好的資料跟著失敗
+    except Exception as exc:  # 程式錯誤也不能讓已經寫好的資料跟著失敗；traceback 記在本機（#720）
+        error_log.report("比價", exc)
         return Observation(error=f"比價程式出錯（{type(exc).__name__}：{_first_line(exc)}）")
 
 
@@ -458,7 +461,9 @@ def _register_from_calendar(
     try:
         with conn.transaction():
             return split_calendar.register_and_align(conn, fetched, calendar)
-    except Exception as exc:  # 網路以外的錯（資料庫、程式）也只寫原因
+    except Exception as exc:  # 網路以外的錯（資料庫、程式）也只寫原因；非預期的錯 traceback 記在本機（#720）
+        if not isinstance(exc, OperatorError):
+            error_log.report("匯入自動拆股登記", exc)
         return split_calendar.CalendarReceipt(
             errors=(*fetched.errors, f"自動登記沒有完成，這次沒有登記（{type(exc).__name__}：{_first_line(exc)}）")
         )

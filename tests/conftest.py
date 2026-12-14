@@ -4,6 +4,7 @@
 - `pg_settings`：同一個測試資料庫的連線設定（自己開連線的視窗動作用）。
 - `tk_root`、`master`：開視窗的測試用的 Tk（整個測試程序一個）與每個測試自己的 Toplevel；沒有顯示器（CI）時略過（#138）。
 - `immediate`：建視窗時注入的同步背景執行器（#206），`new_window(..., background=immediate)`。
+- `installed_error_log`：裝在暫存資料夾的全程式共用錯誤紀錄（`fcn_checker.error_log.install`，#720），測試結束拿掉。
 - `--shard=i/n`：只跑第 i 份（依測試檔分組，見 shard.py；CI 用來把核對測試分給幾台機器同時跑，#69）。
 """
 
@@ -47,6 +48,18 @@ def immediate():
     from fcn_checker.ui import ImmediateBackground
 
     return ImmediateBackground
+
+
+@pytest.fixture
+def installed_error_log(tmp_path, monkeypatch):
+    """`error_log.install` 一個記在 `tmp_path/errors` 的 `ErrorLog`（程式版本固定、不跑 git），測試結束拿掉（#720）。"""
+    from fcn_checker import error_log
+
+    monkeypatch.setattr(error_log, "program_commit", lambda root: None)
+    monkeypatch.setattr(error_log, "_installed", None)  # 測試結束還原成沒裝
+    log = error_log.ErrorLog(tmp_path / "errors", tmp_path)
+    error_log.install(log)
+    return log
 
 
 @pytest.fixture

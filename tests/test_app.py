@@ -13,16 +13,18 @@ import tkinter as tk
 from concurrent.futures import Future
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
+from types import SimpleNamespace
 
 import pytest
 
 import fcn_checker.panel
 import sp_workflow.tabs.mail
+from fcn_checker import error_log
 from fcn_checker.ingestion import IngestionError
 from fcn_checker.panel_workflow import PanelSession
 from fcn_checker.saving import SaveReceipt
 from fcn_checker.ui import Background
-from sp_workflow import app
+from sp_workflow import app, backup_app, usage_log
 from sp_workflow.app import PanelWindow
 from sp_workflow.database import DatabaseError, SchemaOutdatedError
 from sp_workflow.local_settings import FolderMemory
@@ -208,6 +210,35 @@ def test_both_entry_points_open_the_merged_window(monkeypatch) -> None:
     assert (args.install_root, args.config_dir) == (ROOT, ROOT / "config")
     assert workflow_kwargs == {}
     assert checker_argv == ["--install-root", str(ROOT)] and checker_kwargs == {"start_on_check": True}
+
+
+@pytest.mark.parametrize(("shell", "builder"), [(app, "build_window"), (backup_app, "build_backup_window")])
+def test_main_installs_the_check_tabs_error_log(monkeypatch, tmp_path: Path, shell, builder) -> None:
+    """正式與備援視窗啟動時把核對頁的錯誤紀錄裝成共用的，其他分頁與子視窗的非預期錯誤記在同一處（#720）。"""
+
+    class FakeTk:
+        def mainloop(self) -> None:
+            pass
+
+    class FakeWindow:
+        memory = FolderMemory.under(tmp_path)
+        check = SimpleNamespace(errors=error_log.ErrorLog(tmp_path / "errors", tmp_path))
+
+        def restore_size(self) -> None:
+            pass
+
+    installed = []
+    monkeypatch.setattr(shell.tk, "Tk", FakeTk)
+    monkeypatch.setattr(shell, builder, lambda master, args, **kwargs: FakeWindow())
+    monkeypatch.setattr(shell, "apply_window_icon", lambda master: None)
+    monkeypatch.setattr(shell, "enable_windows_dpi_awareness", lambda: None)
+    monkeypatch.setattr(shell, "set_windows_app_id", lambda: None)
+    monkeypatch.setattr(usage_log, "install", lambda master, folder: None)
+    monkeypatch.setattr(error_log, "install", installed.append)
+
+    shell.main(["--install-root", str(tmp_path)])
+
+    assert installed == [FakeWindow.check.errors]
 
 
 def test_window_builds_with_remembered_folders(master, tmp_path: Path) -> None:

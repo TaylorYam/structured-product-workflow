@@ -918,6 +918,7 @@ def main(argv: list[str] | None = None, *, version: str = "") -> None:
     window.restore_size()
     apply_window_icon(master)
     usage_log.install(master, window.memory.path.parent / usage_log.FOLDER_NAME)  # 同正式視窗，只記在本機
+    error_log.install(window.check.errors)  # 其他分頁與子視窗的非預期錯誤跟核對頁記在同一處（#720）
     master.mainloop()
 
 

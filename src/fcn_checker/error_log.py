@@ -1,12 +1,16 @@
-"""非預期錯誤的本機紀錄（#627）：核對頁的背景工作與 `fcn-batch` 出了非預期錯誤時，把完整的錯誤追蹤（traceback）記在本機。
+"""非預期錯誤的本機紀錄（#627）：視窗的背景工作與 `fcn-batch` 出了非預期錯誤時，把完整的錯誤追蹤（traceback）記在本機。
 
 畫面上的錯訊只有一行，維護的人事後靠這份紀錄找出是哪一行程式出錯（#625 就是因為沒有 traceback 查了很久）。
 
-- 只記非預期錯誤：`IngestionError` 這類給作業人員看的錯誤由呼叫端先接走，不會進來。
+- 核對頁（`CheckTab`）與 `fcn-batch` 各自拿一個 `ErrorLog` 直接記。
+- 其他分頁與子視窗（#720）：視窗啟動時（`spw-panel`、`spw-backup` 的 `main`）用 `install` 把核對頁那一個裝成全程式共用的紀錄，
+  `sp_workflow.tabs.base.ActionRunner` 與吞掉程式錯誤的視窗動作（`sp_workflow.window_actions` 的比價、自動拆股登記）
+  用 `report` 記到這裡；沒裝時（測試、只呼叫 function 的程式）`report` 什麼都不做。背景執行緒也可以呼叫。
+- 只記非預期錯誤：`IngestionError`、`OperatorError` 這類給作業人員看的錯誤由呼叫端先接走，不會進來。
 - 存在 `.local/errors/YYYY-MM-DD.jsonl`（跟使用紀錄 `.local/usage/` 同一層），一行一筆：時間（`time`）、哪個動作（`action`，
   例：「載入預覽」「fcn-batch」）、例外類型（`type`）、訊息（`message`）、traceback（`traceback`）、
   程式版本（`program_commit`，同核對紀錄，取不到時為 null；第一次記錄時查一次後沿用，免得每筆都在主執行緒跑 git）。
-- 隱私比照使用紀錄（`sp_workflow.usage_log`、#560）：訊息與 traceback 裡的 TDCC（連續 6 位以上的數字）寫入前換成「＊」，
+- 隱私比照使用紀錄（`sp_workflow.usage_log`、#560）：動作名稱、訊息與 traceback 裡的 TDCC（連續 6 位以上的數字）寫入前換成「＊」，
   使用者家目錄換成「~」（路徑裡不留 Windows 使用者名稱）；不記檔案內容，traceback 也不含變數的值。
 - 寫不進去（資料夾唯讀、磁碟滿）或組紀錄時出錯一律略過，`record` 回傳 False；不能讓畫面另跳錯誤或擋住原本的錯訊。
 """
@@ -44,7 +48,7 @@ class ErrorLog:
             now = self.clock()
             entry = {
                 "time": now.isoformat(timespec="seconds"),
-                "action": action,
+                "action": masked(action),
                 "type": type(error).__name__,
                 "message": masked(str(error)),
                 "traceback": masked("".join(traceback.format_exception(error))),
@@ -70,3 +74,18 @@ def masked(text: str) -> str:
         pattern = r"[\\/]".join(re.escape(part) for part in re.split(r"[\\/]", home))
         text = re.sub(pattern, "~", text, flags=re.IGNORECASE)
     return _TDCC.sub(TDCC_MASK, text)
+
+
+_installed: ErrorLog | None = None  # `install` 裝上的全程式共用紀錄（#720）
+
+
+def install(log: ErrorLog | None) -> None:
+    """把 `log` 裝成全程式共用的紀錄（視窗的 `main` 呼叫一次）；None 拿掉（測試用）。"""
+    global _installed
+    _installed = log
+
+
+def report(action: str, error: BaseException) -> bool:
+    """記到 `install` 裝上的紀錄；記好回傳 True，沒裝或記不了回傳 False（不丟例外）。"""
+    log = _installed
+    return log is not None and log.record(action, error)
