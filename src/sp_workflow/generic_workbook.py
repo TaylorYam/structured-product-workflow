@@ -30,8 +30,7 @@
   是要寫的值），再確認原檔在這段期間沒被改過，才用 `os.replace` 取代原檔；任何一步失敗原檔不動、暫存檔刪掉。
   不另留備份：只填空白格（價格欄覆寫照原規則），結果表逐檔列出回填格數與原因。
 - 開工前與取代時都檢查檔案有沒有被鎖住（無法以寫入方式開啟、取代失敗）：
-  丟 `WorkbookLockedError`（訊息只寫檔名），什麼都不寫。不看 Excel 的 `~$` 鎖定檔：公槽上常留著舊的鎖定檔，
-  沒人開也會卡住（#713）；Excel 開著時以寫入方式開啟本來就會失敗。
+  丟 `WorkbookLockedError`（訊息只寫檔名），什麼都不寫。不看 Excel 的 `~$` 鎖定檔（原因見 `_ensure_writable`）。
 - 沒有要寫的格子時不重寫檔案。
 """
 
@@ -284,7 +283,7 @@ def _places(hits: Sequence[tuple[_SheetPart, int]], shown: int = 10) -> str:
 def _ensure_writable(path: Path) -> None:
     """開工前檢查：檔案在、能以寫入方式開啟；不行時丟錯，什麼都不寫。
 
-    不看 `~$` 鎖定檔：公槽上 Excel 當掉或斷線後常留著，沒人開也會擋住（#713）。
+    不看 `~$` 鎖定檔：公槽上 Excel 當掉或斷線後常留著，沒人開也會擋住（#713）；Excel 開著時以寫入方式開啟本來就會失敗。
     """
     name = path.name
     if not path.is_file():
