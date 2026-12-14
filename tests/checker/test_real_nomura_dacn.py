@@ -68,7 +68,7 @@ def test_samples_follow_the_sampled_dacn_terms(documents):
         f = ts.f
         assert (f("ko_observation").value, f("ko_memory").value, f("currency_zh").value) == ("D", True, "美元")
         assert len(f("underlyings").value) >= 3
-        assert f("guaranteed_periods").value == f("first_callable_period").value == 1
+        assert f("coupon_guaranteed_periods").value == f("first_callable_period").value == 1
         assert f("coupon_barrier_pct").value == f("strike_pct").value
         ki[f("ki_type").value] += 1
     assert ki == Counter({"none": 8, "AM": 3})
@@ -86,7 +86,7 @@ def test_annual_rate_places_agree_and_scenario2_recomputes(documents):
         assert [m.value for m in ts.coupon_mentions] == [annual, annual]
         t, g, p = (
             Decimal(f("tenor_months").value),
-            Decimal(f("guaranteed_periods").value),
+            Decimal(f("coupon_guaranteed_periods").value),
             f("accrual_scenario_pct").value,
         )
         expected = (annual * (g + p / 100 * (t - g)) / t).quantize(Decimal("0.01"), ROUND_HALF_UP)

@@ -16,7 +16,7 @@ from decimal import Decimal
 
 from ..schema import DetectionResult, Evidence, Line, ParsedField
 from ..text import squash
-from . import bnp, bnp_tables
+from . import bnp, bnp_tables, dacn
 from .common import Mention, derived
 from .layout import Document, TextIndex, capture
 
@@ -139,7 +139,7 @@ def read(lines: Sequence[Line]) -> bnp.BnpTermSheet:
     doc, ch1 = base.document, base.chapter1
     f = dict(base.fields)
     art15 = TextIndex(doc.span_lines(ch1.spans.get("coupon")))
-    f["monthly_coupon_pct"], f["coupon_guaranteed_periods"] = _rate(
+    f["monthly_coupon_pct"], f[dacn.GUARANTEED] = _rate(
         art15, f["monthly_coupon_pct"], f["tenor_months"], f"{ch1.label('coupon')}配息公式"
     )
     del f["coupon_formula_pct"]  # FCN 的「固定配息金額 = 每單位面額 × X%」；DACN 改由 `_rate` 比三個 X
@@ -166,7 +166,7 @@ def barrier_pct(table: ParsedField, where: str) -> ParsedField:
 def _rate(art15: TextIndex, monthly: ParsedField, tenor: ParsedField, where: str) -> tuple[ParsedField, ParsedField]:
     """§15 配息公式 → 月配息率與保證期數 g（範本規格 §2.1、§3）：三個 X 須相同、第三段從 g+1 起、N = 天期；不成立時兩個
     欄位都讀不到（核對規則 §3.3、§3.5）。月配息率的證據沿用第一句（`monthly`）。"""
-    m_name, g_name = "monthly_coupon_pct", "coupon_guaranteed_periods"
+    m_name, g_name = "monthly_coupon_pct", dacn.GUARANTEED
     hits = list(art15.finditer(FORMULA))
     if len(hits) != 1:
         note = f"{where}出現多次" if hits else f"{where}的寫法不在範本規格內"

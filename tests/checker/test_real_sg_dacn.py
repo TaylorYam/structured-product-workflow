@@ -71,7 +71,7 @@ def test_samples_follow_the_sampled_dacn_terms(documents):
         f = ts.f
         assert (f("ko_observation").value, f("ko_memory").value, f("currency_zh").value) == ("D", True, "美元")
         assert len(f("underlyings").value) >= 3
-        g, tenor = f("guaranteed_periods").value, f("tenor_months").value
+        g, tenor = f("coupon_guaranteed_periods").value, f("tenor_months").value
         assert g == f("first_callable_period").value
         assert f("coupon_barrier_pct").value == f("strike_pct").value
         annual = f("coupon_pa_pct").value
@@ -92,7 +92,7 @@ def test_investor_sheets_agree_with_their_term_sheets(documents):
     pairs = [(by_code[(code, False)], s) for (code, iis), s in by_code.items() if iis]
     assert len(pairs) == 10
     for ts, iis in pairs:
-        for name in ("coupon_pa_pct", "guaranteed_periods"):
-            assert iis.f(name).value == ts.f(name).value, name
+        assert iis.f("coupon_pa_pct").value == ts.f("coupon_pa_pct").value
+        assert iis.f("guaranteed_periods").value == ts.f("coupon_guaranteed_periods").value
         assert [r[1:] for r in iis.f("accrual_ranges").value] == [r[1:] for r in ts.f("accrual_ranges").value]
         assert [o.value.value for o in iis.f("monthly_coupons").value] == [ts.f("monthly_coupon_pct").value]

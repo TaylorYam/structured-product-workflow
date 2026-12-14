@@ -11,7 +11,7 @@ import re
 from collections.abc import Sequence
 
 from ..schema import DetectionResult, Line, ParsedField
-from . import iis, ubs_dacn, ubs_iis
+from . import dacn, iis, ubs_dacn, ubs_iis
 from .layout import TextIndex
 
 TEMPLATE_ID = "ubs-zh-dacn-iis"
@@ -39,13 +39,13 @@ def read(lines: Sequence[Line]) -> iis.IisSheet:
     """照 UBS FCN 投資人須知讀出後，加讀保證期數。"""
     base = ubs_iis.read(lines)
     fields = dict(base.fields)
-    fields["guaranteed_periods"] = guaranteed(base.full_text)
-    return iis.IisSheet(fields, base.full_text, base.provided | {"guaranteed_periods"})
+    fields[dacn.IIS_GUARANTEED] = guaranteed(base.full_text)
+    return iis.IisSheet(fields, base.full_text, base.provided | {dacn.IIS_GUARANTEED})
 
 
 def guaranteed(ti: TextIndex) -> ParsedField:
     """收益分配事項的保證期數 g（`第一個月` → 1）；其他寫法沒有樣本，讀不到、轉人工（範本規格 §1.1）。"""
-    name = "guaranteed_periods"
+    name = dacn.IIS_GUARANTEED
     hits = list(ti.finditer(INCOME))
     if len(hits) != 1:
         return ParsedField.missing(name, "收益分配事項的配息寫法出現多次" if hits else "收益分配事項找不到配息寫法")

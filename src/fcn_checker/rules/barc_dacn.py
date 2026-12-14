@@ -13,7 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 
-from ..parsers.barc_dacn import Coupon, ScenarioCalc
+from ..parsers.barc_dacn import ScenarioCalc
 from ..parsers.barc_schedule import ScheduleRow
 from ..schema import CheckResult, Evidence
 from . import barc, dacn, kit
@@ -29,7 +29,7 @@ SAMPLED = kit.Sampled(
         kit.baskets,
         kit.ko("ko_observation"),
         kit.ki(("none", "AM")),
-        kit.guaranteed((1,), field="coupon_guaranteed_periods"),
+        dacn.guaranteed((1,)),
         kit.non_call((1,)),
     ),
     not_covered="依規則推得、待樣本驗證（轉人工覆核）：美元以外的幣別、單一標的、KO 每期觀察或非記憶式、KI 每日觀察、"
@@ -131,8 +131,9 @@ class _Case:
         return self.result(part, name, [f"{self.label}{why}"], None, review=True)
 
 
-def _step(decimals: int) -> Decimal:
-    """「四捨五入至小數點後第k位」的進位單位。"""
+def _step(decimals: int | None) -> Decimal:
+    """「四捨五入至小數點後第k位」的進位單位（§16 的配息算式一律讀出 k，`parsers/barc_dacn._coupon`）。"""
+    assert decimals is not None
     return Decimal(1).scaleb(-decimals)
 
 
@@ -140,7 +141,7 @@ def _periods(first: int, last: int) -> str:
     return f"第{first}個" if first == last else f"第{first}到{last}個"
 
 
-def _coupon_issues(c: _Case, calc: Coupon, want: tuple[int, int], span: str) -> list[str]:
+def _coupon_issues(c: _Case, calc: dacn.CouponRow, want: tuple[int, int], span: str) -> list[str]:
     issues = []
     if (calc.first, calc.last) != want:
         issues.append(f"配息期別寫「{_periods(calc.first, calc.last)}配息支付日」，應為「{_periods(*want)}」（{span}）")
@@ -178,7 +179,7 @@ def _accrual(c: _Case) -> CheckResult:
         return c.result("accrual", name, [why], hit, review=True)
     step = _step(a.decimals)
     expected = dacn.accrual_coupon(Decimal(c.denom), c.monthly, a.days, a.total_days, step)
-    issues = _coupon_issues(c, a, (c.g + 1, c.tenor), "保證期數 + 1～天期")
+    issues = _coupon_issues(c, a, dacn.accrual_span(c.g, c.tenor), "保證期數 + 1～天期")
     issues += dacn.accrual_coupon_issues(
         "每單位配息金額", a.amount, Decimal(c.denom), c.monthly, a.days, a.total_days, step
     )
@@ -251,7 +252,7 @@ def scenario_calculations(ctx: IssuerContext) -> list[CheckResult]:
     現金交割金額、總報酬率；算式的月配息率由共用情境規則 `scenario.params` 核對，n、N 本身與年化不核對。"""
     f = ctx.ts.f
     denom, monthly = f("denomination"), f("monthly_coupon_pct")
-    g, table = f("coupon_guaranteed_periods"), f("coupon_table")
+    g, table = f(dacn.GUARANTEED), f("coupon_table")
     out = []
     for name, key, label, final_label in CALC_CASES:
         pf = f(name)
@@ -269,9 +270,7 @@ def run_all(ctx: IssuerContext) -> list[CheckResult]:
     """月配息率推算（參考條件表年利率與天期），再加上說明書內部規則。"""
     return [
         kit.template_variant(ctx, SAMPLED),
-        dacn.guaranteed_periods(
-            ctx, 14, source="配息率 t 公式第 1 段", name="配息公式保證期數", field="coupon_guaranteed_periods"
-        ),
+        dacn.guaranteed_periods(ctx, 14, source="配息率 t 公式第 1 段", name="配息公式保證期數"),
         *coupon_barrier(ctx),
         observation_starts(ctx),
         barc.monthly_coupon(ctx),

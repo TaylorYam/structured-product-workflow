@@ -10,11 +10,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from decimal import ROUND_HALF_UP, Decimal
 
-from ..parsers.hsbc_dacn import Row, Scenario, Scenarios
-from ..schema import CheckResult, Evidence, Item, Line, ParsedField
+from ..parsers.dacn import CouponRow
+from ..parsers.hsbc_dacn import Scenario, Scenarios
+from ..schema import CheckResult, Item, ParsedField
 from ..schema import CheckStatus as S
 from . import dacn, hsbc, kit
 from .hsbc_ben import flagged_result
@@ -22,8 +22,7 @@ from .hsbc_scenario import PROFIT_TOLERANCE
 from .kit import Q2, Check, IssuerContext
 
 ISSUER = hsbc.ISSUER
-GUARANTEED = "coupon_guaranteed_periods"
-PERIODS_RID = "doc.coupon_periods"
+PERIODS_RID = dacn.PERIODS_RID
 CALC_RID = "doc.scenario_calculations"
 WHERE = "第一章第 18 條"
 RESIDUE_STATUS = S.MISMATCH  # 表後除了範本固定的 `註3：[…]` 以外的方括號：判不一致（同 HSBC BEN）
@@ -44,7 +43,7 @@ SAMPLED = kit.Sampled(
         _count,
         # 每期觀察（MKI）另由 kit.monthly_ki 維持人工（#386），不寫「待樣本驗證」
         kit.ki(("none", "P")),
-        kit.guaranteed((1,), field=GUARANTEED),
+        dacn.guaranteed((1,)),
         kit.non_call((1,)),
     ),
     manual=(kit.monthly_ki,),
@@ -70,23 +69,12 @@ NOT_COVERED = [
 ]
 
 
-def _ev(lines: Iterable[Line]) -> list[Evidence]:
-    return [Evidence.of(x) for x in lines]
-
-
 def accrual_range(ctx: IssuerContext) -> CheckResult:
     """第 11 條(1)「第a至T個計息期間：每單位面額 x 變動配息率」的期別 = 第 g + 1 期到天期（核對規則 §3.3）。"""
-    f = ctx.ts.f
-    g, tenor, rng = f(GUARANTEED), f("tenor_months"), f("accrual_range")
-    check = kit.doc_check(ctx, PERIODS_RID, "accrual_range", "第一章第 11 條(1) 區間配息期別", g, tenor, rng)
-    if (problem := check.blocked) is not None:
-        return problem
-    a, b = rng.value
-    return check.compare(
-        f"{g.value + 1}～{tenor.value}",
-        f"{a}～{b}",
-        evidence=list(rng.evidence),
-        fail_message="「第a至T個計息期間：每單位面額 x 變動配息率」須從保證期數 g + 1 起到天期（第 15 條(1)）",
+    return dacn.accrual_range(
+        ctx,
+        "第一章第 11 條(1) 區間配息期別",
+        "「第a至T個計息期間：每單位面額 x 變動配息率」須從保證期數 g + 1 起到天期（第 15 條(1)）",
     )
 
 
@@ -131,20 +119,9 @@ def _scenarios(ctx: IssuerContext) -> ParsedField:
     return ctx.ts.f("scenario_coupons")
 
 
-def _span(rows: list[Row]) -> str | None:
-    return "、".join(f"{r.first}～{r.last}" if r.last > r.first else str(r.first) for r in rows) or None
-
-
-def _times_ok(row: Row) -> bool:
+def _times_ok(row: CouponRow) -> bool:
     """`× c` 的 c（沒寫時視為 1）= 這一列的期數。"""
     return (row.times or 1) == row.last - row.first + 1
-
-
-def _unreadable(ctx: IssuerContext, rid: str, field: str, name: str, sc: Scenario) -> CheckResult:
-    pf = ParsedField.invalid(field, list(sc.lines), sc.problem) if sc.lines else ParsedField.missing(field, sc.problem)
-    blocked = kit.doc_check(ctx, rid, field, name, pf).blocked
-    assert blocked is not None  # 讀不到或無效的欄位一定擋下
-    return blocked
 
 
 def scenario_periods(ctx: IssuerContext) -> list[CheckResult]:
@@ -152,38 +129,40 @@ def scenario_periods(ctx: IssuerContext) -> list[CheckResult]:
     保證期數（`doc.scenario_guaranteed_periods`）；區間配息列（`doc.coupon_periods`）情境一只有第 g + 1 期（在下一期提前到期）、
     情境二是第 g + 1 至 T 期（T = 天期）、情境三沒有區間配息列且寫「第g+1個至第T個計息期間皆無累積配息」；`× c` 的 c = 列的期數。"""
     f = ctx.ts.f
-    g, tenor, scs = f(GUARANTEED), f("tenor_months"), _scenarios(ctx)
+    g, tenor, scs = f(dacn.GUARANTEED), f("tenor_months"), _scenarios(ctx)
     if not scs.ok:
-        return [
-            kit.doc_check(ctx, "doc.scenario_guaranteed_periods", "scenario_coupons", f"{WHERE}情境", scs).review(scs)
-        ]
+        return [kit.doc_check(ctx, dacn.SCENARIO_GUARANTEED_RID, "scenario_coupons", f"{WHERE}情境", scs).review(scs)]
     out = []
     for sc in scs.value.cases:
         key = f"情境{sc.number}"
-        fixed_field, fixed_name = f"{key}_guaranteed_periods", f"{WHERE}{sc.case}固定配息的期別"
+        fixed_name = f"{WHERE}{sc.case}固定配息的期別"
         if sc.problem:
-            out.append(_unreadable(ctx, "doc.scenario_guaranteed_periods", fixed_field, fixed_name, sc))
+            out.append(
+                dacn.unreadable(
+                    ctx, dacn.SCENARIO_GUARANTEED_RID, f"{key}_guaranteed_periods", fixed_name, sc.lines, sc.problem
+                )
+            )
             continue
         fixed = [r for r in sc.rows if r.fixed]
         accrual = [r for r in sc.rows if not r.fixed]
-        check = kit.doc_check(ctx, "doc.scenario_guaranteed_periods", fixed_field, fixed_name, g)
+        check = dacn.scenario_guaranteed(ctx, key, fixed_name, g)
         if (problem := check.blocked) is None:
             spans = "、".join(f"1～{s.last}" for s in sc.fixed_spans) or None
+            lead = dacn.leading_fixed(sc.rows)
             ok = (
-                len(fixed) == 1
-                and sc.rows[0] is fixed[0]
-                and (fixed[0].first, fixed[0].last) == (1, g.value)
-                and _times_ok(fixed[0])
+                lead is not None
+                and lead.last == g.value
+                and _times_ok(lead)
                 and bool(sc.fixed_spans)
                 and all(s.last == g.value for s in sc.fixed_spans)
             )
             out.append(
                 check.compare(
                     f"1～{g.value}",
-                    f"算式 {_span(fixed)}；發放固定配息 {spans}",
+                    f"算式 {dacn.row_spans(fixed)}；發放固定配息 {spans}",
                     ok=ok,
-                    evidence=_ev(x for r in fixed or sc.rows for x in r.lines)
-                    + _ev(x for s in sc.fixed_spans for x in s.lines),
+                    evidence=dacn.row_evidence(fixed or sc.rows)
+                    + kit.evidence(x for s in sc.fixed_spans for x in s.lines),
                     fail_message="第一行須是固定配息「第1個至第g個計息期間 … 固定配息率」（× 期數），且「本商品於第1個至第g個"
                     "計息期間發放固定配息」，g = 第 11 條(1) 的保證期數",
                 )
@@ -195,14 +174,14 @@ def scenario_periods(ctx: IssuerContext) -> list[CheckResult]:
 
 
 def _accrual_periods(
-    ctx: IssuerContext, sc: Scenario, accrual: list[Row], g: ParsedField, tenor: ParsedField
+    ctx: IssuerContext, sc: Scenario, accrual: list[CouponRow], g: ParsedField, tenor: ParsedField
 ) -> CheckResult:
     name = f"{WHERE}{sc.case}區間配息的期別"
     check = kit.doc_check(ctx, PERIODS_RID, f"情境{sc.number}_accrual_periods", name, g, tenor)
     if (problem := check.blocked) is not None:
         return problem
-    first, last = g.value + 1, tenor.value
-    ev = _ev(x for r in sc.rows for x in r.lines) + _ev(x for s in sc.no_accrual for x in s.lines)
+    first, last = dacn.accrual_span(g.value, tenor.value)
+    ev = dacn.row_evidence(sc.rows) + kit.evidence(x for s in sc.no_accrual for x in s.lines)
     if sc.number == 1:
         expected, ok = str(first), len(accrual) == 1 and (accrual[0].first, accrual[0].last) == (first, first)
         message = "情境分析一在第 g + 1 期提前到期：區間配息列只有「第g+1個計息期間」"
@@ -213,7 +192,7 @@ def _accrual_periods(
         none = "、".join(f"{s.first}～{s.last}" for s in sc.no_accrual) or None
         return check.compare(
             f"{first}～{last} 皆無累積配息",
-            f"{none} 皆無累積配息" if not accrual else f"區間配息列 {_span(accrual)}",
+            f"{none} 皆無累積配息" if not accrual else f"區間配息列 {dacn.row_spans(accrual)}",
             ok=not accrual
             and len(sc.no_accrual) == 1
             and (sc.no_accrual[0].first, sc.no_accrual[0].last) == (first, last),
@@ -222,14 +201,14 @@ def _accrual_periods(
         )
     return check.compare(
         expected,
-        _span(accrual),
+        dacn.row_spans(accrual),
         ok=ok and all(_times_ok(r) for r in accrual) and sc.rows[-1] is accrual[-1],
         evidence=ev,
         fail_message=message + "；「× c」的 c 須等於期數",
     )
 
 
-def _row_issues(row: Row, annual: Decimal) -> list[str]:
+def _row_issues(row: CouponRow, annual: Decimal) -> list[str]:
     """配息算式驗算：A = D × 年利率 ÷ 12（× n/Nt）（× c），四捨五入（half-up）到小數點以下 2 位；年利率 ÷ 12 不先進位（2 份
     樣本都是這樣算：月配息率寫到 4 位，用寫出的月配息率會差 0.01）。"""
     times = row.times or 1
@@ -241,15 +220,15 @@ def _row_issues(row: Row, annual: Decimal) -> list[str]:
         return [
             f"固定配息 {row.amount} 應為 {row.denomination} × {annual}% ÷ 12{shown} = {expected}（四捨五入到小數點以下 2 位）"
         ]
-    assert row.n is not None and row.total_days is not None
+    assert row.days is not None and row.total_days is not None
     if row.total_days == 0:
         return [f"區間配息 {row.amount} 的算式 n/Nt 的 Nt 是 0，算不出"]
-    expected = (row.denomination * annual / 1200 * row.n / row.total_days * times).quantize(Q2, ROUND_HALF_UP)
+    expected = (row.denomination * annual / 1200 * row.days / row.total_days * times).quantize(Q2, ROUND_HALF_UP)
     if expected == row.amount:
         return []
     shown = f" × {times}" if row.times else ""
     return [
-        f"區間配息 {row.amount} 應為 {row.denomination} × {annual}% ÷ 12 × ({row.n} ÷ {row.total_days}){shown} = {expected}"
+        f"區間配息 {row.amount} 應為 {row.denomination} × {annual}% ÷ 12 × ({row.days} ÷ {row.total_days}){shown} = {expected}"
         "（四捨五入到小數點以下 2 位）"
     ]
 
@@ -269,26 +248,17 @@ def scenario_calculations(ctx: IssuerContext) -> list[CheckResult]:
     for sc in value.cases:
         field, name = f"情境{sc.number}_coupons", f"{WHERE}{sc.case}配息算式"
         if sc.problem:
-            out.append(_unreadable(ctx, CALC_RID, field, name, sc))
+            out.append(dacn.unreadable(ctx, CALC_RID, field, name, sc.lines, sc.problem))
             continue
-        check = kit.doc_check(ctx, CALC_RID, field, name)
-        ev = _ev(x for r in sc.rows for x in r.lines)
-        issues = [x for r in sc.rows for x in _row_issues(r, annual.value)]
-        if any(not r.fixed and r.total_days == 0 for r in sc.rows):
-            out.append(
-                check.result(S.REVIEW_REQUIRED, reason="document_inconsistent", message="；".join(issues), evidence=ev)
+        out.append(
+            dacn.verdict(
+                kit.doc_check(ctx, CALC_RID, field, name),
+                [x for r in sc.rows for x in _row_issues(r, annual.value)],
+                dacn.row_evidence(sc.rows),
+                "依文件寫的 n、Nt 驗算；年利率 ÷ 12 不先進位，四捨五入（half-up）到小數點以下 2 位",
+                incalculable=any(not r.fixed and r.total_days == 0 for r in sc.rows),
             )
-        else:
-            out.append(
-                check.compare(
-                    None,
-                    None,
-                    ok=not issues,
-                    evidence=ev,
-                    tolerance="依文件寫的 n、Nt 驗算；年利率 ÷ 12 不先進位，四捨五入（half-up）到小數點以下 2 位",
-                    fail_message="；".join(issues),
-                )
-            )
+        )
         if sc.number == 1:
             out.append(_principal(ctx, sc, denom.value))
         if not sc.worst:
@@ -303,14 +273,14 @@ def _initial(ctx: IssuerContext, value: Scenarios, notional: Decimal, denom: Dec
             S.REVIEW_REQUIRED,
             reason="scenario_formula_unknown",
             message="找不到「每單位期初投資金額 = 金額 (= 面額 × 發行價格)」",
-            evidence=_ev(value.assumption_lines[:2]),
+            evidence=kit.evidence(value.assumption_lines[:2]),
         )
     bad = [x for x in value.initial if (x[0], x[1], x[2]) != (notional, denom, issue)]
     return check.compare(
         notional,
         ", ".join(str(x[0]) for x in value.initial),
         ok=not bad,
-        evidence=_ev(x for item in value.initial for x in item[3]),
+        evidence=kit.evidence(x for item in value.initial for x in item[3]),
         message=f"面額 {denom} × 發行價格 {issue}%",
     )
 
@@ -322,13 +292,13 @@ def _principal(ctx: IssuerContext, sc: Scenario, denom: Decimal) -> CheckResult:
             S.REVIEW_REQUIRED,
             reason="scenario_formula_unknown",
             message="找不到「自動提前到期給付金額為每單位面額 × 100% = 面額 × 100% = 金額」",
-            evidence=_ev(sc.lines[:2]),
+            evidence=kit.evidence(sc.lines[:2]),
         )
     return check.compare(
         denom,
         ", ".join(str(a) for _, a, _ in sc.principals),
         ok=all(d == denom and a == denom for d, a, _ in sc.principals),
-        evidence=_ev(x for *_, lines in sc.principals for x in lines),
+        evidence=kit.evidence(x for *_, lines in sc.principals for x in lines),
         message="每單位面額 × 100%",
     )
 
@@ -340,7 +310,7 @@ def _profit(ctx: IssuerContext, sc: Scenario, denom: Decimal, notional: Decimal)
             S.REVIEW_REQUIRED,
             reason="scenario_formula_unknown",
             message="找不到或有多處損益算式（面額 + 各期配息 − 期初投資金額 = 損益）",
-            evidence=_ev(sc.lines[:2]),
+            evidence=kit.evidence(sc.lines[:2]),
         )
     p = sc.profits[0]
     expected_terms = (denom, *(r.amount for r in sc.rows), -notional)
@@ -349,7 +319,7 @@ def _profit(ctx: IssuerContext, sc: Scenario, denom: Decimal, notional: Decimal)
         expected,
         p.total,
         ok=p.terms == expected_terms and abs(p.total - expected) <= PROFIT_TOLERANCE,
-        evidence=_ev(p.lines),
+        evidence=kit.evidence(p.lines),
         tolerance=f"損益總額與各項加總相差 ≤ {PROFIT_TOLERANCE}；各項金額須完全相等",
         message="面額 + " + " + ".join(str(r.amount) for r in sc.rows) + f" − {notional}",
         fail_message="（各項須依序為面額、各配息算式的金額、期初投資金額）",
@@ -363,9 +333,7 @@ def run_all(ctx: IssuerContext) -> list[CheckResult]:
         *hsbc.schedules(ctx),
         *hsbc.document_info(ctx),
         kit.template_variant(ctx, SAMPLED),
-        dacn.guaranteed_periods(
-            ctx, "第一章第 11 條(1)", source="配息公式「第1個（第1至g個）計息期間」固定配息率", field=GUARANTEED
-        ),
+        dacn.guaranteed_periods(ctx, "第一章第 11 條(1)", source="配息公式「第1個（第1至g個）計息期間」固定配息率"),
         accrual_range(ctx),
         accrual_rate(ctx),
         *coupon_barrier(ctx),

@@ -143,7 +143,7 @@ def read(lines: Sequence[Line]) -> sg.SgTermSheet:
         if m is None
         else dacn.barrier_from_strike(t8.lines_for(m.start(), m.end()), fields["strike_pct"])
     )
-    fields["guaranteed_periods"], fields["accrual_ranges"] = _periods(t8)
+    fields[dacn.GUARANTEED], fields["accrual_ranges"] = _periods(t8)
     _scenarios(fields, base.scenarios)
     mentions = [Mention.of_field("第 8 項配息率", fields["monthly_coupon_pct"])]
     return sg.SgTermSheet(fields, base.full_text, doc, base.scenarios, mentions)
@@ -171,10 +171,10 @@ def _periods(t8: TextIndex) -> tuple[ParsedField, ParsedField]:
     formula = list(t8.finditer(FORMULA))
     if len(formula) != 1:
         note = "第 8 項配息公式（第1~g個配息金額、第a~T個配息金額）缺漏、重複或不在範本規格內"
-        return ParsedField.missing("guaranteed_periods", note), ParsedField.missing("accrual_ranges", note)
+        return ParsedField.missing(dacn.GUARANTEED, note), ParsedField.missing("accrual_ranges", note)
     m = formula[0]
     lns = t8.lines_for(m.start(), m.end())
-    guaranteed = ParsedField.present("guaranteed_periods", int(m[1]) if m[1] else 1, lns)
+    guaranteed = ParsedField.present(dacn.GUARANTEED, int(m[1]) if m[1] else 1, lns)
     ranges, evidence = [("第 8 項配息公式第二行", int(m[2]), int(m[3]))], list(lns)
     for where, pattern in (("第 8 項 n(i)", ACCRUED), ("第 8 項 N(i)", TOTAL)):
         found = list(t8.finditer(pattern))

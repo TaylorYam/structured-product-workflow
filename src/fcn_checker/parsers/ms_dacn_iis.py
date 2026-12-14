@@ -56,5 +56,5 @@ def read(lines: Sequence[Line]) -> iis.IisSheet:
     """照 MS FCN 投資人須知讀出後，加讀保證期數。"""
     base = ms_iis.read(lines)
     fields = dict(base.fields)
-    fields["guaranteed_periods"] = ms_dacn.guaranteed(_income(lines), "guaranteed_periods", "收益分配事項")
-    return iis.IisSheet(fields, base.full_text, base.provided | {"guaranteed_periods"})
+    fields[dacn.IIS_GUARANTEED] = ms_dacn.guaranteed(_income(lines), dacn.IIS_GUARANTEED, "收益分配事項")
+    return iis.IisSheet(fields, base.full_text, base.provided | {dacn.IIS_GUARANTEED})

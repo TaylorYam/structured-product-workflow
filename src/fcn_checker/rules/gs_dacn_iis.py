@@ -17,7 +17,7 @@ STRIKE_RID = "iis.accrual_strike"
 
 def coupon_periods(ctx: IisIssuerContext) -> CheckResult:
     """二. 2. `(b)就t > g` 的 g = `(a)就t <= g` 的 g。"""
-    a, b = ctx.sheet.f("guaranteed_periods"), ctx.sheet.f("accrual_from_periods")
+    a, b = ctx.sheet.f(dacn.IIS_GUARANTEED), ctx.sheet.f("accrual_from_periods")
     check = Check("iis.coupon_periods", "accrual_from_periods", Item.expected("二. 2. (b) 的 g"), ctx.document).needs(
         a, b
     )

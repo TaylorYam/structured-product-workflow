@@ -34,7 +34,7 @@ SAMPLED = kit.Sampled(
         at_most_four,
         kit.ko("ko_observation"),
         kit.ki(("AM", "P")),  # 每期觀察（MKI）另由 `kit.monthly_ki` 維持人工
-        kit.guaranteed((1,), field="coupon_guaranteed_periods"),
+        dacn.guaranteed((1,)),
         kit.non_call((1,)),
     ),
     manual=(kit.monthly_ki,),
@@ -63,18 +63,12 @@ NOT_COVERED = [
 def scenario_guaranteed_periods(ctx: IssuerContext) -> list[CheckResult]:
     """第 18 項每個情境的「本商品第 g 個月發放固定配息」= 第 15 項 (2) 的保證期數（核對規則 §3.5，每個情境一筆）；找不到或
     出現多次轉人工覆核。"""
-    g = ctx.ts.f("coupon_guaranteed_periods")
+    g = ctx.ts.f(dacn.GUARANTEED)
     out = []
     for s in ctx.ts.scenarios.scenarios:
         if s.kind == "default":
             continue
-        check = kit.doc_check(
-            ctx,
-            "doc.scenario_guaranteed_periods",
-            f"情境{s.number}_guaranteed_periods",
-            f"第 18 項情境{s.number}固定配息的期數",
-            g,
-        )
+        check = dacn.scenario_guaranteed(ctx, f"情境{s.number}", f"第 18 項情境{s.number}固定配息的期數", g)
         if len(s.guaranteed) != 1:
             found = "出現多次" if s.guaranteed else "找不到"
             out.append(
@@ -104,7 +98,7 @@ def run_all(ctx: IssuerContext) -> list[CheckResult]:
     """說明書內部規則：只用讀出結果、審查標準與宣告的參考條件表欄位（年利率）。"""
     return [
         kit.template_variant(ctx, SAMPLED),
-        dacn.guaranteed_periods(ctx, 15, source="(2)「每單位配息金額(1)」固定配息", field="coupon_guaranteed_periods"),
+        dacn.guaranteed_periods(ctx, 15, source="(2)「每單位配息金額(1)」固定配息"),
         *scenario_guaranteed_periods(ctx),
         *ms.run_all(ctx, accrual=True),
     ]

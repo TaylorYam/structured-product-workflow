@@ -50,7 +50,7 @@
 | 標準欄位 | 主來源 | 擷取方式 |
 |---|---|---|
 | `monthly_coupon_pct`、`coupon_pa_pct` | §15 `月配息率：X% (即年利率Y%)` | 同 FCN（X 依顯示位數；樣本有 4 位、2 位與整數 `X%`） |
-| `coupon_guaranteed_periods`（BNP DACN 專屬） | §15 第 2 段 `第1個配息日`（或 `第1到g個配息日`） | g；第 3 段要從 `第g+1到N` 起、N = 天期，否則讀不到 |
+| `coupon_guaranteed_periods`（DACN 家族欄位，`parsers/dacn.py`） | §15 第 2 段 `第1個配息日`（或 `第1到g個配息日`） | g；第 3 段要從 `第g+1到N` 起、N = 天期，否則讀不到 |
 | `coupon_barrier_pct` | §11 `定界價格(Barrier Price)` 列的 `即期初價格之Y%` | 每檔都寫、須相同（同其他列）；價格 = 期初 × Y%（共用 `derive.prices` 的算法） |
 | `min_coupon_rate` | §17 `最低配息率為X%。` | X；DACN 沒有 `(年化)`，和月配息率比（FCN 和年利率比） |
 | `first_callable_period` | §14(8) `自第k 個配息期結束日` | 同 FCN D 型 |

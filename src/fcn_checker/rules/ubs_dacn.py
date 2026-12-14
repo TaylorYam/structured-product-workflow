@@ -25,7 +25,7 @@ SAMPLED = kit.Sampled(
         kit.baskets,
         kit.ko("ko_observation", memory_only=False),
         kit.ki(("none", "P")),  # 每期觀察（MKI）另由 `kit.monthly_ki` 維持人工
-        kit.guaranteed((1,), field="coupon_guaranteed_periods"),
+        dacn.guaranteed((1,)),
         kit.non_call((1,)),
     ),
     manual=(kit.monthly_ki,),
@@ -75,7 +75,7 @@ def coupon_barrier(ctx: IssuerContext) -> list[CheckResult]:
 def min_coupon_guarantee(ctx: IssuerContext) -> CheckResult:
     """十四「到期最低保證配息率：第一個月有固定配息」推得的保證期數 = 配息表保證期數（核對規則 §3.5）。"""
     f = ctx.ts.f
-    g, art14 = f("coupon_guaranteed_periods"), f("guaranteed_periods_art14")
+    g, art14 = f(dacn.GUARANTEED), f("guaranteed_periods_art14")
     return kit.doc_check(
         ctx,
         "doc.min_coupon_guarantee",
@@ -117,7 +117,7 @@ def run_all(ctx: IssuerContext) -> list[CheckResult]:
     """說明書內部規則：只用讀出結果與審查標準。"""
     return [
         kit.template_variant(ctx, SAMPLED),
-        dacn.guaranteed_periods(ctx, ART8, source="配息表「固定配息率」", field="coupon_guaranteed_periods"),
+        dacn.guaranteed_periods(ctx, ART8, source="配息表「固定配息率」"),
         *coupon_barrier(ctx),
         min_coupon_guarantee(ctx),
         *accrual_scope(ctx),

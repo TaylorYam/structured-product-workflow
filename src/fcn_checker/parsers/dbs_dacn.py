@@ -142,7 +142,7 @@ def read(lines: Sequence[Line]) -> dbs.DbsTermSheet:
         "range_upper", table, [r.texts.get("upper", "") for r in table.value.rows] if table.ok else None
     )
     full = fields["full_rate_periods"]
-    fields["guaranteed_periods"] = derived("guaranteed_periods", full, full.value)
+    fields[dacn.GUARANTEED] = derived(dacn.GUARANTEED, full, full.value)
     _scenario(fields, secs.get("商品投資收益計算方法及其他資料", []))
     return dbs.DbsTermSheet(fields, base.full_text)
 

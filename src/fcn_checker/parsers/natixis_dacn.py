@@ -189,7 +189,7 @@ def read(lines: Sequence[Line]) -> natixis.NatixisTermSheet:
         head_mark=BARRIER_HEAD,
         no_mark=f"第 9 項價格表執行價格欄的欄頭沒有「{BARRIER_HEAD}」，讀不到配息門檻",
     )
-    fields["guaranteed_periods"], fields["coupon_kinds"] = _coupon_kinds(doc.span_lines(arts.get(12)))
+    fields[dacn.GUARANTEED], fields["coupon_kinds"] = _coupon_kinds(doc.span_lines(arts.get(12)))
     fields["scenario_coupon_rows"] = _scenario_rows(doc.span_lines(arts.get(16)))
     return natixis.NatixisTermSheet(fields, base.full_text, doc)
 
@@ -206,16 +206,16 @@ def _coupon_kinds(art12: list[Line]) -> tuple[ParsedField, ParsedField]:
         rows.append(m)
     if a < 0 or not rows:
         note = "第 12 項日期表找不到「配息金額」欄或每列的「固定配息金額」「變動配息金額」"
-        return ParsedField.missing("guaranteed_periods", note), ParsedField.missing("coupon_kinds", note)
+        return ParsedField.missing(dacn.GUARANTEED, note), ParsedField.missing("coupon_kinds", note)
     kinds = tuple(m[5] for m in rows)
     evidence = ti.lines_for(rows[0].start(), rows[-1].end())
     g = next((n for n, k in enumerate(kinds) if k != GUARANTEED), len(kinds))
     if any(k == GUARANTEED for k in kinds[g:]):
         note = "第 12 項日期表的「固定配息金額」不是從第 1 期起連續（中間夾著「變動配息金額」）"
-        return ParsedField.invalid("guaranteed_periods", evidence, note), ParsedField.present(
+        return ParsedField.invalid(dacn.GUARANTEED, evidence, note), ParsedField.present(
             "coupon_kinds", kinds, evidence
         )
-    return ParsedField.present("guaranteed_periods", g, evidence), ParsedField.present("coupon_kinds", kinds, evidence)
+    return ParsedField.present(dacn.GUARANTEED, g, evidence), ParsedField.present("coupon_kinds", kinds, evidence)
 
 
 def _scenario_rows(art16: list[Line]) -> ParsedField:

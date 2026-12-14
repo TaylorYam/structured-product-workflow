@@ -809,11 +809,11 @@ def read(lines: Sequence[Line], price_spec: price_table.TableSpec = PRICE_TABLE)
     tables = schedule.find_tables(doc, arts.get(13))
     flds["coupon_table"] = schedule.coupon_table(tables)
     flds["ko_table"] = schedule.ko_table(tables, flds["ko_observation"])
-    flds["guaranteed_periods"] = schedule.guaranteed_periods(flds["ko_table"])
-    flds["guaranteed_periods_text"] = schedule.guaranteed_periods_text(doc, arts.get(13))
+    flds["ko_guaranteed_periods"] = schedule.ko_guaranteed_periods(flds["ko_table"])
+    flds["ko_guaranteed_periods_text"] = schedule.ko_guaranteed_periods_text(doc, arts.get(13))
     flds["observation_t_ranges"] = schedule.observation_t_ranges(doc, arts.get(13))
     flds["schedule_table"] = schedule.date_table(
-        flds["coupon_table"], flds["ko_table"], flds["ko_observation"], flds["guaranteed_periods"]
+        flds["coupon_table"], flds["ko_table"], flds["ko_observation"], flds["ko_guaranteed_periods"]
     )
     flds["autocall_schedule"] = schedule.autocall_schedule(flds.__getitem__)
 

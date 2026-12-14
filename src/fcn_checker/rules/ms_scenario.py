@@ -132,7 +132,7 @@ def _accrual_pnl(ctx, rid, s, tag, item, ov, a, denom, tenor, readable: bool) ->
     次數 − g（獲利情境取假設段的配息次數、較差情境 = 天期；B 是 0 可以不寫）；損益 = 各項金額 × 次數加總 − 面額。
     區間計息算式讀不出、同一情境兩個以上不同的 B、或區間計息項對不到 B 時轉人工覆核（不猜）。"""
     field = f"{tag}_pnl"
-    g = ctx.ts.f("coupon_guaranteed_periods")
+    g = ctx.ts.f(dacn.GUARANTEED)
     if not g.ok:
         return Check(rid, field, item, ctx.document, ov=(ov,)).review(g)
     review = _accrual_pnl_unknown(s, readable)

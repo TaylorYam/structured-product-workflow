@@ -90,7 +90,7 @@ def version_problems(doc: Document) -> list[str]:
         out.append(f"{KO_WHERE}第 " + "、".join(map(str, dated)) + " 列有日期、觸發百分比卻不是數字")
     elif problem := stepdown.step_problem(_ko_terms(ko)):
         out.append(problem)
-    g = schedule.guaranteed_periods(ko)
+    g = schedule.ko_guaranteed_periods(ko)
     if obs.ok and obs.value == "D" and g.ok and g.value == 0:
         # FCN_Express 的寫法（比價日_1 = 第 1 期期始日）：ADR 0033 的 KO 期別會錯一期（範本規格 §3）
         out.append("每日型提前出場表第 1 期期始日就有日期（沒有 Non-Call），KO 每期往下降沒有這個樣本")

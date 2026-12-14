@@ -46,7 +46,7 @@
 | `coupon_barrier_pct` | 表1 表頭 `區間下限價格 (期初價格的X%)` | X（2 位）；累積日數定義是 §2.1 第 2 段才交出（證據掛定義句與表頭）；表頭讀不到 % → 讀不到 |
 | （配息門檻價格） | 表1 `區間下限價格` 欄 | 每列 `{標的幣別} 123.4567`；= 期初價格 × X%（§5） |
 | （區間上限） | 表1 `區間上限價格` 欄 | 每列文字；樣本都是 `不適用`；有數字或其他文字 → 沒有樣本的型態（核對規則 §3.1） |
-| `guaranteed_periods` | `配息資料及計算公式：` 的 `對於第1個觀察期間而言，利率為最大利率值`（g ≥ 2 寫 `第1~g個`） | g（同 FCN 的「第 1～k 期」讀法） |
+| `coupon_guaranteed_periods` | `配息資料及計算公式：` 的 `對於第1個觀察期間而言，利率為最大利率值`（g ≥ 2 寫 `第1~g個`） | g（同 FCN 的「第 1～k 期」讀法） |
 | `coupon_pa_pct`、`monthly_coupon_pct` | `最大利率值：…為a%（即y%/12），無條件進位至小數點後第四位。` | 同 FCN（y 年利率、a 最大利率值） |
 
 `main_price_table`、`scenario_reprint_table` 多交區間下限欄（共用 `scenario.reprint` 逐格比，核對規則 §3.4）；`underlying_prices` 每列多區間下限價格（DBS DACN 專屬規則核對）；區間上限欄每列的文字另交 `range_upper`；情境種類與 `於第a~b個觀察期間` 另交 `scenario_titles`、`scenario_ranges`。

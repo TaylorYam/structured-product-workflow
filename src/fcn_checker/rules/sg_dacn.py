@@ -23,7 +23,7 @@ SAMPLED = kit.Sampled(
         kit.baskets,
         kit.ki(("none", "AM")),
         kit.currency(("USD", "JPY")),  # 日圓：OOS 回報包第一份樣本（2026-11-02 使用者決定開放，workflow #426）
-        kit.guaranteed((1, 2)),
+        dacn.guaranteed((1, 2)),
     ),
     not_covered="依規則推得、待樣本驗證（轉人工覆核）：KO 每期觀察、非記憶式、無自動提前出場、單一標的、KI 每日／每期觀察、"
     "美元與日圓以外的計價、保證期數不是 1 或 2；寫法和現行版不同的範本不支援（不看交易日早晚）",
@@ -60,10 +60,10 @@ def _period_text(span: tuple[int, int]) -> str:
 def accrual_range(ctx: IssuerContext) -> CheckResult:
     """配息公式第二行、n(i)、N(i) 的期別範圍都 = 第 g+1 期～天期（核對規則 §3.5）。"""
     f = ctx.ts.f
-    g, tenor, ranges = f("guaranteed_periods"), f("tenor_months"), f("accrual_ranges")
+    g, tenor, ranges = f(dacn.GUARANTEED), f("tenor_months"), f("accrual_ranges")
     issues = []
     if g.ok and tenor.ok and ranges.ok:
-        want = (g.value + 1, tenor.value)
+        want = dacn.accrual_span(g.value, tenor.value)
         for where, a, b in ranges.value:
             if (a, b) != want:
                 issues.append(
@@ -83,7 +83,7 @@ def scenario_terms(ctx: IssuerContext) -> list[CheckResult]:
     """第 15 項情境（核對規則 §3.8）：剛好五個且標題依序（不同轉人工覆核）；每個情境保證期算式 = 第 1～g 期、計息期算式
     情境二 = 第 g+1 期、情境三～五 = 第 g+1～天期（情境一沒有），算式找不到或重複轉人工覆核、期別不對判不一致。"""
     f = ctx.ts.f
-    terms, g, tenor = f("scenario_terms"), f("guaranteed_periods"), f("tenor_months")
+    terms, g, tenor = f("scenario_terms"), f(dacn.GUARANTEED), f("tenor_months")
     titles = kit.doc_check(ctx, "doc.scenario_terms", "scenario_titles", "第 15 項情境標題", terms)
     if (blocked := titles.blocked) is not None:
         return [blocked]
@@ -107,7 +107,8 @@ def scenario_terms(ctx: IssuerContext) -> list[CheckResult]:
         return out
     missing, wrong = [], []
     for t, (_, _, kind) in zip(terms.value, SCENARIOS, strict=True):
-        want_accrual = {"none": (), "next": ((g.value + 1, g.value + 1),), "rest": ((g.value + 1, tenor.value),)}[kind]
+        rest = dacn.accrual_span(g.value, tenor.value)
+        want_accrual = {"none": (), "next": ((rest[0], rest[0]),), "rest": (rest,)}[kind]
         for what, got, want in (
             ("保證期配息算式", t.guaranteed, ((1, g.value),)),
             ("計息期配息算式", t.accrual, want_accrual),
@@ -144,7 +145,7 @@ def run_all(ctx: IssuerContext) -> list[CheckResult]:
     """說明書內部規則：只用讀出結果、審查標準與宣告的參考條件表欄位（年利率）。"""
     return [
         kit.template_variant(ctx, SAMPLED),
-        dacn.guaranteed_periods(ctx, 8),
+        dacn.guaranteed_periods(ctx, 8, result_field=dacn.OLD_RESULT_FIELD),
         accrual_range(ctx),
         *scenario_terms(ctx),
         *sg.monthly_coupon(ctx),

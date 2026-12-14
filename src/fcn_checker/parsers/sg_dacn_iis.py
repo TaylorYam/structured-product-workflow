@@ -14,7 +14,7 @@ from decimal import Decimal
 from .. import standard_fields
 from ..schema import DetectionResult, Line, ParsedField
 from ..text import squash
-from . import iis, sg_dacn, sg_iis
+from . import dacn, iis, sg_dacn, sg_iis
 from .layout import TextIndex
 
 TEMPLATE_ID = "sg-zh-dacn-iis"
@@ -78,11 +78,11 @@ def read(lines: Sequence[Line]) -> iis.IisSheet:
     st = TextIndex(sec) if sec is not None else None
     if st is None:
         note = "找不到「收益分配事項，舉例如下：」到「贖回價金之計算：」段落"
-        for name in ("coupon_pa_pct", "guaranteed_periods", "accrual_ranges"):
+        for name in ("coupon_pa_pct", dacn.IIS_GUARANTEED, "accrual_ranges"):
             fields[name] = ParsedField.missing(name, note)
     else:
         fields["coupon_pa_pct"] = iis.capture("coupon_pa_pct", st, sg_dacn.ANNUAL, Decimal)
-        fields["guaranteed_periods"], fields["accrual_ranges"] = _periods(st)
+        fields[dacn.IIS_GUARANTEED], fields["accrual_ranges"] = _periods(st)
     fields["monthly_coupons"] = iis.occurrences(
         "monthly_coupons",
         ti,
@@ -101,10 +101,10 @@ def _periods(st: TextIndex) -> tuple[ParsedField, ParsedField]:
     formula = list(st.finditer(FORMULA))
     if len(formula) != 1:
         note = "收益分配事項配息公式（第1~g個配息金額、第a~T個配息金額）缺漏、重複或不在範本規格內"
-        return ParsedField.missing("guaranteed_periods", note), ParsedField.missing("accrual_ranges", note)
+        return ParsedField.missing(dacn.IIS_GUARANTEED, note), ParsedField.missing("accrual_ranges", note)
     m = formula[0]
     lns = st.lines_for(m.start(), m.end())
-    guaranteed = ParsedField.present("guaranteed_periods", int(m[1]) if m[1] else 1, lns)
+    guaranteed = ParsedField.present(dacn.IIS_GUARANTEED, int(m[1]) if m[1] else 1, lns)
     ranges, evidence = [("收益分配事項配息公式第二行", int(m[2]), int(m[3]))], list(lns)
     for where, pattern in (("收益分配事項 n(i)", ACCRUED), ("收益分配事項 N(i)", sg_dacn.TOTAL)):
         found = list(st.finditer(pattern))

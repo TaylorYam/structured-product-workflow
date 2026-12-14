@@ -9,15 +9,22 @@ from collections.abc import Callable
 from typing import Any
 
 from ..schema import CheckResult
-from . import iis, sg_iis
+from . import dacn, iis, sg_iis
 from .iis import IisIssuerContext
 
 
 def vs_article8(
-    ctx: IisIssuerContext, rid: str, field: str, name: str, show: Callable[[Any], Any] = lambda v: v
+    ctx: IisIssuerContext,
+    rid: str,
+    field: str,
+    name: str,
+    show: Callable[[Any], Any] = lambda v: v,
+    *,
+    source: str | None = None,
 ) -> CheckResult:
-    """投資人須知欄位 `field` = 同商品說明書第 8 項同名欄位（`show` 轉成顯示值；SG BEN、Snowball 投資人須知也用）。"""
-    return iis.vs_term_sheet(ctx, rid, field, name, show=show, message="須等於說明書第 8 項")
+    """投資人須知欄位 `field` = 同商品說明書第 8 項的欄位 `source`（預設同名；`show` 轉成顯示值；SG BEN、Snowball 投資人須知
+    也用）。"""
+    return iis.vs_term_sheet(ctx, rid, field, name, source=source, show=show, message="須等於說明書第 8 項")
 
 
 def _ranges(value: Any) -> str:
@@ -28,7 +35,7 @@ def _ranges(value: Any) -> str:
 def run_all(ctx: IisIssuerContext) -> list[CheckResult]:
     return [
         vs_article8(ctx, "iis.coupon_pa_term_sheet", "coupon_pa_pct", "年配息率 %"),
-        vs_article8(ctx, "iis.guaranteed_periods", "guaranteed_periods", "配息公式保證期數"),
+        vs_article8(ctx, "iis.guaranteed_periods", dacn.IIS_GUARANTEED, "配息公式保證期數", source=dacn.GUARANTEED),
         vs_article8(ctx, "iis.guaranteed_periods", "accrual_ranges", "區間累積配息期別範圍", _ranges),
         *sg_iis.run_all(ctx),
     ]
