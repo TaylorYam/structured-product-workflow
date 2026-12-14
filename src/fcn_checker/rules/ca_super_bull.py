@@ -111,7 +111,7 @@ def fx_issues(currency: str, lines: list[str], prices: ParsedField) -> list[str]
 
 
 def scenario_fx(ctx: IssuerContext) -> Decimal | None:
-    """第 16 項匯率行的匯率 R（沒有匯率行、或不只一行時為 None；行數與幣別由 `scope` 核對）。"""
+    """第 16 項匯率行的匯率 R（沒有匯率行、或不只一行時為 None；行數與幣別由 `fx_lines` 核對）。"""
     fx = ctx.ts.f("scenario_fx")
     m = re.fullmatch(FX_LINE, fx.value[0]) if fx.ok and len(fx.value) == 1 else None
     return dec(m[3]) if m is not None else None

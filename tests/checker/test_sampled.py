@@ -8,13 +8,14 @@ from __future__ import annotations
 import importlib
 import pkgutil
 import re
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from fcn_checker import rules
-from fcn_checker.rules import kit
+from fcn_checker.rules import ca_super_bull, kit
 from fcn_checker.schema import FieldStatus, ParsedField
 from harness import PASS, REVIEW
 from rule_fixtures import issuer_context, term_sheet
@@ -68,6 +69,11 @@ def test_baskets(uls, expected):
 )
 def test_underlyings(uls, say, expected):
     assert kit.underlyings(range(2, 3), say=say)(ctx_of(**({"underlyings": uls} if uls else {}))) == expected
+
+
+@pytest.mark.parametrize("n,expected", [(1, ["有 1 檔標的"]), (3, []), (4, []), (5, ["有 5 檔標的"])])
+def test_underlyings_with_another_supported_set(n, expected):
+    assert kit.underlyings(frozenset({3, 4}))(ctx_of(underlyings=["A"] * n)) == expected
 
 
 @pytest.mark.parametrize(
@@ -246,7 +252,7 @@ def test_every_dacn_ben_super_bull_and_snowball_module_declares_once():
     names = {m.__name__.rsplit(".", 1)[1] for m in DECLARING}
     family = re.compile(r"_(dacn|ben|super_bull|snowball)$")
     assert names == {n for n in (m.__name__.rsplit(".", 1)[1] for m in MODULES) if family.search(n)}
-    assert len(names) == 21
+    assert {family.search(n)[1] for n in names} == {"dacn", "ben", "super_bull", "snowball"}
 
 
 @pytest.mark.parametrize("module", DECLARING, ids=lambda m: m.__name__.rsplit(".", 1)[1])
@@ -254,3 +260,203 @@ def test_declaration_gives_the_only_template_variants_item(module):
     entries = [x for x in module.NOT_COVERED if x["rule_id"] == "doc.template_variants"]
     assert entries == [module.SAMPLED.entry]
     assert module.SAMPLED.not_covered
+
+
+# ---------------------------------------------------------------- CA 共用的 aspect（ca_super_bull）
+
+
+def row(currency):
+    return SimpleNamespace(currency=currency)
+
+
+def ca_ctx(currency, quote, fx=()):
+    return ctx_of(currency_zh=currency, underlying_prices=[row(quote)], scenario_fx=list(fx))
+
+
+@pytest.mark.parametrize(
+    "currency,expected", [("境外人民幣", ["計價幣別是境外人民幣（境外人民幣轉人工覆核）"]), ("美元", [])]
+)
+def test_ca_offshore_cny(currency, expected):
+    assert ca_super_bull.offshore_cny(ctx_of(currency_zh=currency)) == expected
+
+
+@pytest.mark.parametrize(
+    "currency,quote,fx,expected",
+    [
+        ("美元", "美元", [], []),
+        ("美元", "美元", ["美元/日圓=150"], ["標的報價幣別和計價幣別都是美元，第 16 項卻有匯率 美元/日圓=150"]),
+        ("日圓", "美元", [], ["標的報價幣別美元和計價幣別日圓不同，第 16 項要剛好一行匯率，沒有匯率行"]),
+        ("日圓", "美元", ["美元/日圓=150"], []),
+    ],
+)
+def test_ca_fx_lines(currency, quote, fx, expected):
+    assert ca_super_bull.fx_lines(ca_ctx(currency, quote, fx)) == expected
+
+
+@pytest.mark.parametrize(
+    "currency,quote,fx,fx_opens,expected",
+    [
+        ("美元", "美元", [], False, []),
+        ("境外人民幣", "境外人民幣", [], False, []),  # 境外人民幣由 offshore_cny 報
+        ("日圓", "日圓", [], False, ["計價幣別是日圓"]),
+        ("日圓", "美元", ["美元/日圓=150"], False, ["計價幣別是日圓"]),
+        ("日圓", "美元", ["美元/日圓=150"], True, []),  # CA BEN：跨幣別且匯率行符合時開放
+        ("日圓", "美元", [], True, ["計價幣別是日圓"]),  # 沒有匯率行不開放
+    ],
+)
+def test_ca_unsampled_currency(currency, quote, fx, fx_opens, expected):
+    aspect = ca_super_bull.unsampled_currency(frozenset({"USD"}), fx_opens=fx_opens)
+    assert aspect(ca_ctx(currency, quote, fx)) == expected
+
+
+# ---------------------------------------------------------------- 各家完整錯訊（釘住宣告的組法、通過訊息與各家 aspect）
+
+
+def hsbc_super_bull_ctx(**fields):
+    """HSBC Super Bull 的 aspect 讀版本字樣（`_ts(ctx).version`）：讀出結果要是 Super Bull 型別，這裡用舊版。"""
+    from fcn_checker.parsers.hsbc_super_bull import OLD, HsbcSuperBullTermSheet
+
+    plain = term_sheet(**fields)
+    fake = type("SyntheticSuperBull", (HsbcSuperBullTermSheet,), {"f": lambda self, name: plain.f(name)})
+    ts = object.__new__(fake)
+    object.__setattr__(ts, "version", OLD)
+    return issuer_context(ts)
+
+
+SG_SNOWBALL = dict(currency_zh="美元", underlyings=["A", "B", "C"], tenor_months=12, first_callable_period=1)
+
+
+def pinned_cases():
+    from fcn_checker.parsers.hsbc_ben import KIND_LABEL as HSBC_KIND
+    from fcn_checker.parsers.hsbc_super_bull import OLD
+    from fcn_checker.parsers.ms_ben import KIND_LABEL as MS_KIND
+
+    return [
+        (
+            "bnp_dacn",
+            ctx_of(currency_zh="日圓", underlyings=["A"], ki_type="P"),
+            REVIEW,
+            "日圓計價、單一標的待樣本驗證（{summary}）；每期觀察 KI 維持人工處理（#386），請人工核對",
+        ),
+        (
+            "bnp_super_bull",
+            ctx_of(currency_zh="日圓", underlyings=["A"], ko_pct=Decimal(100), strike_pct=Decimal(95)),
+            REVIEW,
+            "計價幣別是日圓（現行版只有美元計價的樣本）；只有 1 檔標的（現行版沒有單一標的的樣本）；"
+            "KO% 100 不等於 K% 95（BNP Super Bull 樣本都相同）；寫法未經樣本驗證，請人工核對",
+        ),
+        (
+            "ca_ben",
+            ctx_of(
+                currency_zh="境外人民幣", underlyings=["A"] * 3, scenario_fx=[], underlying_prices=[row("境外人民幣")]
+            ),
+            REVIEW,
+            "計價幣別是境外人民幣（境外人民幣轉人工覆核）；有 3 檔標的：沒有樣本，待樣本驗證；請人工核對",
+        ),
+        (
+            "ca_ben",
+            ctx_of(
+                currency_zh="美元",
+                underlyings=["A"] * 3,
+                scenario_fx=["美元/日圓=150"],
+                underlying_prices=[row("美元")],
+            ),
+            REVIEW,
+            "標的報價幣別和計價幣別都是美元，第 16 項卻有匯率 美元/日圓=150；有 3 檔標的：沒有樣本，待樣本驗證；請人工核對",
+        ),
+        (
+            "ca_ben",
+            ctx_of(currency_zh="美元", underlyings=["A", "B"], scenario_fx=[], underlying_prices=[row("美元")]),
+            PASS,
+            "Bonus",
+        ),
+        (
+            "ca_snowball",
+            ctx_of(
+                currency_zh="日圓",
+                underlyings=["A"] * 3,
+                tenor_months=6,
+                first_callable_period=2,
+                scenario_fx=[],
+                underlying_prices=[row("日圓")],
+            ),
+            REVIEW,
+            "計價幣別是日圓、天期 6 個月、Non-Call 2：沒有樣本，待樣本驗證；請人工核對",
+        ),
+        (
+            "ca_super_bull",
+            ctx_of(
+                currency_zh="境外人民幣",
+                ko_table=[{"ko": Decimal(100)}, {"ko": Decimal(95)}],
+                ko_pct=Decimal(100),
+                scenario_fx=[],
+                underlying_prices=[row("境外人民幣")],
+            ),
+            REVIEW,
+            "計價幣別是境外人民幣（境外人民幣轉人工覆核）；觀察日表第 2 列的自動提前出場價不等於價格表表頭 KO% 100%；請人工核對",
+        ),
+        (
+            "hsbc_ben",
+            ctx_of(ben_kind="maxi", underlyings=["A"], currency_zh="日圓"),
+            REVIEW,
+            f"{HSBC_KIND['maxi']}有 1 檔標的；計價幣別是日圓：沒有樣本，待樣本驗證，請人工核對",
+        ),
+        ("hsbc_ben", ctx_of(ben_kind="digital", underlyings=["A"], currency_zh="美元"), PASS, HSBC_KIND["digital"]),
+        (
+            "hsbc_super_bull",
+            hsbc_super_bull_ctx(
+                underlyings=["A"],
+                currency_zh="日圓",
+                ko_pct=Decimal(100),
+                strike_pct=Decimal(95),
+                ko_table=[{}, {}],
+            ),
+            REVIEW,
+            f"計價幣別是日圓；{OLD.term}價 100% 不等於執行價 95%；{OLD.table_name}有 2 列（多個決定日）：沒有樣本，待樣本驗證，"
+            "請人工核對",
+        ),
+        (
+            "ms_ben",
+            ctx_of(ben_kind="digital", underlyings=["A", "B"], currency_zh="美元"),
+            REVIEW,
+            f"{MS_KIND['digital']}有 2 檔標的：沒有樣本，待樣本驗證，請人工核對",
+        ),
+        ("ms_ben", ctx_of(ben_kind="maxi", underlyings=["A", "B"], currency_zh="美元"), PASS, MS_KIND["maxi"]),
+        (
+            "sg_ben",
+            ctx_of(underlyings=["A", "B"], currency_zh="港幣", coupon_barrier_pct=Decimal(70), strike_pct=Decimal(100)),
+            REVIEW,
+            "有 2 檔標的；計價幣別是港幣；門檻價 70% 不等於執行價 100%：沒有樣本，待樣本驗證，請人工核對",
+        ),
+        (
+            "sg_ben",
+            ctx_of(underlyings=["A"], currency_zh="美 元", coupon_barrier_pct=Decimal(100), strike_pct=Decimal(100)),
+            PASS,
+            "單一標的、門檻價 = 執行價",
+        ),
+        (
+            "sg_snowball",
+            ctx_of(**SG_SNOWBALL, ko_pct=Decimal(100), ki_type="D"),
+            REVIEW,
+            "KI 型態是 D：沒有樣本，待樣本驗證，請人工核對",
+        ),
+        (
+            "sg_snowball",
+            ctx_of(**{**SG_SNOWBALL, "first_callable_period": 2}, ko_pct=Decimal(95), ki_type="AM"),
+            REVIEW,
+            "第一個可提前出場期是第 2 期；第 1 期 KO% 是 95%：沒有樣本，待樣本驗證，請人工核對",
+        ),
+        (
+            "sg_snowball",
+            ctx_of(**SG_SNOWBALL, ko_pct=Decimal(100), ki_type="AM"),
+            PASS,
+            "美元、12 個月、3 檔、Non-Call 1、第 1 期 KO 100%、KI 到期觀察",
+        ),
+    ]
+
+
+@pytest.mark.parametrize("name,ctx,status,message", pinned_cases(), ids=lambda x: x if isinstance(x, str) else "")
+def test_each_declaration_gives_the_same_message_as_before(name, ctx, status, message):
+    module = importlib.import_module(f"fcn_checker.rules.{name}")
+    r = kit.template_variant(ctx, module.SAMPLED)
+    assert (r.status, r.message) == (status, message.format(summary=module.SAMPLED.summary))

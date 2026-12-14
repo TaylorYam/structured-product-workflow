@@ -614,8 +614,8 @@ class Sampled:
     """一個規則 module 有樣本的型態，只在這裡宣告一次：`checks` 依序檢查、沒有樣本的描述依 `wording` 併成錯訊；`manual` 是
     有樣本、但使用者決定維持人工的型態，描述本身就是錯訊、不寫「待樣本驗證」（例：BNP DACN 的 MKI，`monthly_ki`）。
 
-    `item` 是項目名稱（例「DACN 型態」）；`needs` 是型態檢查依賴的欄位，第一個讀不到的轉人工覆核、不看型態（DACN 不設：
-    讀不到的欄位由各自的規則轉人工）；`passed` 是通過時的訊息（文字或依讀出結果組）；`summary` 是錯訊括號裡的說明
+    `item` 是項目名稱（例「DACN 型態」）；`needs` 是型態檢查依賴的欄位，第一個讀不到的轉人工覆核、不看型態——aspect 靠它保證
+    這些欄位讀得到，可直接取值（DACN 不設：aspect 自己略過讀不到的欄位，由各自的規則轉人工）；`passed` 是通過時的訊息（文字或依讀出結果組）；`summary` 是錯訊括號裡的說明
     （`PENDING` 用，例「Nomura DACN 樣本只有…」）；`not_covered` 是核對紀錄 `NOT_COVERED` 的型態說明（`entry`）。"""
 
     item: str
