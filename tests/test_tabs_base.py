@@ -264,10 +264,11 @@ def test_an_unexpected_error_is_recorded_with_its_traceback(
     shown = []
     monkeypatch.setattr(messagebox, "showerror", lambda *a, **k: shown.append(a[1]))
 
-    runner.run_action(broken_action, "讀取信箱中…", lambda r: pytest.fail("出錯不交回"))
+    runner.run_action(broken_action, "讀取 029199990001 的條件中…", lambda r: pytest.fail("出錯不交回"))
 
     (record,) = error_records(installed_error_log)
-    assert record["action"] == "讀取信箱中…" and record["type"] == "KeyError"
+    assert record["action"] == "讀取 ＊ 的條件中…", "動作名稱裡的 TDCC 也遮掉"
+    assert record["type"] == "KeyError"
     assert "broken_action" in record["traceback"], "完整 traceback：看得到是哪個函式出錯"
     assert "029199990001" not in record["message"] + record["traceback"], "TDCC 遮掉"
     status = runner.status.get()
