@@ -16,8 +16,11 @@ import 這裡，不必再用函式內的 import 繞開循環。對外：
   價格基準日（`Stored.price_basis`，ADR 0025）也是：比價與曝險換算收盤價都問它（#438）。
 - 不讀整檔條件的具名查詢（SQL 照原本的呼叫端搬來；`locked_tdccs` 是風險等級補算那句的鎖住條件，#438）：`lock_product` 只鎖一檔的商品條件列（存續事件）；
   `locked_tdccs` 已鎖住的商品（風險等級補算）；`incomplete_locked` 已鎖住、還缺標的價格或比價日的商品（舊商品補資料）；
-  `observed_exits_using` 拆股影響的已出場商品；`terms_imported` 每檔
-  商品條件匯入的時間（作業進度）。
+  `unlocked_columns` 還沒鎖住的商品的條件欄（人工維護「檢查」，#730）；`observed_exits_using` 拆股影響的已出場商品；
+  `terms_imported` 每檔商品條件匯入的時間（作業進度）。
+- 例外（`workflow.product` 在這裡以外的讀取，都不是「讀一檔商品的條件」）：寫入端 `product_terms.backfill` 在同一把鎖裡
+  讀要覆蓋的那一欄的原值記進回填紀錄；`product_terms.missing_products` 只問交易明細的 TDCC 在不在商品條件裡；
+  `stock_splits.refresh_basis` 推價格基準日時 join Strike date。
 - `CheckTermsState`：上一次算的核對條件（含交叉比對的差異 `Difference`）。
 - `issuer_code`：TDCC 前三碼 → 上手代號（對照沒有時用資料庫的發行機構寫法反查）。
 標的價格一列的型別 `UnderlyingPrice` 在 `product_record`；價格欄的名字在 `fcn_checker.fields`（#433）。
@@ -354,6 +357,17 @@ def locked_tdccs(conn: psycopg.Connection, tdccs: Sequence[str] | None = None) -
     ]
 
 
+def unlocked_columns(conn: psycopg.Connection) -> dict[str, dict[str, object]]:
+    """還沒鎖住的商品（`locked` 的 SQL 寫法：`locked_at IS NULL`）：TDCC → 商品條件的欄（`PRODUCT_COLUMNS` → 值），
+    依 TDCC 排；只讀 `workflow.product` 一張表、不鎖列。人工維護「檢查」找缺必填欄的商品（`product_terms.missing_products`）。"""
+    return {
+        tdcc: dict(zip(PRODUCT_COLUMNS, row, strict=True))
+        for tdcc, *row in conn.execute(
+            f"SELECT tdcc, {', '.join(PRODUCT_COLUMNS)} FROM workflow.product WHERE locked_at IS NULL ORDER BY tdcc"
+        )
+    }
+
+
 def observed_exits_using(conn: psycopg.Connection, code: str, day: dt.date, observed: str) -> list[str]:
     """用到 `code`、Strike date 早於 `day`、有還有效的存續事件而且全部來自 `observed`（比價）的商品，依 TDCC 排；
     拆股登記改了要重新比價的已出場商品（`stock_splits.affected_exits`）。"""
@@ -410,8 +424,8 @@ def _locked_reason(source: str, locked_at: dt.datetime | None) -> str:
 def locked(stored: Stored | None) -> bool:
     """這檔已鎖住（`workflow.product.locked_at` 有值）；資料庫沒有這檔時 False。
 
-    只用 SQL 篩選的地方（`locked_tdccs`、`incomplete_locked` 的 `locked_at IS NOT NULL`，寫入端
-    `product_terms.missing_products` 的 `locked_at IS NULL`）照同一個定義。
+    只用 SQL 篩選的地方（`locked_tdccs`、`incomplete_locked` 的 `locked_at IS NOT NULL`，`unlocked_columns` 的
+    `locked_at IS NULL`）照同一個定義。
     """
     return stored is not None and bool(stored.locked_reason)
 
