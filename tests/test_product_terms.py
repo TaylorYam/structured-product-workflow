@@ -16,7 +16,6 @@ import dataclasses
 import datetime as dt
 import os
 import time
-import types
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from pathlib import Path
@@ -34,7 +33,7 @@ from sp_workflow.mail_drafts import PENDING as MAIL_PENDING
 from sp_workflow.mail_drafts import create_drafts
 from sp_workflow.order_terms import TDCC_FIELD, OrderRow, collect_orders, describe
 from sp_workflow.product_record import FIELDS, UnderlyingPrice, fields_of
-from sp_workflow.product_store import read_many
+from sp_workflow.product_store import Stored, read_many
 from sp_workflow.product_terms import (
     Draft,
     Mode,
@@ -47,6 +46,7 @@ from sp_workflow.product_terms import (
     write_batch,
 )
 from sp_workflow.status import CheckTerms, ImportResult, OrderReview
+from store_synth import stored as build
 
 BUILTIN = ConfigPaths.with_fallback(Path(__file__).resolve().parents[1] / "config" / "review_standard.toml")
 
@@ -224,17 +224,15 @@ def test_a_digital_ben_on_the_order_sheet_overrides_the_stored_participation() -
     """起單建檔寫 `Digital BEN`（#678，讀出參與率 0）：以起單建檔為準，資料庫已有的 100 不帶入、差異照常顯示；
     只寫 BEN（參與率空白）時資料庫已有的值優先（#373）。"""
 
-    def stored(participation: int) -> types.SimpleNamespace:  # draft_from 只看 fields 與 locked_reason
-        return types.SimpleNamespace(
-            fields={**BEN_TERMS, "Participation (%)": Decimal(participation)}, locked_reason=""
-        )
+    def stored(participation: int) -> Stored:  # 還沒鎖住、資料庫只有 BEN 的條件
+        return build(A, fields={**BEN_TERMS, "Participation (%)": Decimal(participation)})
 
     digital = order_row(changes=BEN_TERMS | {"Participation (%)": Decimal(0)})
     plain_ben = order_row(changes=BEN_TERMS | {"Participation (%)": None})
 
-    draft = draft_from(digital, stored(100), CONFIG)  # type: ignore[arg-type]
+    draft = draft_from(digital, stored(100), CONFIG)
     assert (draft.original["Participation (%)"], draft.values["Participation (%)"]) == (0, 0)
-    kept = draft_from(plain_ben, stored(0), CONFIG)  # type: ignore[arg-type]
+    kept = draft_from(plain_ben, stored(0), CONFIG)
     assert (kept.original["Participation (%)"], kept.values["Participation (%)"]) == (None, 0)
 
 
