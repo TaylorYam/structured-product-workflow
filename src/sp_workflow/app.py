@@ -55,7 +55,7 @@ from sp_workflow import usage_log
 from sp_workflow.check_source import WorkflowDatabase
 from sp_workflow.database import default_env_path
 from sp_workflow.local_settings import FolderMemory
-from sp_workflow.preparation import LIST_NAME, PrepareReceipt
+from sp_workflow.preparation import PrepareReceipt, batch_of
 from sp_workflow.tabs.base import TITLE, BackgroundFactory, DatabaseLogin, RootFolder, SideWindow, SideWindows
 from sp_workflow.tabs.daily import DailyImportTab
 from sp_workflow.tabs.exits import ExitListTab
@@ -209,13 +209,6 @@ def batch_folder(session: PanelSession) -> Path | None:
     核對存檔直接存進這裡（#561），存好後也帶入放回頁；正式視窗與備援視窗（#615）共用。
     """
     return batch_of(session.term_sheets)
-
-
-def batch_of(pdfs: Sequence[Path]) -> Path | None:
-    """`pdfs` 都在同一個有準備清單的資料夾時回傳那個資料夾（`batch_folder` 的判斷；備援視窗存貼上內容也用，#683）。"""
-    folders = {Path(pdf).parent for pdf in pdfs}
-    batch = folders.pop() if len(folders) == 1 else None
-    return batch if batch is not None and (batch / LIST_NAME).is_file() else None
 
 
 class PanelWindow:

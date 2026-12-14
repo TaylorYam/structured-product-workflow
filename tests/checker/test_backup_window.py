@@ -8,6 +8,8 @@
   沒有時讀純文字並提示可能四捨五入（剪貼簿換成假的）；UF 照 Excel 顯示成百分比；貼錯時跳訊息、什麼都不貼；
   只能貼上、刪除選的列、清空。TDCC 由兩份交叉比對（取消的、起單建檔沒有的不準備、列出原因），開始準備時兩份補上
   表頭存進批次資料夾；核對、寄信草稿讀那兩份，PDF 不在批次資料夾或資料夾裡沒有那兩份時不載入。
+- 各頁開始前的檢查（選了哪些檔、批次資料夾裡有沒有存下來的兩份）由 `backup_batch` 判斷、給訊息，組合測在
+  tests/test_backup_batch.py；這裡只看分頁顯示它給的訊息（#718）。
 - 風險等級待算的原因寫在核對頁的狀態列（備援核對沒有進度、人工維護畫面）。
 - 選過的備援檔記在 `--install-root` 底下的 `.local/`。
 - 根目錄、備援檔、價格檔資料夾、輸出位置、結果清單位置選好就記住，下次開視窗帶入；找不到的那欄留空並提示重選（#633）。
@@ -38,14 +40,10 @@ from fcn_checker.panel import CheckTab
 from generic_workbook_synth import Sheet, build, row
 from order_synth import A as ORDER_A
 from order_synth import B as ORDER_B
-from sp_workflow import app, backup_app, backup_paste, database, mail_drafts
+from sp_workflow import app, backup_app, backup_batch, backup_paste, database, mail_drafts
 from sp_workflow.backup_app import (
     BACKUP_KEY,
     BACKUP_TITLE,
-    MISSING_BACKUP,
-    MISSING_PRICES,
-    NO_BATCH,
-    NO_PASTE,
     PRICES_KEY,
     ROUNDED,
     BackupWindow,
@@ -53,8 +51,18 @@ from sp_workflow.backup_app import (
     build_backup_window,
     stale_remembered,
 )
+from sp_workflow.backup_batch import (
+    MISSING_BACKUP,
+    MISSING_PRICES,
+    NO_BATCH,
+    ORDER_FILE,
+    TRADE_FILE,
+    NotReady,
+    PreparedBatch,
+    generic_inputs,
+    mail_inputs,
+)
 from sp_workflow.backup_book import MAILBOX_SHEET
-from sp_workflow.backup_paste import ORDER_FILE, TRADE_FILE
 from sp_workflow.backup_source import NO_WRITE_BACK
 from sp_workflow.file_tools import sha256_file
 from sp_workflow.local_settings import FILE_NAME
@@ -506,8 +514,11 @@ def test_the_regular_check_tab_still_offers_both_sources(master, tmp_path) -> No
     assert texts(window.check, ttk.Radiobutton)[:2] == ["資料庫（依 PDF 的 TDCC）", "Excel 參考條件表"]
 
 
-def test_mail_drafts_need_a_result_file_and_a_backup(master, tmp_path, immediate, no_database, monkeypatch) -> None:
-    """寄信草稿頁：沒選核對結果檔或備援檔時先提示，不開始；正式視窗的寄信草稿頁不變（說明寫資料庫）。"""
+def test_mail_drafts_show_the_message_from_the_inputs_check(
+    master, tmp_path, immediate, no_database, monkeypatch
+) -> None:
+    """寄信草稿頁開始前的檢查在 `backup_batch.mail_inputs`（組合測在 test_backup_batch）：分頁跳出它給的訊息、不開始；
+    都選好時先問一次用哪些檔，按「否」不建草稿。正式視窗的寄信草稿頁不變（說明寫資料庫）。"""
     window = open_window(master, tmp_path, immediate)
     mail = window.mail
     (tmp_path / "商品").mkdir()
@@ -516,30 +527,23 @@ def test_mail_drafts_need_a_result_file_and_a_backup(master, tmp_path, immediate
     mail._set_tdccs(spec().product_code)
     shown = []
     monkeypatch.setattr(messagebox, "showerror", lambda title, message, **kw: shown.append(message))
-
-    mail.start()
     mail.result_var.set(str(tmp_path / "核對結果.xlsx"))
-    mail.start()
-
     window.choice.choose(tmp_path / "備援檔.xlsx")
-    mail.start()
-
-    assert shown == [
-        "請先選擇核對結果檔（商品資料讀它的「回填後」）。",
-        "請先在視窗最上方按「選擇…」選備援檔（信箱、評等）。",
-        "請先在視窗最上方按「選擇…」選價格檔資料夾。",
-    ]
-    assert not mail.working and mail.kpis.winfo_manager() == ""
     window.choice.choose_prices(tmp_path)
+
     mail.start()  # 核對結果檔那個資料夾沒有存下來的交易明細、起單建檔（#683）
 
-    assert len(shown) == 4 and shown[3].startswith("核對結果檔所在的資料夾沒有存下來的交易明細、起單建檔"), shown
-    assert str(tmp_path) not in shown[3]
-    backup_paste.save(tmp_path, "存下來的", "兩份")
-    monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: False)
+    with pytest.raises(NotReady) as expected:
+        mail_inputs(mail.result_var.get(), window.choice.path, window.choice.prices)
+    assert shown == [str(expected.value)]
+    assert not mail.working and mail.kpis.winfo_manager() == ""
+    backup_batch.save(tmp_path, "存下來的", "兩份")
+    asked: list[str] = []
+    monkeypatch.setattr(messagebox, "askyesno", lambda title, text, **kw: asked.append(text) or False)
     mail.start()  # 確認時按「否」：不建草稿
 
-    assert shown[4:] == [] and mail.status_var.get() == "已取消，沒有建立任何草稿。"
+    assert shown[1:] == [] and mail.status_var.get() == "已取消，沒有建立任何草稿。"
+    assert f"交易明細、起單建檔：{tmp_path.name} 裡存下來的那兩份" in asked[0]
     assert not mail.working and not any(tmp_path.glob("寄信草稿清單_*.xlsx"))
     assert any("存下來的交易明細的承作 FC" in t for t in texts(mail.frame, ttk.Label)), "說明寫存下來的檔，不寫資料庫"
 
@@ -617,7 +621,7 @@ def test_generic_backfill_stops_before_writing_when_cancelled_or_without_the_sav
     master, tmp_path, immediate, no_database, monkeypatch
 ) -> None:
     window = open_window(master, tmp_path, immediate)
-    page, batch, _result = generic_page(window, tmp_path)
+    page, batch, result = generic_page(window, tmp_path)
     workbook = build(tmp_path / "ELN通用.xlsm", {generic_case.OCT: Sheet([row(ORDER_A, generic_case.DAY)])})
     before = workbook.read_bytes()
     monkeypatch.setattr(filedialog, "askopenfilename", lambda **kw: str(workbook))
@@ -633,11 +637,15 @@ def test_generic_backfill_stops_before_writing_when_cancelled_or_without_the_sav
     (batch / ORDER_FILE).unlink()
 
     page.start_generic()
-
-    assert errors and f"批次資料夾「{batch.name}」裡沒有存下來的交易明細、起單建檔" in errors[0]
     page.result_var.set("")
     page.start_generic()
-    assert len(errors) == 2 and "回填通用要先選這批的批次資料夾" in errors[1]
+
+    expected = []
+    for result_text in (str(result), ""):  # 訊息由 `backup_batch.generic_inputs` 給（組合測在 test_backup_batch）
+        with pytest.raises(NotReady) as missing:
+            generic_inputs(str(batch), result_text)
+        expected.append(str(missing.value))
+    assert errors == expected
     assert workbook.read_bytes() == before
 
 
@@ -1076,33 +1084,23 @@ def test_nothing_to_prepare_stops_before_making_a_batch_folder(
     assert list((tmp_path / "批次").iterdir()) == [], "不開批次資料夾"
 
 
-def test_pdfs_outside_a_batch_folder_cannot_be_loaded(master, tmp_path, immediate, no_database) -> None:
-    """交易明細、起單建檔讀批次資料夾裡準備時存的：PDF 不在有準備清單的資料夾時不載入，說明要選批次資料夾裡的 PDF。"""
+@pytest.mark.parametrize("remove", [LIST_NAME, ORDER_FILE])
+def test_the_check_tab_shows_the_message_from_the_inputs_check(
+    master, tmp_path, immediate, no_database, remove
+) -> None:
+    """交易明細、起單建檔讀批次資料夾裡準備時存的：PDF 不在有準備清單的資料夾、或那裡少了存下來的檔時不載入，
+    狀態列是 `backup_batch.check_inputs` 給的訊息（組合測在 test_backup_batch）。"""
     s = spec()
     book = backup_of(tmp_path, s)
     window = open_window(master, tmp_path / "安裝", immediate)
     ready(window, book)
-    (tmp_path / LIST_NAME).unlink()
+    (tmp_path / remove).unlink()
     window.check._select_pdfs(pdfs_of(tmp_path, s))
 
     window.check.load()
 
-    assert window.check.shown is None and window.check.status.get() == NO_BATCH
-
-
-def test_a_batch_folder_without_the_saved_pastes_cannot_be_loaded(master, tmp_path, immediate, no_database) -> None:
-    s = spec()
-    book = backup_of(tmp_path, s)
-    window = open_window(master, tmp_path / "安裝", immediate)
-    ready(window, book)
-    (tmp_path / ORDER_FILE).unlink()
-    window.check._select_pdfs(pdfs_of(tmp_path, s))
-
-    window.check.load()
-
-    status = window.check.status.get()
-    assert window.check.shown is None
-    assert status == NO_PASTE.format(batch=tmp_path.name, files=f"{TRADE_FILE}、{ORDER_FILE}"), status
+    expected = NO_BATCH if remove == LIST_NAME else PreparedBatch(tmp_path).missing()
+    assert window.check.shown is None and window.check.status.get() == expected
 
 
 def test_a_saved_paste_changed_after_loading_blocks_the_check(master, tmp_path, immediate, no_database) -> None:

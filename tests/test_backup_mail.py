@@ -24,9 +24,9 @@ from backup_synth import ORDER_LINES, person, rating, write_backup, write_pasted
 from db_synth import inventory, price, seed_mailbox, seed_observable, seed_products, trade, write_daily
 from order_synth import A, B, sheet_line
 from sp_workflow import backup_mail
+from sp_workflow.backup_batch import TRADE_FILE, PreparedBatch
 from sp_workflow.backup_book import MAILBOX_SHEET, read_backup
 from sp_workflow.backup_mail import NO_FIXED_CC, NOT_IN_RESULT, REPEATED_IN_RESULT, create_backup_drafts
-from sp_workflow.backup_paste import TRADE_FILE, files_in, read_pasted
 from sp_workflow.backup_source import risk_of
 from sp_workflow.check_source import IssuerCodes, RatingColumns, condition_row
 from sp_workflow.daily_import import import_daily
@@ -149,8 +149,8 @@ def run(text: str, root: Path, out: Path, result: Path, backup: Path, prices: Pa
     """同視窗：交易明細、起單建檔讀核對結果檔那個資料夾裡存下來的兩份。"""
     drafter = FakeDrafter()
     folder = prices_of(backup) if prices is None else prices
-    pasted = files_in(result.parent)
-    receipt = create_backup_drafts(text, root, out, result, backup, pasted, folder, PATHS, drafter=drafter, now=NOW)
+    batch = PreparedBatch(result.parent)
+    receipt = create_backup_drafts(text, root, out, result, backup, batch, folder, PATHS, drafter=drafter, now=NOW)
     return receipt, drafter
 
 
@@ -188,7 +188,7 @@ def test_drafts_read_the_result_file_and_the_backup(tmp_path: Path, root: Path, 
     assert receipt.last_import is None
     sources = dict(source_sheet(receipt))
     assert (sources["備援檔"], sources["核對結果檔"]) == ("備援檔.xlsx", "核對結果.xlsx")
-    pasted = read_pasted(*files_in(tmp_path))
+    pasted = PreparedBatch(tmp_path).read()
     assert [(sources[what], sources[f"{what} SHA-256"]) for what in ("交易明細檔", "起單建檔檔")] == [
         (path.name, digest) for path, digest in pasted.digests
     ]
