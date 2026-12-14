@@ -1,13 +1,17 @@
-"""分頁共用的版面（`sp_workflow.tabs.base.Tab`）：直的 TDCC 欄位的計數（#83、#85）、結果表的複製（#121）與背景動作（`ActionRunner`，#206）。"""
+"""分頁共用的版面（`sp_workflow.tabs.base.Tab`）：直的 TDCC 欄位的計數（#83、#85）、結果表的複製（#121）與背景動作（`ActionRunner`，#206）。
+
+背景動作的非預期錯誤記在本機錯誤紀錄（#720）；TDCC、帳號、路徑都是虛構的。"""
 
 from __future__ import annotations
 
+import json
 import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox, simpledialog, ttk
 
 import pytest
 
+from fcn_checker.error_log import SAVED_HINT
 from fcn_checker.ui import Scrollbar
 from sp_workflow.database import DatabaseError
 from sp_workflow.tabs.base import ActionRunner, DatabaseLogin, SideWindow, SideWindows
@@ -238,6 +242,86 @@ def test_a_failing_result_handler_does_not_leave_the_buttons_disabled(master, tm
         runner.background.run_all()
 
     assert busy == [True, False] and runner.working is False, "可以再開始下一件"
+
+
+# ---------------------------------------------------------------- 背景動作的非預期錯誤紀錄（#720）
+
+
+def error_records(log) -> list[dict]:
+    return [
+        json.loads(line) for path in sorted(log.folder.glob("*.jsonl")) for line in path.read_text("utf-8").splitlines()
+    ]
+
+
+def broken_action(settings):
+    raise KeyError("讀到 029199990001 時壞了")  # 虛構的程式錯誤，訊息帶 TDCC
+
+
+def test_an_unexpected_error_is_recorded_with_its_traceback(
+    master, tmp_path: Path, monkeypatch, immediate, installed_error_log
+) -> None:
+    runner, busy = runner_with(master, tmp_path, immediate)
+    shown = []
+    monkeypatch.setattr(messagebox, "showerror", lambda *a, **k: shown.append(a[1]))
+
+    runner.run_action(broken_action, "讀取信箱中…", lambda r: pytest.fail("出錯不交回"))
+
+    (record,) = error_records(installed_error_log)
+    assert record["action"] == "讀取信箱中…" and record["type"] == "KeyError"
+    assert "broken_action" in record["traceback"], "完整 traceback：看得到是哪個函式出錯"
+    assert "029199990001" not in record["message"] + record["traceback"], "TDCC 遮掉"
+    status = runner.status.get()
+    assert status.startswith("執行失敗：") and status.endswith(f"（{SAVED_HINT}）") and "\n" not in status
+    assert shown == [f"執行失敗：{KeyError('讀到 029199990001 時壞了')!r}（{SAVED_HINT}）"]
+    assert busy == [True, False] and runner.working is False
+
+
+def test_operator_errors_are_not_recorded(master, tmp_path: Path, monkeypatch, immediate, installed_error_log) -> None:
+    runner, _ = runner_with(master, tmp_path, immediate)
+    monkeypatch.setattr(messagebox, "showerror", lambda *a, **k: None)
+
+    def fail(settings):
+        raise DatabaseError("連不上資料庫")
+
+    runner.run_action(fail, "處理中…", lambda r: pytest.fail("出錯不交回"))
+
+    assert error_records(installed_error_log) == [] and runner.status.get() == "連不上資料庫"
+
+
+def test_side_window_errors_are_recorded_too(
+    master, tmp_path: Path, monkeypatch, immediate, installed_error_log
+) -> None:
+    side = fake_side(master, tmp_path, immediate)
+    monkeypatch.setattr(messagebox, "showerror", lambda *a, **k: None)
+
+    side.runner.run_local(lambda: broken_action(None), "匯出中…", lambda r: pytest.fail("出錯不交回"))
+
+    assert [r["action"] for r in error_records(installed_error_log)] == ["匯出中…"]
+    assert side.status_var.get().endswith(f"（{SAVED_HINT}）")
+
+
+def test_without_an_error_log_the_message_stays_as_before(master, tmp_path: Path, monkeypatch, immediate) -> None:
+    """沒裝錯誤紀錄（只呼叫 function 的程式、其他測試）或寫不進去時：照舊一行，不補提示。"""
+    runner, _ = runner_with(master, tmp_path, immediate)
+    shown = []
+    monkeypatch.setattr(messagebox, "showerror", lambda *a, **k: shown.append(a[1]))
+
+    runner.run_action(broken_action, "處理中…", lambda r: pytest.fail("出錯不交回"))
+
+    assert runner.status.get() == f"執行失敗：{KeyError('讀到 029199990001 時壞了')}"
+    assert shown == [f"執行失敗：{KeyError('讀到 029199990001 時壞了')!r}"]
+
+
+def test_an_unwritable_error_log_keeps_the_original_message(
+    master, tmp_path: Path, monkeypatch, immediate, installed_error_log
+) -> None:
+    installed_error_log.folder.write_text("佔住資料夾的位置", "utf-8")  # 等同唯讀：建不了資料夾
+    runner, _ = runner_with(master, tmp_path, immediate)
+    monkeypatch.setattr(messagebox, "showerror", lambda *a, **k: None)
+
+    runner.run_action(broken_action, "處理中…", lambda r: pytest.fail("出錯不交回"))
+
+    assert SAVED_HINT not in runner.status.get() and runner.status.get().startswith("執行失敗：")
 
 
 # ---------------------------------------------------------------- 選單另開的子視窗（`SideWindow`、`SideWindows`，#481）
