@@ -17,6 +17,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import TYPE_CHECKING, TypeVar
 
+from fcn_checker import error_log
 from fcn_checker.ui import (
     BACKGROUND,
     CODE_FONT,
@@ -378,6 +379,8 @@ class ActionRunner:
        背景執行。
     3. 做完（主執行緒）：`db.after_run`（連不上時忘記密碼；成功的結果裡記著的資料庫錯誤用 `database_error` 取出），
        `working` 結束；出錯時顯示原因（`OperatorError` 的訊息直接給作業人員看），成功才呼叫 `on_result`；
+       其他錯誤是非預期的：畫面照舊只顯示一行「執行失敗：…」，完整 traceback 用 `fcn_checker.error_log.report` 記在本機
+       （動作名稱是處理中的說明 `busy`；記好時錯訊後面補 `SAVED_HINT`，#720）；
        最後擁有者的 `set_busy(False)`，`on_result` 又開始下一件時不呼叫。中間任何一步丟出例外，`working` 與按鈕
        照樣恢復，不會卡住。
     """
@@ -464,7 +467,7 @@ class ActionRunner:
             if before is not None:
                 before()
             self.status.set(busy)
-            self.background.run(call, lambda future: self._done(future, on_result, database_error))
+            self.background.run(call, lambda future: self._done(future, busy, on_result, database_error))
         except BaseException:
             self.working = False
             self.set_busy(False)
@@ -474,6 +477,7 @@ class ActionRunner:
     def _done(
         self,
         future: Future[R],
+        busy: str,
         on_result: Callable[[R], None],
         database_error: Callable[[R], DatabaseError | None] | None,
     ) -> None:
@@ -490,16 +494,17 @@ class ActionRunner:
             if error is None:
                 on_result(result)
             else:
-                self._show_error(error)
+                self._show_error(error, busy)
         finally:
             if not self.working:  # on_result 接著開始下一件時，按鈕留給那一件恢復
                 self.set_busy(False)
 
-    def _show_error(self, error: BaseException) -> None:
-        if isinstance(error, OperatorError):  # 訊息本身就是給作業人員看的
+    def _show_error(self, error: BaseException, busy: str) -> None:
+        if isinstance(error, OperatorError):  # 訊息本身就是給作業人員看的，不記
             status, message = str(error), str(error)
         else:
-            status, message = f"執行失敗：{error}", f"執行失敗：{error!r}"
+            hint = f"（{error_log.SAVED_HINT}）" if error_log.report(busy, error) else ""
+            status, message = f"執行失敗：{error}{hint}", f"執行失敗：{error!r}{hint}"
         self.status.set(status)
         if self.parent is None:
             messagebox.showerror(TITLE, message)

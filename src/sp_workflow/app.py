@@ -561,6 +561,7 @@ def main(argv: list[str] | None = None, *, start_on_check: bool = False) -> None
     apply_window_icon(master)
     # 使用紀錄（#479）：跟上次選的資料夾同一個 .local/；選單要先建好才包得到
     usage_log.install(master, window.memory.path.parent / usage_log.FOLDER_NAME)
+    error_log.install(window.check.errors)  # 其他分頁與子視窗的非預期錯誤跟核對頁記在同一處（#720）
     master.mainloop()
 
 

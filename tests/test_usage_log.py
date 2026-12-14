@@ -377,6 +377,7 @@ def test_main_records_usage_next_to_the_remembered_folders(monkeypatch, tmp_path
 
     class FakeWindow:
         memory = FolderMemory.under(tmp_path)
+        check = SimpleNamespace(errors=None)  # 錯誤紀錄（#720）由 test_app 檢查
 
         def restore_size(self) -> None:
             pass
@@ -388,6 +389,7 @@ def test_main_records_usage_next_to_the_remembered_folders(monkeypatch, tmp_path
     monkeypatch.setattr(app, "enable_windows_dpi_awareness", lambda: None)
     monkeypatch.setattr(app, "set_windows_app_id", lambda: None)
     monkeypatch.setattr(usage_log, "install", lambda master, folder: installed.append(folder))
+    monkeypatch.setattr(app.error_log, "install", lambda log: None)
 
     app.main(["--install-root", str(tmp_path)])
 
