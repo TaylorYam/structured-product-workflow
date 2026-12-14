@@ -21,7 +21,8 @@ from .common import derived
 from .layout import TextIndex, capture
 
 TEMPLATE_ID = "ubs-zh-dacn-pd"
-PARSER_VERSION = "1"
+# 2：商品基本資料八價格表前的「其中」冒號可有可無（ubs.py，workflow #712）
+PARSER_VERSION = "2"
 OLD_VERSION = "UBS DACN 說明書的寫法和現行版不同"
 NAME_ZH_MARK = "提前出場區間累計配息連結"
 NAME_EN_MARK = "Callable Variable Maturity Range Accrual Equity Linked"
