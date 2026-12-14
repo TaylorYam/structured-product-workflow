@@ -17,7 +17,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
-from types import SimpleNamespace
 
 import openpyxl
 import pytest
@@ -52,6 +51,7 @@ from sp_workflow.generic_workbook import (
 )
 from sp_workflow.product_record import UnderlyingPrice, derived_prices
 from sp_workflow.window_actions import fill_generic_workbook
+from store_synth import stored as stored_product
 
 CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
 FMT = load_reference_format(CONFIG_DIR / "reference_sheet.toml")
@@ -550,14 +550,14 @@ def stored(pg, tdcc: str, trade: dt.date, trades: dt.date | None = None) -> None
 
 
 def test_trade_dates_must_agree_between_the_trades_and_the_order_sheet() -> None:
-    def stored(day):
-        return SimpleNamespace(columns={"trade_date": day})
+    def on(tdcc, day):  # 資料庫裡的這檔只看 Trade date
+        return stored_product(tdcc, trade_date=day)
 
     def trades(*days):
         return [TradeRow(day, "USD", Decimal(10000), "台北", None) for day in days]
 
     batch, notes = agreed_trade_dates(
-        [A, B, C, D], {A: stored(DAY), B: stored(EARLIER), C: stored(None)}, {A: trades(DAY, DAY), B: trades(EARLIER)}
+        [A, B, C, D], {A: on(A, DAY), B: on(B, EARLIER), C: on(C, None)}, {A: trades(DAY, DAY), B: trades(EARLIER)}
     )
     assert batch == {A: DAY, B: EARLIER}
     assert notes == (
@@ -565,13 +565,13 @@ def test_trade_dates_must_agree_between_the_trades_and_the_order_sheet() -> None
         f"{D}（資料庫沒有這檔）",
     )
     with pytest.raises(GenericBackfillError) as differ:
-        agreed_trade_dates([A, B], {A: stored(DAY), B: stored(DAY)}, {A: trades(EARLIER), B: trades(DAY, EARLIER)})
+        agreed_trade_dates([A, B], {A: on(A, DAY), B: on(B, DAY)}, {A: trades(EARLIER), B: trades(DAY, EARLIER)})
     assert str(differ.value) == (
         f"這批有 2 檔交易明細的交易日和起單建檔的 Trade date 不同：{A}（交易明細 2026-12-10，起單建檔 2026-12-11）、"
         f"{B}（交易明細 2026-12-10、2026-12-11，起單建檔 2026-12-11）。整份不寫，請先更正後再按一次"
     )
     with pytest.raises(GenericBackfillError, match="這批 1 檔都無法確認交易日"):
-        agreed_trade_dates([A], {A: stored(DAY)}, {})
+        agreed_trade_dates([A], {A: on(A, DAY)}, {})
 
 
 # ---------- 正式視窗（資料庫） ----------

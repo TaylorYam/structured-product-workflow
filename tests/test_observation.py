@@ -48,6 +48,7 @@ from sp_workflow.product_store import PricingState, Stored
 from sp_workflow.status import ProductSource
 from sp_workflow.stock_splits import Split, SplitBook, add_split, affected_exits, delete_split
 from sp_workflow.underlying_pricing import KiTouch
+from store_synth import stored
 
 COVERED = (dt.date(2026, 1, 1), dt.date(2027, 12, 31))
 US_HOLIDAY = dt.date(2026, 11, 26)  # 虛構的休市日（週四）
@@ -520,7 +521,8 @@ def _text(event: AutoEvent) -> str:
 
 
 def stored_product(product: str, **columns) -> Stored:
-    """手建的 `Stored`：每個欄位的值都不一樣，對調任兩欄都看得出來。"""
+    """`Stored`（共用 builder）：每個欄位的值都不一樣，對調任兩欄都看得出來；`columns` 也可以是 builder 的
+    其他參數（來源、鎖住時間）。"""
     values = {
         "product": product,
         "ko_type": "Daily",
@@ -536,20 +538,14 @@ def stored_product(product: str, **columns) -> Stored:
         "tenor_months": 12,
         **columns,
     }
-    return Stored(
-        tdcc="147199990009",
-        columns=values,
-        source=ProductSource.ORDER,
-        isin=None,
-        locked_at=None,
-        locked_reason="",
-        check=None,
+    return stored(
+        "147199990009",
         prices=(
             UnderlyingPrice(1, "AAA UW", D(101), D(82), D(63), D(104), lookback=D(99), basis=dt.date(2026, 11, 9)),
             UnderlyingPrice(2, "7203 JT", D(2001), D(1602), D(1303), D(2004)),
         ),
         autocall={1: START, 2: None, 3: dt.date(2026, 11, 30), 4: FINAL},
-        branches=(),
+        **values,
     )
 
 
@@ -588,8 +584,9 @@ def test_from_stored_puts_every_column_in_its_place() -> None:
 
 
 def test_from_stored_asks_the_product_rule_and_the_lock() -> None:
-    ben = stored_product("BEN", non_call_months=12)  # 只在到期判定、Non-Call 等於天期、填了 KO%
-    locked = replace(ben, source=ProductSource.BACKFILL, locked_at=dt.datetime(2026, 11, 1), locked_reason="已鎖住")
+    locked_at = dt.datetime(2026, 11, 1)
+    # 只在到期判定、Non-Call 等於天期、填了 KO%
+    locked = stored_product("BEN", non_call_months=12, source=ProductSource.BACKFILL, locked_at=locked_at)
 
     found = Terms.from_stored(locked)
 
@@ -599,7 +596,8 @@ def test_from_stored_asks_the_product_rule_and_the_lock() -> None:
         True,
         True,
     )
-    assert Terms.from_stored(replace(locked, source=ProductSource.ORDER)).keep_strike is False, "只有歷史回補的"
+    checked = stored_product("BEN", non_call_months=12, source=ProductSource.ORDER, locked_at=locked_at)
+    assert Terms.from_stored(checked).keep_strike is False, "只有歷史回補的"
     assert Terms.from_stored(stored_product("BEN", ko_pct=None)).manual_ko is False
     for product in ("FCN_Star", "FCN_OneStar"):  # 到期有上限價（#538）
         found = Terms.from_stored(stored_product(product))
