@@ -6,7 +6,8 @@
   UF 百分比、會計格式前後的空白）。交易明細照 `db_synth.trade` 的欄，起單建檔照 `order_synth.sheet_line` 的欄，
   同一份資料也能寫成單獨的每日更新與起單建檔，比對兩邊讀出來的值。
 - `xml_spreadsheet`：Excel 放在剪貼簿的 XML Spreadsheet（格子存的值），測 `backup_paste.xml_text`。
-- `write_pasted`：把兩份貼上內容存進資料夾（同備援視窗按「載入預覽」時，`backup_paste.save`）。
+- `grid_trades_text`、`grid_orders_text`：準備頁固定表頭的表格要貼的資料列（不含表頭，#704）。
+- `write_pasted`：把兩份貼上內容存進資料夾（同備援視窗按「開始準備」時，`backup_paste.save`）。
 股價不在備援檔（#682，見 `price_synth`）。
 """
 
@@ -150,6 +151,18 @@ def orders_text(
     return paste_text([rows[0], *([shown(v) for v in row] for row in rows[1:])])
 
 
+def grid_trades_text(trades: Sequence[Mapping] = TRADES) -> str:
+    """準備頁「交易明細」表格要貼的：只有資料列（不含表頭），欄照新版面（#704）。"""
+    rows = trade_rows(trades)
+    return paste_text([[shown(v, h) for v, h in zip(row, rows[0], strict=True)] for row in rows[1:]])
+
+
+def grid_orders_text(order_lines: Sequence[Mapping[str, object]] = ORDER_LINES) -> str:
+    """準備頁「起單建檔」表格要貼的：只有資料列，欄照現行起單建檔的 28 欄（`backup_paste.ORDER_COLUMNS`，#704）。"""
+    rows = order_rows(order_lines, backup_paste.ORDER_COLUMNS)
+    return paste_text([[shown(v) for v in row] for row in rows[1:]])
+
+
 def write_pasted(
     folder: Path,
     *,
@@ -158,7 +171,7 @@ def write_pasted(
     trade_headers: Sequence[str] = TRADE_HEADERS,
     order_headers: Sequence[str] = ORDER_HEADERS,
 ) -> tuple[Path, Path]:
-    """兩份貼上內容存進 `folder`（同備援視窗載入預覽），回傳 (交易明細檔, 起單建檔檔)。"""
+    """兩份貼上內容存進 `folder`（同備援視窗按「開始準備」），回傳 (交易明細檔, 起單建檔檔)。"""
     folder.mkdir(parents=True, exist_ok=True)
     return backup_paste.save(folder, trades_text(trades, trade_headers), orders_text(order_lines, order_headers))
 

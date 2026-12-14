@@ -404,8 +404,6 @@ class CheckTab(ttk.Frame):
     載入預覽後頁首說明與選檔的幾列收成一行摘要，讓預覽與結果有更多高度；按「變更…」或換來源、換 PDF 時展開（#108）。
     外殼給 `fixed_source`（備援視窗，#615）時條件來源固定是工作階段的來源（不寫回資料庫的備援檔），不出現選擇，
     「條件來源」那一列與收起時的摘要寫它的文字；外殼換了來源內容（換備援檔）時呼叫 `condition_source_changed`。
-    外殼給 `source_panel` 時（備援視窗的交易明細、起單建檔貼上區，#683），在選 PDF 那一列下面放它建的元件，
-    和選檔的幾列一起在載入預覽後收起。
     背景工作的非預期錯誤（不是 IngestionError）記在 `errors_folder`（外殼給跟使用紀錄同一層的 `.local/errors`；
     沒給時用工作階段根目錄底下的），畫面只顯示一行（#627）。
     """
@@ -423,7 +421,6 @@ class CheckTab(ttk.Frame):
         description: str | None = None,
         background: Callable[[tk.Misc], Background] = Background,
         errors_folder: Path | None = None,
-        source_panel: Callable[[tk.Misc], tk.Misc] | None = None,
     ):
         super().__init__(parent, padding=(pixels(28), pixels(22)))
         if fixed_source is not None and session.database is None:
@@ -509,10 +506,6 @@ class CheckTab(ttk.Frame):
             else:
                 self.pdf_button = button
                 self.setup_rows.append((label, entry, button))
-        if source_panel is not None:  # 外殼的元件（備援視窗的貼上區，#683）：同選檔的幾列，載入預覽後收起
-            extra = source_panel(card)
-            extra.grid(row=3, column=0, columnspan=3, sticky="ew", pady=5)
-            self.setup_rows.append((extra,))
         self.summary = ttk.Frame(card, style="CardBody.TFrame")  # 收起時的一行摘要：來源＋已選的 PDF＋變更…
         self.summary.grid(row=4, column=0, columnspan=3, sticky="ew")
         self.summary.columnconfigure(1, weight=1)

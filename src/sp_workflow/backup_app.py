@@ -1,23 +1,23 @@
-"""FCN 備援核對視窗（#615、#617、#683、ADR 0035、路線圖 #611）：維護者不在、沒有資料庫時，其他作業人員用固定的備援檔
-（信箱、評等）、在核對頁貼上的交易明細與起單建檔和價格檔做準備、核對、放回、寄信草稿。
+"""FCN 備援核對視窗（#615、#617、#683、#704、ADR 0035、路線圖 #611）：維護者不在、沒有資料庫時，其他作業人員用固定的
+備援檔（信箱、評等）、在準備頁貼上的交易明細與起單建檔和價格檔做準備、核對、放回、寄信草稿。
 
 和正式的 FCN Workflow（`sp_workflow.app`）同一個外殼與分頁，只放四步，沒有「維護」「分析」選單，正式視窗不變：
 - 視窗標題與頁首寫「FCN 備援核對（不寫資料庫）」，和正式視窗分得開。
 - 最上方三列：根目錄（同正式視窗）、備援檔（信箱、評等，不用每天換，#683）與價格檔資料夾（#682：股價讀每天早上更新的
   價格檔，程式依每檔的 Strike date／交易日自動找對應日期的那一份；作業人員只選資料夾，不選檔）。
-- 核對頁選 PDF 那一列下面有「交易明細」「起單建檔」兩個貼上區（#683，`PasteArea`）：從 Excel 複製（含表頭列）貼上。
-  Ctrl+V 或右鍵「貼上」時優先讀剪貼簿裡 Excel 的完整值（`backup_paste.clipboard_xml`、`xml_text`），沒有時才貼純文字，
-  並在那一格旁邊提示小數位可能被四捨五入。按「載入預覽」時兩格的內容原樣存進這批的批次資料夾
-  （`backup_paste.save`；PDF 要在「1 準備」準備好的同一個批次資料夾），核對讀存下來的那兩份；載入之後貼上區又改了，
-  預覽與結果失效、要重新載入。上次存的批次資料夾記在本機設定，開視窗時兩格自動帶回那裡存的內容；
-  「從批次資料夾帶回」按鈕帶回目前選的 PDF 那個批次資料夾（沒選時用上次那個）存的內容。
-- 記住路徑（#633）：根目錄、備援檔、價格檔資料夾、準備頁的輸出位置與寄信草稿頁的結果清單位置（#683 起另記上次存貼上
-  內容的批次資料夾），選好就記在每個人本機的設定
+- 準備頁（`BackupPrepareTab`，#704）由上到下是「交易明細」「起單建檔」兩個固定表頭的貼上表格（`PasteGrid`）、
+  輸出位置與「開始準備」：作業人員從 Excel 複製資料列（不含表頭）貼上；表格只能貼上、刪除選的列、清空。
+  Ctrl+V、右鍵或「貼上」按鈕優先讀剪貼簿裡 Excel 的完整值（`backup_paste.clipboard_xml`、`xml_text`），沒有時才讀
+  純文字，並在表格上方提示小數位可能被四捨五入。TDCC 不另外貼：交易明細和起單建檔交叉比對
+  （`backup_paste.prepare_list`），按「開始準備」時兩份內容補上表頭存進新的批次資料夾（`backup_paste.prepare_pasted`），
+  核對、放回的回填通用與寄信草稿都讀那兩份。準備完之後再改表格不影響這批（要用新內容就重新準備）。
+- 記住路徑（#633）：根目錄、備援檔、價格檔資料夾、準備頁的輸出位置與寄信草稿頁的結果清單位置，選好就記在每個人本機的設定
   （`%APPDATA%\\FCN備援核對\\.local\\`；啟動時有傳 `--install-root` 就放它底下的 `.local/`），下次開視窗自動帶入。
   記住的路徑已經找不到時（搬走、改名、公槽沒連上）那一欄留空、準備頁的提示條請作業人員重選，其他欄照常帶入；
   記住的值不刪，連得上時下次照常帶入。程式不帶任何預設路徑。
-- 核對頁的條件來源固定是備援檔、貼上的兩格加價格檔（`BackupChoice` → `backup_source.BackupSource`），不出現「資料庫」
-  選項：沒選備援檔或價格檔資料夾、貼上的內容不能用時載入預覽會說清楚；換備援檔或價格檔資料夾時預覽與結果失效
+- 核對頁的條件來源固定是備援檔、批次資料夾裡準備時存的兩份貼上內容加價格檔（`BackupChoice` →
+  `backup_source.BackupSource`），不出現「資料庫」選項：沒選備援檔或價格檔資料夾、PDF 不在準備好的批次資料夾、
+  存下來的內容不能用時載入預覽會說清楚；換備援檔或價格檔資料夾時預覽與結果失效
   （同換檔）；讀不了或格式不對時顯示讀取的訊息。載入預覽之後備援檔、存下來的兩份貼上檔或用到的價格檔有變，核對、
   存檔、回報包前擋下、要求重新載入。
   存檔照舊存進批次資料夾，不寫回資料庫（畫面寫 `NO_WRITE_BACK`）。風險等級待算的原因寫在核對頁的狀態列。
@@ -29,7 +29,7 @@
 - 核對存檔後，放回頁與寄信草稿頁的「核對結果檔」都帶入剛存的那份（#633；仍可按「選擇…」換）。剛開視窗、
   還沒核對時寄信草稿頁的核對結果檔是空的，不帶舊檔。
 - 寄信草稿頁（`BackupMailTab`，#617）：寄信條件、收件人與副本、範本填值同正式視窗，商品資料讀核對結果檔「回填後」，
-  FC 讀核對結果檔同一個批次資料夾裡存下來的交易明細（#683）、信箱讀最上方的備援檔、風險等級的波動率讀最上方的價格檔
+  FC 讀核對結果檔同一個批次資料夾裡準備時存的交易明細（#683、#704）、信箱讀最上方的備援檔、風險等級的波動率讀最上方的價格檔
   資料夾（`backup_mail`）；範本用內建的，只建草稿、不寄出。
 - 打包的執行檔（#612，`sp_workflow.backup_package`）在視窗標題後面加上打包的版本（commit 與打包時間）。
 """
@@ -71,6 +71,7 @@ from sp_workflow.tabs.base import BackgroundFactory, DatabaseLogin, RootFolder
 from sp_workflow.tabs.mail import MailDraftTab
 from sp_workflow.tabs.prepare import PrepareTab
 from sp_workflow.tabs.returning import ReturnTab
+from sp_workflow.window_actions import PrepareResult
 
 if TYPE_CHECKING:
     from fcn_checker.batch import BatchOutcome
@@ -82,7 +83,6 @@ if TYPE_CHECKING:
 BACKUP_TITLE = "FCN 備援核對（不寫資料庫）"
 BACKUP_KEY = "backup_book"  # 上次選的備援檔（記在 .local/ 的上次選的資料夾紀錄）
 PRICES_KEY = "price_folder"  # 上次選的價格檔資料夾（#682）
-PASTE_KEY = "paste_batch"  # 上次存貼上內容的批次資料夾（#683）：開視窗時從這裡帶回
 ROOT_KEY, OUT_KEY, MAIL_OUT_KEY = "root", "out", "mail_out"  # 同正式視窗的根目錄、準備輸出位置、寄信結果清單位置
 # 開視窗時帶入的記住路徑（#633）：(紀錄的名稱, 畫面上的欄名, 要是檔案還是資料夾)
 REMEMBERED = (
@@ -97,18 +97,18 @@ STEP_GROUPS = (("備援流程", 4),)
 MISSING_BACKUP = "請先在視窗最上方按「選擇…」選備援檔（信箱、評等），再載入預覽。"
 MISSING_PRICES = "請先在視窗最上方按「選擇…」選價格檔資料夾（每天早上更新的 YYYYMMDD.xlsx 那個資料夾），再載入預覽。"
 NO_BATCH = (
-    "說明書 PDF 要是「1 準備」準備好的同一個批次資料夾裡的，貼上的交易明細、起單建檔才存得進那個批次資料夾；"
+    "說明書 PDF 要是「1 準備」準備好的同一個批次資料夾裡的（交易明細、起單建檔在準備時存在那裡）；"
     "請選那個資料夾裡的 PDF 再載入預覽。"
 )
-ROUNDED = "這次貼上的是畫面顯示的文字，小數位可能被四捨五入（剪貼簿沒有 Excel 的完整值）；從 Excel 直接複製再貼一次可以讀到完整的值"
-PASTE_CHANGED_AFTER_CHECK = (
-    "交易明細或起單建檔的貼上內容改了；目前的核對結果是載入預覽時存的那兩份算的，要用新的內容請重新載入預覽。"
+NO_PASTE = (
+    "批次資料夾「{batch}」裡沒有準備時存的交易明細、起單建檔（{files}）；"
+    "請在「1 準備」貼上交易明細與起單建檔後重新準備，再選新的批次資料夾裡的 PDF。"
 )
+ROUNDED = "這次貼上的是畫面顯示的文字，小數位可能被四捨五入（剪貼簿沒有 Excel 的完整值）；從 Excel 直接複製再貼一次可以讀到完整的值"
 CHECK_DESCRIPTION = (
-    "選這批 PDF（同一檔商品的 _TS 與 _IIS 一起選），再從交易清單、起單建檔的 Excel 各複製（含表頭列）貼在下面兩格；"
-    "核對條件從這兩格、視窗最上方的備援檔（信箱、評等）與價格檔資料夾算。載入預覽時兩格的內容存進這批的批次資料夾，"
-    "確認每份對到的條件後再開始核對。上手由 PDF 檔名前三碼決定。按「儲存核對結果」才會寫出核對結果檔；"
-    "備援核對不寫回資料庫。錯誤清單上的說明書請交由人工核對。"
+    "選這批 PDF（同一檔商品的 _TS 與 _IIS 一起選）；核對條件從「1 準備」存進這批批次資料夾的交易明細、起單建檔，"
+    "加上視窗最上方的備援檔（信箱、評等）與價格檔資料夾算，確認每份對到的條件後再開始核對。上手由 PDF 檔名前三碼決定。"
+    "按「儲存核對結果」才會寫出核對結果檔；備援核對不寫回資料庫。錯誤清單上的說明書請交由人工核對。"
 )
 
 
@@ -140,11 +140,10 @@ class NoDatabase(DatabaseLogin):
 
 
 class BackupChoice:
-    """視窗最上方選的備援檔與價格檔資料夾，加上核對頁兩個貼上區的內容，也是核對頁的條件來源
-    （`fcn_checker.panel_workflow.DatabaseSource` 的備援實作）。
+    """視窗最上方選的備援檔與價格檔資料夾，也是核對頁的條件來源（`fcn_checker.panel_workflow.DatabaseSource` 的
+    備援實作）：交易明細、起單建檔讀選的 PDF 那個批次資料夾裡準備時存的兩份（#704）。
 
-    `paths` 給設定檔位置（核對工作階段的 `ConfigPaths`）。開視窗時沿用上次選的備援檔與價格檔資料夾（還在才用）。
-    貼上區的內容在主執行緒按「載入預覽」時由 `capture` 交進來，背景執行緒的 `conditions` 再存進批次資料夾。"""
+    `paths` 給設定檔位置（核對工作階段的 `ConfigPaths`）。開視窗時沿用上次選的備援檔與價格檔資料夾（還在才用）。"""
 
     def __init__(self, memory: FolderMemory, paths: Callable[[], ConfigPaths]) -> None:
         self.memory = memory
@@ -153,17 +152,6 @@ class BackupChoice:
         book, prices = remembered.get(BACKUP_KEY, ""), remembered.get(PRICES_KEY, "")
         self.path: Path | None = Path(book) if book and Path(book).is_file() else None
         self.prices: Path | None = Path(prices) if prices and Path(prices).is_dir() else None
-        self.trades_text = ""  # 按「載入預覽」那一刻的兩個貼上區（#683）
-        self.orders_text = ""
-
-    def capture(self, trades: str, orders: str) -> None:
-        """按「載入預覽」時（主執行緒）兩個貼上區的內容；`conditions` 存進批次資料夾、從存下來的檔讀。"""
-        self.trades_text, self.orders_text = trades, orders
-
-    def last_batch(self) -> Path | None:
-        """上次存貼上內容的批次資料夾（#683）；沒記過時 None。"""
-        folder = self.memory.load().get(PASTE_KEY, "")
-        return Path(folder) if folder else None
 
     def choose(self, path: Path) -> None:
         self.path = path
@@ -181,7 +169,7 @@ class BackupChoice:
         prices = (
             f"價格檔資料夾：{folder.name or folder}" if folder is not None else "價格檔資料夾：還沒選（在視窗最上方選）"
         )
-        return f"{book}；{prices}；交易明細、起單建檔：在下面貼上"
+        return f"{book}；{prices}；交易明細、起單建檔：讀批次資料夾裡準備時存的"
 
     def conditions(self, term_sheets: Sequence[Path], fmt: ReferenceFormat) -> ConditionSource:
         path, prices = self.path, self.prices  # 背景執行緒讀一次；換檔時外殼先確認核對頁沒在處理
@@ -192,65 +180,84 @@ class BackupChoice:
         batch = batch_of(term_sheets)
         if batch is None:
             raise IngestionError("batch_missing", NO_BATCH)
-        trades, orders = self.trades_text, self.orders_text
-        try:
-            backup_paste.check(trades, orders)
-        except backup_paste.PasteError as exc:
-            raise IngestionError("paste_invalid", str(exc)) from exc
-        try:
-            trade_file, order_file = backup_paste.save(batch, trades, orders)
-        except OSError as exc:
-            why = exc.strerror or type(exc).__name__
-            raise IngestionError(
-                "paste_unwritable", f"貼上的交易明細、起單建檔存不進批次資料夾 {batch.name}（{why}）"
-            ) from exc
-        self.memory.remember(**{PASTE_KEY: str(batch)})
+        trade_file, order_file = backup_paste.files_in(batch)
+        if not (trade_file.is_file() and order_file.is_file()):
+            files = f"{backup_paste.TRADE_FILE}、{backup_paste.ORDER_FILE}"
+            raise IngestionError("paste_missing", NO_PASTE.format(batch=batch.name, files=files))
         return BackupSource(path, trade_file, order_file, prices, self.paths()).conditions(term_sheets, fmt)
 
     def write_back(self, batch: BatchOutcome, receipt: SaveReceipt) -> str:
         return NO_WRITE_BACK
 
 
-class PasteArea:
-    """一個貼上區（#683）：名稱、多行文字框（含捲軸）、右鍵選單與「小數位可能被四捨五入」的提示。
+class PasteGrid:
+    """準備頁的一個貼上表格（#704）：表頭固定（`backup_paste.Layout`），作業人員只貼資料列；只能貼上、刪除選的列、
+    清空，不能逐格修改（要改在 Excel 改好再貼）。最左邊的「列」是存進批次資料夾那份的列號（表頭是第 1 列），
+    和核對、錯誤訊息寫的列號一樣。
 
-    Ctrl+V、Shift+Insert 與右鍵「貼上」都走 `paste`：先讀剪貼簿裡 Excel 的完整值（`read_xml`，預設
-    `backup_paste.clipboard_xml`），轉成 tab 分隔的文字；沒有時才貼純文字（`read_text`，預設 Tk 的剪貼簿）並顯示提示。
-    測試換掉 `read_xml`、`read_text`，不碰真的剪貼簿。內容一改就呼叫 `on_change`。"""
+    Ctrl+V、Shift+Insert、右鍵與「貼上」按鈕都走 `paste`：先讀剪貼簿裡 Excel 的完整值（`read_xml`，預設
+    `backup_paste.clipboard_xml`），轉成 tab 分隔的文字；沒有時才讀純文字（`read_text`，預設 Tk 的剪貼簿）並在表格
+    上方提示可能四捨五入（清空前一直顯示）。貼上的列接在最後面；貼錯（欄數太多、TDCC 欄不對）時跳訊息、什麼都不貼。
+    測試換掉 `read_xml`、`read_text`，不碰真的剪貼簿。"""
 
-    def __init__(self, parent: tk.Misc, label: str, on_change: Callable[[], None]) -> None:
-        self.label = label
-        self.on_change = on_change
+    def __init__(self, parent: tk.Misc, layout: backup_paste.Layout, *, height: int = 5) -> None:
+        self.layout = layout
+        self.rows: list[tuple[str, ...]] = []
+        self.rounded = False
+        self.enabled = True
         self.read_xml: Callable[[], bytes | None] = backup_paste.clipboard_xml
         self.frame = ttk.Frame(parent, style="CardBody.TFrame")
         self.frame.columnconfigure(0, weight=1)
-        ttk.Label(self.frame, text=f"{label}（從 Excel 複製，含表頭列）", style="Card.TLabel").grid(
-            row=0, column=0, columnspan=2, sticky="w"
-        )
+        title = ttk.Frame(self.frame, style="CardBody.TFrame")
+        title.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 4))
+        ttk.Label(title, text=layout.label, style="CardSection.TLabel").pack(side=tk.LEFT)
+        ttk.Label(
+            title, text="從 Excel 複製資料列（不含表頭）貼上；要改內容請在 Excel 改好再貼", style="CardMuted.TLabel"
+        ).pack(side=tk.LEFT, padx=(10, 0))
+        self.count = tk.StringVar(value="已貼 0 列")
+        ttk.Label(title, textvariable=self.count, style="CardMuted.TLabel").pack(side=tk.LEFT, padx=(10, 0))
         self.note = tk.StringVar()
-        ttk.Label(self.frame, textvariable=self.note, style="PasteWarning.TLabel", wraplength=420).grid(
+        ttk.Label(self.frame, textvariable=self.note, style="PasteWarning.TLabel", wraplength=720).grid(
             row=1, column=0, columnspan=2, sticky="w"
         )
-        self.text = tk.Text(self.frame, height=5, wrap="none", undo=True, relief="solid", borderwidth=1)
-        self.text.grid(row=2, column=0, sticky="nsew")
-        down = ttk.Scrollbar(self.frame, orient=tk.VERTICAL, command=self.text.yview)
+        columns = [str(i) for i in range(len(layout.columns))]
+        self.table = ttk.Treeview(self.frame, columns=columns, show="tree headings", height=height)
+        self.table.heading("#0", text="列")
+        self.table.column("#0", width=44, minwidth=44, stretch=False, anchor=tk.E)
+        for column, name in zip(columns, layout.columns, strict=True):
+            self.table.heading(column, text=name)
+            self.table.column(column, width=max(72, 9 * len(name) + 16), minwidth=40, stretch=False)
+        self.table.grid(row=2, column=0, sticky="nsew")
+        down = ttk.Scrollbar(self.frame, orient=tk.VERTICAL, command=self.table.yview)
         down.grid(row=2, column=1, sticky="ns")
-        across = ttk.Scrollbar(self.frame, orient=tk.HORIZONTAL, command=self.text.xview)
+        across = ttk.Scrollbar(self.frame, orient=tk.HORIZONTAL, command=self.table.xview)
         across.grid(row=3, column=0, sticky="ew")
-        self.text.configure(yscrollcommand=down.set, xscrollcommand=across.set)
-        self.text.bind("<<Paste>>", self.paste)
-        self.text.bind("<<Modified>>", self._modified)
-        self.menu = tk.Menu(self.text, tearoff=False)
+        self.table.configure(yscrollcommand=down.set, xscrollcommand=across.set)
+        buttons = ttk.Frame(self.frame, style="CardBody.TFrame")
+        buttons.grid(row=4, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        self.buttons = [
+            ttk.Button(buttons, text="貼上", command=self.paste),
+            ttk.Button(buttons, text="刪除選的列", command=self.delete_selected),
+            ttk.Button(buttons, text="清空", command=self.clear),
+        ]
+        for button in self.buttons:
+            button.pack(side=tk.LEFT, padx=(0, 8))
+        for sequence in ("<Control-v>", "<Control-V>", "<Shift-Insert>", "<<Paste>>"):
+            self.table.bind(sequence, self.paste)
+        self.table.bind("<Delete>", self.delete_selected)
+        self.table.bind("<Button-1>", lambda _event: self.table.focus_set(), add="+")
+        self.menu = tk.Menu(self.table, tearoff=False)
         self.menu.add_command(label="貼上", command=self.paste)
-        self.menu.add_command(label="全部清除", command=lambda: self.set(""))
-        self.text.bind("<Button-3>", self._show_menu)
+        self.menu.add_command(label="刪除選的列", command=self.delete_selected)
+        self.menu.add_command(label="清空", command=self.clear)
+        self.table.bind("<Button-3>", self._show_menu)
 
     def read_text(self) -> str:
-        return self.text.clipboard_get()
+        return self.table.clipboard_get()
 
     def paste(self, _event: object = None) -> str:
-        """貼上剪貼簿：Excel 的完整值優先，沒有時貼純文字並提示（模組說明）。取代選取的字，同一般的貼上。"""
-        if str(self.text.cget("state")) == tk.DISABLED:
+        """貼上剪貼簿：Excel 的完整值優先，沒有時讀純文字並提示（類別說明）。"""
+        if not self.enabled:
             return "break"
         text = None
         try:
@@ -268,29 +275,107 @@ class PasteArea:
                 text = self.read_text()
             except tk.TclError:  # 剪貼簿是空的或不是文字
                 return "break"
-        if self.text.tag_ranges(tk.SEL):
-            self.text.delete(tk.SEL_FIRST, tk.SEL_LAST)
-        self.text.insert(tk.INSERT, text)
-        self.note.set(ROUNDED if rounded else "")
+        self.add(text, rounded=rounded)
         return "break"
 
-    def _show_menu(self, event: tk.Event) -> None:
-        self.text.focus_set()
-        self.menu.tk_popup(event.x_root, event.y_root)
+    def add(self, text: str, *, rounded: bool = False) -> bool:
+        """把 tab 分隔的文字（剪貼簿的內容）接在最後面；貼錯時跳訊息、什麼都不貼，回傳是否貼上。"""
+        try:
+            rows = backup_paste.pasted_rows(self.layout, text)
+        except backup_paste.PasteError as exc:
+            messagebox.showerror(BACKUP_TITLE, str(exc), parent=self.frame)
+            return False
+        self.rows += rows
+        self.rounded = self.rounded or rounded
+        self._refresh()
+        return True
 
-    def _modified(self, _event: object = None) -> None:
-        if self.text.edit_modified():
-            self.text.edit_modified(False)
-            self.on_change()
+    def delete_selected(self, _event: object = None) -> str:
+        if self.enabled:
+            chosen = {int(item) for item in self.table.selection()}
+            self.rows = [row for i, row in enumerate(self.rows) if i not in chosen]
+            self._refresh()
+        return "break"
+
+    def clear(self) -> None:
+        if self.enabled:
+            self.rows = []
+            self._refresh()
+
+    def set_enabled(self, enabled: bool) -> None:
+        """處理中不能改（準備時讀的是按下「開始準備」那一刻的內容）。"""
+        self.enabled = enabled
+        for button in self.buttons:
+            button.configure(state=tk.NORMAL if enabled else tk.DISABLED)
 
     def get(self) -> str:
-        return self.text.get("1.0", "end-1c")
+        """存進批次資料夾的文字：補上表頭（`backup_paste.layout_text`）；沒有列時空字串。"""
+        return backup_paste.layout_text(self.layout, self.rows)
 
-    def set(self, text: str) -> None:
-        """換掉整格的內容（帶回存下來的、清除）；提示一起清掉。"""
-        self.text.delete("1.0", tk.END)
-        self.text.insert("1.0", text)
-        self.note.set("")
+    def shown_rows(self) -> list[tuple[str, ...]]:
+        """表格上每一列顯示的字（不含列號）。"""
+        return [tuple(self.table.item(item, "values")) for item in self.table.get_children()]
+
+    def _refresh(self) -> None:
+        if not self.rows:
+            self.rounded = False
+        self.table.delete(*self.table.get_children())
+        for i, row in enumerate(self.rows):
+            values = [backup_paste.shown(self.layout, column, cell) for column, cell in enumerate(row)]
+            self.table.insert("", tk.END, iid=str(i), text=str(i + 2), values=values)
+        self.count.set(f"已貼 {len(self.rows)} 列")
+        self.note.set(ROUNDED if self.rounded else "")
+
+    def _show_menu(self, event: tk.Event) -> None:
+        self.table.focus_set()
+        self.menu.tk_popup(event.x_root, event.y_root)
+
+
+class BackupPrepareTab(PrepareTab):
+    """準備頁（#704）：由上到下是交易明細、起單建檔兩個貼上表格（`PasteGrid`），下面是輸出位置與「開始準備」。
+    不另外貼 TDCC：按「開始準備」時交易明細和起單建檔交叉比對出這批的 TDCC，照現行準備，兩份內容補上表頭存進新的
+    批次資料夾（`backup_paste.prepare_pasted`）；交叉比對不準備的那幾檔列在結果表（跳過）。不連資料庫、不留步驟紀錄。"""
+
+    READY_TEXT = (
+        "貼上交易明細與起單建檔，選好輸出位置後按「開始準備」"
+        "（TDCC 由兩份交叉比對；在最上方的根目錄底下找商品資料夾）。"
+    )
+    DESCRIPTION = (
+        "從交易清單、起單建檔的 Excel 各複製資料列貼在下面兩個表格；TDCC 由兩份交叉比對（取消的、起單建檔沒有的不準備），"
+        "在最上方的根目錄底下找出每檔的中文說明書與投資人須知，改成標準檔名放進新的批次資料夾，兩份貼上內容也存進去。"
+        "商品資料夾只讀不改。"
+    )
+
+    def _build_inputs(self, card: ttk.Frame) -> tuple[ttk.Frame, int]:
+        body = self.body(card)
+        self.trades = PasteGrid(body, backup_paste.TRADE_LAYOUT)
+        self.trades.frame.grid(row=0, column=0, columnspan=2, sticky="nsew")
+        self.orders = PasteGrid(body, backup_paste.ORDER_LAYOUT)
+        self.orders.frame.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(12, 0))
+        return body, 2
+
+    def _busy(self, busy: bool) -> None:
+        super()._busy(busy)
+        self.trades.set_enabled(not busy)
+        self.orders.set_enabled(not busy)
+
+    def start(self) -> None:
+        trades, orders = self.trades.get(), self.orders.get()  # 按下那一刻的內容（主執行緒）
+        paths = self.root_folder.with_output(self.out_var, "輸出位置")
+        if paths is None:
+            return
+        root, out = paths
+
+        def starting() -> None:
+            self.memory.remember(out=str(out))
+            self.next_button.withdraw()
+
+        self.runner.run_local(
+            lambda: PrepareResult(backup_paste.prepare_pasted(trades, orders, root, out)),
+            "處理中…（交叉比對交易明細與起單建檔，在根目錄底下搜尋商品資料夾，公槽上可能要一點時間）",
+            self._done,
+            before=starting,
+        )
 
 
 class BackupReturnTab(ReturnTab):
@@ -314,7 +399,7 @@ class BackupReturnTab(ReturnTab):
         super().start()
 
     def _generic_inputs(self) -> tuple[Path, Path] | None:
-        """回填通用要的 (批次資料夾, 核對結果檔)：兩個都要選，批次資料夾裡要有核對頁載入預覽時存下來的交易明細、起單建檔；
+        """回填通用要的 (批次資料夾, 核對結果檔)：兩個都要選，批次資料夾裡要有準備時存的交易明細、起單建檔；
         不行時說清楚、回傳 None。"""
         batch_text, result_text = self.batch_var.get().strip(), self.result_var.get().strip()
         if not batch_text or not result_text:
@@ -330,7 +415,7 @@ class BackupReturnTab(ReturnTab):
             messagebox.showerror(
                 BACKUP_TITLE,
                 f"批次資料夾「{batch.name}」裡沒有存下來的交易明細、起單建檔（{backup_paste.TRADE_FILE}、"
-                f"{backup_paste.ORDER_FILE}，核對頁載入預覽時存的）。\n\n請選核對時用的那個批次資料夾。",
+                f"{backup_paste.ORDER_FILE}，準備時存的）。\n\n請選核對時用的那個批次資料夾。",
                 parent=self.frame,
             )
             return None
@@ -381,7 +466,7 @@ class BackupReturnTab(ReturnTab):
 
 class BackupMailTab(MailDraftTab):
     """寄信草稿頁（#617）：同正式視窗的寄信草稿，商品資料讀核對結果檔「回填後」、FC 讀核對結果檔同一個批次資料夾裡
-    存下來的交易明細（#683）、信箱讀視窗最上方的備援檔（`backup_mail`）。不連資料庫、不讀 `.env`（範本用內建的）、
+    準備時存的交易明細（#683、#704）、信箱讀視窗最上方的備援檔（`backup_mail`）。不連資料庫、不讀 `.env`（範本用內建的）、
     不留步驟紀錄；只建草稿，不寄出。"""
 
     READY_TEXT = (
@@ -449,12 +534,12 @@ class BackupMailTab(MailDraftTab):
             messagebox.showerror(BACKUP_TITLE, "請先在視窗最上方按「選擇…」選價格檔資料夾。", parent=self.master)
             return
         result, config = Path(result_text), self.config_paths()
-        pasted = backup_paste.files_in(result.parent)  # 核對頁載入預覽時存在同一個批次資料夾（#683）
+        pasted = backup_paste.files_in(result.parent)  # 準備時存在同一個批次資料夾（#683、#704）
         if not all(path.is_file() for path in pasted):
             messagebox.showerror(
                 BACKUP_TITLE,
                 f"核對結果檔所在的資料夾沒有存下來的交易明細、起單建檔（{backup_paste.TRADE_FILE}、"
-                f"{backup_paste.ORDER_FILE}，核對頁載入預覽時存的）。\n\n請選批次資料夾裡的核對結果檔。",
+                f"{backup_paste.ORDER_FILE}，準備時存的）。\n\n請選批次資料夾裡的核對結果檔。",
                 parent=self.master,
             )
             return
@@ -529,7 +614,7 @@ class BackupWindow:
         body = ttk.Frame(master)
         body.pack(fill=tk.BOTH, expand=True)
         self.notebook = ttk.Notebook(body, style="Workflow.TNotebook")
-        self.prepare = PrepareTab(
+        self.prepare = BackupPrepareTab(
             self.notebook,
             memory,
             self.db,
@@ -543,15 +628,12 @@ class BackupWindow:
             session,
             pixels,
             on_saved=self._check_saved,
-            login=self._capture_pastes,  # 載入預覽前（主執行緒）交出兩個貼上區的內容（#683）
             result_folder=lambda: batch_folder(self.session),
             fixed_source=self.source_text,
             description=CHECK_DESCRIPTION,
             background=background,
             errors_folder=memory.path.parent / error_log.FOLDER_NAME,  # 非預期錯誤紀錄跟使用紀錄同一層（#627）
-            source_panel=self._build_paste_panel,
         )
-        self.check.controls += [self.trades.text, self.orders.text, self.restore_button]  # 處理中不能改
         self.check.add_next_step("下一步：放回 →", lambda: self.notebook.select(self.returning.frame))
         self.notebook.add(self.check, text="核對")
         self.returning = BackupReturnTab(
@@ -573,7 +655,6 @@ class BackupWindow:
             background=background,
         )
         self._prefill(memory.load())
-        self._restore_last_paste()
         tabs = self.notebook.tabs()
         for number, tab in enumerate(tabs, 1):
             self.notebook.tab(tab, text=f"{number} {self.notebook.tab(tab, 'text')}")
@@ -592,81 +673,6 @@ class BackupWindow:
         self.notebook.select(0)
         self.sidebar.refresh()
         master.protocol("WM_DELETE_WINDOW", self.close)
-
-    def _build_paste_panel(self, card: tk.Misc) -> tk.Misc:
-        """核對頁的兩個貼上區（#683）：左邊交易明細、右邊起單建檔，下面是「從批次資料夾帶回」與帶回了哪裡的說明。"""
-        panel = ttk.Frame(card, style="CardBody.TFrame")
-        panel.columnconfigure((0, 1), weight=1, uniform="paste")
-        self.trades = PasteArea(panel, backup_paste.TRADES, self._paste_changed)
-        self.trades.frame.grid(row=0, column=0, sticky="nsew", padx=(0, self.pixels(8)))
-        self.orders = PasteArea(panel, backup_paste.ORDERS, self._paste_changed)
-        self.orders.frame.grid(row=0, column=1, sticky="nsew", padx=(self.pixels(8), 0))
-        below = ttk.Frame(panel, style="CardBody.TFrame")
-        below.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(self.pixels(6), 0))
-        self.restore_button = ttk.Button(below, text="從批次資料夾帶回", command=self.restore_paste)
-        self.restore_button.pack(side=tk.LEFT)
-        self.restored = tk.StringVar(value="載入預覽時，兩格的內容會原樣存進這批的批次資料夾。")
-        ttk.Label(below, textvariable=self.restored, style="CardMuted.TLabel").pack(side=tk.LEFT, padx=self.pixels(10))
-        return panel
-
-    def _capture_pastes(self) -> bool:
-        """按「載入預覽」時（主執行緒）：兩個貼上區的內容交給條件來源；檢查與存檔在背景的 `BackupChoice.conditions`。"""
-        self.choice.capture(self.trades.get(), self.orders.get())
-        return True
-
-    def _paste_changed(self) -> None:
-        """貼上區改了：已經載入的預覽是舊內容算的，失效、要重新載入（同換備援檔）。已經核對、還沒存檔的結果不默默清掉
-        （打字不能每一鍵都問）：結果照舊是載入預覽時存的那兩份算的，狀態列提示要用新內容就重新載入預覽。"""
-        if self.session.preview is None or self.check.working:
-            return
-        if self.session.has_unsaved_result:
-            self.check.status.set(PASTE_CHANGED_AFTER_CHECK)
-            return
-        self.check.condition_source_changed()
-        self.check.status.set("交易明細或起單建檔的貼上內容改了，請重新載入預覽。")
-
-    def _fill_pastes(self, folder: Path, saved: tuple[str, str]) -> None:
-        self.trades.set(saved[0])
-        self.orders.set(saved[1])
-        self.restored.set(f"已帶回批次資料夾「{folder.name}」上次存的內容。")
-
-    def _restore_last_paste(self) -> None:
-        """開視窗時：上次存貼上內容的批次資料夾還在、兩份都讀得到，就帶回兩格（#683）。"""
-        folder = self.choice.last_batch()
-        saved = backup_paste.saved(folder) if folder is not None else None
-        if folder is not None and saved is not None:
-            self._fill_pastes(folder, saved)
-
-    def restore_paste(self) -> None:
-        """「從批次資料夾帶回」：目前選的 PDF 那個批次資料夾（沒有時用上次存的那個）裡存的兩份；兩格已經有不一樣的
-        內容時先問。"""
-        folder = batch_folder(self.session) or self.choice.last_batch()
-        if folder is None:
-            messagebox.showinfo(BACKUP_TITLE, "還沒選批次資料夾裡的 PDF，也沒有上次存的貼上內容。", parent=self.master)
-            return
-        saved = backup_paste.saved(folder)
-        if saved is None:
-            messagebox.showinfo(
-                BACKUP_TITLE,
-                f"批次資料夾「{folder.name}」裡沒有上次存的交易明細、起單建檔（{backup_paste.TRADE_FILE}、"
-                f"{backup_paste.ORDER_FILE}）。",
-                parent=self.master,
-            )
-            return
-        current = (self.trades.get(), self.orders.get())
-        if (
-            any(current)
-            and current != saved
-            and not messagebox.askyesno(
-                BACKUP_TITLE,
-                f"兩格現在的內容會換成批次資料夾「{folder.name}」上次存的內容。\n\n要換嗎？",
-                icon=messagebox.WARNING,
-                default=messagebox.NO,
-                parent=self.master,
-            )
-        ):
-            return
-        self._fill_pastes(folder, saved)
 
     def _build_backup_bar(self, bar: ttk.Frame) -> None:
         """頁首第二列：備援檔（信箱、評等）與「選擇…」（只能用按鈕換，避免打錯）；還沒選時旁邊用紅字提醒。"""
@@ -802,11 +808,14 @@ class BackupWindow:
         """準備完成：放回頁帶入批次資料夾；核對頁帶入已準備的 PDF 並顯示提示條（同正式視窗，不切頁、不自動核對）。"""
         self.returning.batch_var.set(str(receipt.batch_dir))
         pdfs = receipt.prepared_pdfs
-        then = "" if self.choice.path is not None else "在視窗最上方選好備援檔，"
+        missing = [
+            name for name, chosen in (("備援檔", self.choice.path), ("價格檔資料夾", self.choice.prices)) if not chosen
+        ]
+        then = f"在視窗最上方選好{'、'.join(missing)}後，" if missing else ""
         return bool(pdfs) and self.check.receive_pdfs(
             pdfs,
-            f"已帶入「{self.page_name(self.prepare.frame)}」的批次（{len(pdfs)} 份 PDF），"
-            f"{then}在下面貼上交易明細與起單建檔後，按「載入／重新載入預覽」：\n{receipt.batch_dir}",
+            f"已帶入「{self.page_name(self.prepare.frame)}」的批次（{len(pdfs)} 份 PDF；交易明細、起單建檔已存在批次資料夾），"
+            f"{then}按「載入／重新載入預覽」：\n{receipt.batch_dir}",
         )
 
     def _check_saved(self, result: Path) -> None:

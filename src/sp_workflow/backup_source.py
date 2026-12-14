@@ -374,7 +374,7 @@ def fill_generic_workbook(workbook: Path, batch: Path, result: Path, paths: Conf
     missing = [path.name for path in (trade_file, order_file) if not path.is_file()]
     if missing:
         raise GenericBackfillError(
-            f"批次資料夾「{batch.name}」裡沒有存下來的{'、'.join(missing)}（核對頁載入預覽時存的），"
+            f"批次資料夾「{batch.name}」裡沒有存下來的{'、'.join(missing)}（備援視窗準備時存的），"
             "不知道這批每檔的交易日，整份不寫"
         )
     try:
