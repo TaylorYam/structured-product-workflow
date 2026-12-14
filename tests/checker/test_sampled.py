@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from fcn_checker import rules
-from fcn_checker.rules import ca_super_bull, kit
+from fcn_checker.rules import ca_super_bull, dacn, kit
 from fcn_checker.schema import FieldStatus, ParsedField
 from harness import PASS, REVIEW
 from rule_fixtures import issuer_context, term_sheet
@@ -121,16 +121,19 @@ def test_tenor(tenor, expected):
 
 
 @pytest.mark.parametrize(
-    "fields,field,expected",
+    "fields,expected",
     [
-        ({"guaranteed_periods": 1}, "guaranteed_periods", []),
-        ({"guaranteed_periods": 2}, "guaranteed_periods", ["保證 2 期"]),
-        ({"coupon_guaranteed_periods": 3}, "coupon_guaranteed_periods", ["保證 3 期"]),
-        ({"guaranteed_periods": 3}, "coupon_guaranteed_periods", []),  # 只看指定的欄位
+        ({"coupon_guaranteed_periods": 1}, []),
+        ({"coupon_guaranteed_periods": 2}, ["保證 2 期"]),
+        ({}, []),  # 讀不到不算未取樣（由保證期數規則轉人工）
+        (
+            {"guaranteed_periods": 3},
+            [],
+        ),  # 投資人須知的欄位名不看（說明書一律 `coupon_guaranteed_periods`，workflow #726）
     ],
 )
-def test_guaranteed(fields, field, expected):
-    assert kit.guaranteed((1,), field=field)(ctx_of(**fields)) == expected
+def test_guaranteed(fields, expected):
+    assert dacn.guaranteed((1,))(ctx_of(**fields)) == expected
 
 
 @pytest.mark.parametrize(

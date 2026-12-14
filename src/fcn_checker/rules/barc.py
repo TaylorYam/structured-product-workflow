@@ -435,7 +435,7 @@ def observation_t_range(ctx: IssuerContext) -> CheckResult:
             evidence=obs.evidence,
             message="只有期間每日觀察的記憶式商品有「自動提前出場觀察期」t 範圍定義句",
         )
-    pf, g, table = ctx.ts.f(field), ctx.ts.f("guaranteed_periods"), ctx.ts.f("coupon_table")
+    pf, g, table = ctx.ts.f(field), ctx.ts.f("ko_guaranteed_periods"), ctx.ts.f("coupon_table")
     if (problem := check.needs(pf, g, table).blocked) is not None:
         return problem
     n = len(table.value.rows)

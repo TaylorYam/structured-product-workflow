@@ -107,7 +107,7 @@ def read(lines: Sequence[Line]) -> ms.MsTermSheet:
         if len(hits) == 1
         else ParsedField.missing(dacn.FIELD, "第 15 項找不到比「執行價」的 n(j) 定義，或出現多次")
     )
-    f["coupon_guaranteed_periods"] = guaranteed(art15, "coupon_guaranteed_periods", "第 15 項 (2)")
+    f[dacn.GUARANTEED] = guaranteed(art15, dacn.GUARANTEED, "第 15 項 (2)")
     return replace(base, fields=f)
 
 

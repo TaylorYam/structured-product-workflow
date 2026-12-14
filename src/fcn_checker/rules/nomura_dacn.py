@@ -23,7 +23,7 @@ SAMPLED = kit.Sampled(
         kit.baskets,
         kit.ki(("none", "AM")),
         kit.currency(("USD",)),
-        kit.guaranteed((1,)),
+        dacn.guaranteed((1,)),
         kit.non_call((1,)),
     ),
     not_covered="依規則推得、待樣本驗證（轉人工覆核）：KO 每期觀察、非記憶式、單一標的、KI 每日／每期觀察、非美元計價、"
@@ -69,8 +69,7 @@ def scenario_return(ctx: IssuerContext) -> CheckResult:
     """情境二年化報酬率 = 年化配息率 ×（g + P% ×（T − g））÷ T，四捨五入（half-up）到 2 位（核對規則 §3.3）。"""
     f = ctx.ts.f
     annual, g, tenor, p, y = (
-        f(x)
-        for x in ("coupon_pa_pct", "guaranteed_periods", "tenor_months", "accrual_scenario_pct", "scenario2_return")
+        f(x) for x in ("coupon_pa_pct", dacn.GUARANTEED, "tenor_months", "accrual_scenario_pct", "scenario2_return")
     )
     check = kit.doc_check(
         ctx, "doc.scenario_return", "scenario2_return", "第 14 項情境二年化報酬率", annual, g, tenor, p, y
@@ -94,7 +93,7 @@ def run_all(ctx: IssuerContext) -> list[CheckResult]:
     return [
         kit.template_variant(ctx, SAMPLED),
         *coupon_mentions(ctx),
-        dacn.guaranteed_periods(ctx, 7),
+        dacn.guaranteed_periods(ctx, 7, result_field=dacn.OLD_RESULT_FIELD),
         scenario_return(ctx),
         *nomura.document_info(ctx),
         *nomura.periods(ctx),

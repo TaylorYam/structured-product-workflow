@@ -22,7 +22,7 @@ SAMPLED = kit.Sampled(
         kit.baskets,
         kit.ki(("none", "AM", "D")),
         kit.currency(("USD", "JPY")),
-        kit.guaranteed((1,)),
+        dacn.guaranteed((1,)),
     ),
     not_covered="依規則推得、待樣本驗證（轉人工覆核）：KO 每期觀察、非記憶式、單一標的、KI 每期觀察（維持人工，workflow #386）、"
     "美元與日圓以外的幣別、保證期數不是 1；寫法和現行版不同的範本不支援（不看交易日早晚）",
@@ -61,7 +61,7 @@ def scenario_terms(ctx: IssuerContext) -> CheckResult:
     """第 16 項每個情境的配息算式：第 1～g 列是保證期算式（沒有「x (n/N)」）、之後是計息期算式（核對規則 §3.8）。列數由
     `natixis.repeated_terms` 核對（情境一 = Non-Call、其他 = 天期）。"""
     f = ctx.ts.f
-    rows, g = f("scenario_coupon_rows"), f("guaranteed_periods")
+    rows, g = f("scenario_coupon_rows"), f(dacn.GUARANTEED)
     check = kit.doc_check(
         ctx, "doc.scenario_terms", "scenario_coupon_rows", "第 16 項情境配息算式的保證期與計息期", rows, g
     )
@@ -88,7 +88,14 @@ def run_all(ctx: IssuerContext) -> list[CheckResult]:
     """說明書內部規則：只用讀出結果、審查標準與宣告的參考條件表欄位（交易日）。"""
     return [
         kit.template_variant(ctx, SAMPLED),
-        dacn.guaranteed_periods(ctx, 12, source="日期表「固定配息金額」", name="日期表保證期數", call="提前到期"),
+        dacn.guaranteed_periods(
+            ctx,
+            12,
+            source="日期表「固定配息金額」",
+            name="日期表保證期數",
+            call="提前到期",
+            result_field=dacn.OLD_RESULT_FIELD,
+        ),
         scenario_terms(ctx),
         *natixis.run_all(ctx),
     ]

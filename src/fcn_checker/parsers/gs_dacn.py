@@ -92,33 +92,11 @@ class Place(NamedTuple):
 
 
 @dataclass(frozen=True)
-class Row:
-    """情境配息表的一列：觀察期間 first～last；固定列 `n`、`N` 是 None。"""
-
-    first: int
-    last: int
-    denomination: Decimal
-    rate: Decimal  # 年利率
-    n: int | None
-    total_days: int | None
-    amount: Decimal
-    lines: tuple[Line, ...]
-
-    @property
-    def fixed(self) -> bool:
-        return self.n is None
-
-    @property
-    def periods(self) -> int:
-        return self.last - self.first + 1
-
-
-@dataclass(frozen=True)
 class ScenarioTable:
     """一個情境的配息表、總報酬率算式的配息總額與情境 2 文字寫的出場期；讀不到時 `problem` 是說明。"""
 
     scenario: int
-    rows: tuple[Row, ...]
+    rows: tuple[dacn.CouponRow, ...]  # 觀察期間 first～last；`rate` 是年利率，固定列沒有 n、N
     total: Decimal | None
     exit_period: int | None
     lines: tuple[Line, ...]
@@ -194,7 +172,7 @@ def read(lines: Sequence[Line]) -> gs.GsTermSheet:
     f = dict(base.fields)
     art9, art14 = _article(doc, 9), _article(doc, 14)
     places = [*_guaranteed(art9, "第一章第 9 項 (1)"), *_guaranteed(art14, "第一章第 14 項")]
-    f["coupon_guaranteed_periods"] = places[0].value
+    f[dacn.GUARANTEED] = places[0].value
     f["guaranteed_places"] = ParsedField.present("guaranteed_places", tuple(places[1:]), [])
     f["coupon_barrier_pct"] = barrier(art14)
     f["scenario_tables"] = ParsedField.present(
@@ -217,7 +195,7 @@ def g_pair(ti: TextIndex, pattern: str, name: str, note: str) -> tuple[ParsedFie
 
 def _guaranteed(ti: TextIndex, where: str) -> list[Place]:
     note = f"{where}找不到或有多處「(a)就t <= g之觀察期間(t)…(b)就t > g之觀察期間(t)…」"
-    a, b = g_pair(ti, FORMULA, "coupon_guaranteed_periods", note)
+    a, b = g_pair(ti, FORMULA, dacn.GUARANTEED, note)
     return [Place(f"{where} (a)", a), Place(f"{where} (b)", b)]
 
 
@@ -273,10 +251,28 @@ def _table(ti: TextIndex, k: int, a: int, b: int) -> ScenarioTable:
     return ScenarioTable(k, tuple(rows), dec(total[1]) if total else None, exit_period, lines, problem)
 
 
-def _row(ti: TextIndex, offset: int, m: re.Match[str]) -> Row:
+def _row(ti: TextIndex, offset: int, m: re.Match[str]) -> dacn.CouponRow:
     first = int(m["first"])
     last = int(m["last"]) if m["last"] else first
     lines = tuple(ti.lines_for(offset + m.start(), offset + m.end()))
     if m["fd"] is not None:
-        return Row(first, last, dec(m["fd"]), Decimal(m["fr"]), None, None, dec(m["fa"]), lines)
-    return Row(first, last, dec(m["ad"]), Decimal(m["ar"]), int(m["n"]), int(m["N"]), dec(m["aa"]), lines)
+        return dacn.CouponRow(
+            first=first,
+            last=last,
+            fixed=True,
+            denomination=dec(m["fd"]),
+            rate=Decimal(m["fr"]),
+            amount=dec(m["fa"]),
+            lines=lines,
+        )
+    return dacn.CouponRow(
+        first=first,
+        last=last,
+        fixed=False,
+        denomination=dec(m["ad"]),
+        rate=Decimal(m["ar"]),
+        amount=dec(m["aa"]),
+        days=int(m["n"]),
+        total_days=int(m["N"]),
+        lines=lines,
+    )

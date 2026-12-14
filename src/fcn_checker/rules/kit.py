@@ -732,17 +732,6 @@ def tenor(supported: Container[int]) -> Aspect:
     return check
 
 
-def guaranteed(supported: tuple[int, ...], field: str = "guaranteed_periods") -> Aspect:
-    """配息公式保證全額配息的期數（讀出欄位 `field`；BARC 的 `guaranteed_periods` 是提前出場表的保證配息期，配息公式的
-    另叫 `coupon_guaranteed_periods`）。"""
-
-    def check(ctx: IssuerContext) -> list[str]:
-        g = ctx.ts.f(field)
-        return [f"保證 {g.value} 期"] if g.ok and g.value not in supported else []
-
-    return check
-
-
 def non_call(supported: Container[int], *, say: str = "Non-Call {}") -> Aspect:
     """第一個可提前出場期（`say` 的 `{}` 換成期數）。"""
 

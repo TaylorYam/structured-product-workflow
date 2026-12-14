@@ -8,14 +8,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from decimal import ROUND_HALF_UP
 
-from ..parsers.gs_dacn import Row, ScenarioTable
-from ..schema import CheckResult, Evidence, Line, ParsedField
+from ..parsers.dacn import CouponRow
+from ..parsers.gs_dacn import ScenarioTable
+from ..schema import CheckResult, ParsedField
 from ..schema import CheckStatus as S
 from . import dacn, gs, kit
-from .kit import Check, IssuerContext
+from .kit import IssuerContext
 
 ISSUER = gs.ISSUER
 REFERENCE_FIELDS = gs.REFERENCE_FIELDS
@@ -54,22 +55,14 @@ BARRIER = dacn.BarrierColumn(
     initial="初始參考價格",
     table_field="underlying_table",
 )
-GUARANTEED = "coupon_guaranteed_periods"
-PERIODS_RID = "doc.coupon_periods"
+PERIODS_RID = dacn.PERIODS_RID
 CALC_RID = "doc.scenario_calculations"
-
-
-def _ev(lines: Iterable[Line]) -> list[Evidence]:
-    return [Evidence.of(x) for x in lines]
-
-
-def _row_lines(rows: Iterable[Row]) -> list[Line]:
-    return [x for r in rows for x in r.lines]
+TOLERANCE = "依文件寫的 n、N 驗算，四捨五入（half-up）到小數點以下 2 位"
 
 
 def guaranteed_places(ctx: IssuerContext) -> list[CheckResult]:
     """第 9 項 (1)(b)、第 14 項 (a)、(b) 的 g = 第 9 項 (1)(a)（核對規則 §3.5，每處一筆）。"""
-    g = ctx.ts.f(GUARANTEED)
+    g = ctx.ts.f(dacn.GUARANTEED)
     out = []
     for place in ctx.ts.f("guaranteed_places").value:
         check = kit.doc_check(ctx, PERIODS_RID, f"{place.where} g", f"{place.where}的保證期數 g", g, place.value)
@@ -84,40 +77,33 @@ def _tables(ctx: IssuerContext) -> list[ScenarioTable]:
     return list(ctx.ts.f("scenario_tables").value)
 
 
-def _unreadable(ctx: IssuerContext, rid: str, field: str, name: str, table: ScenarioTable) -> CheckResult:
-    pf = (
-        ParsedField.invalid(field, list(table.lines), table.problem)
-        if table.lines
-        else ParsedField.missing(field, table.problem)
-    )
-    blocked = kit.doc_check(ctx, rid, field, name, pf).blocked
-    assert blocked is not None  # 讀不到或無效的欄位一定擋下
-    return blocked
-
-
 def scenario_periods(ctx: IssuerContext) -> list[CheckResult]:
     """情境配息表的期別（核對規則 §3.5）：固定列 = 1～g（`doc.scenario_guaranteed_periods`）；區間累計列接著固定列、連續，
     情境 2 最後一列 = 文字寫的出場期 m，情境 3、4 最後一列 = 天期（`doc.coupon_periods`）。情境 1 只有固定列。"""
     f = ctx.ts.f
-    g, tenor = f(GUARANTEED), f("tenor_months")
+    g, tenor = f(dacn.GUARANTEED), f("tenor_months")
     out = []
     for t in _tables(ctx):
         sc = f"情境{t.scenario}"
-        fixed_field, fixed_name = f"{sc}_guaranteed_periods", f"第一章第 17 項{sc}配息表固定列的期數"
+        fixed_name = f"第一章第 17 項{sc}配息表固定列的期數"
         if t.problem:
-            out.append(_unreadable(ctx, "doc.scenario_guaranteed_periods", fixed_field, fixed_name, t))
+            out.append(
+                dacn.unreadable(
+                    ctx, dacn.SCENARIO_GUARANTEED_RID, f"{sc}_guaranteed_periods", fixed_name, t.lines, t.problem
+                )
+            )
             continue
-        ev = _ev(_row_lines(t.rows))
+        ev = dacn.row_evidence(t.rows)
         fixed = [r for r in t.rows if r.fixed]
-        check = kit.doc_check(ctx, "doc.scenario_guaranteed_periods", fixed_field, fixed_name, g)
+        check = dacn.scenario_guaranteed(ctx, sc, fixed_name, g)
         if (problem := check.blocked) is None:
-            shape = len(fixed) == 1 and t.rows[0].fixed and fixed[0].first == 1
+            lead = dacn.leading_fixed(t.rows)
             out.append(
                 check.compare(
                     g.value,
-                    fixed[0].last if shape else None,
-                    ok=shape and fixed[0].last == g.value,
-                    evidence=_ev(fixed[0].lines) if fixed else ev,
+                    lead.last if lead is not None else None,
+                    ok=lead is not None and lead.last == g.value,
+                    evidence=kit.evidence(fixed[0].lines) if fixed else ev,
                     fail_message="第一列須是 N/A 的固定列「1 - g」，g = 第一章第 9 項 (1)(a) 的保證期數",
                 )
             )
@@ -127,7 +113,9 @@ def scenario_periods(ctx: IssuerContext) -> list[CheckResult]:
         if t.scenario == 1:  # 情境 1 在第 g 期出場，只有固定列
             check = kit.doc_check(ctx, PERIODS_RID, "情境1_accrual_periods", "第一章第 17 項情境1區間累計列")
             out.append(
-                check.compare(None, _span(accrual), ok=not accrual, evidence=ev, fail_message="情境 1 只有固定列")
+                check.compare(
+                    None, dacn.covered_span(accrual), ok=not accrual, evidence=ev, fail_message="情境 1 只有固定列"
+                )
             )
             continue
         end_name, end = ("情境 2 文字寫的出場期", _exit(t)) if t.scenario == 2 else ("天期", tenor)
@@ -135,8 +123,9 @@ def scenario_periods(ctx: IssuerContext) -> list[CheckResult]:
         if (problem := check.blocked) is not None:
             out.append(problem)
             continue
-        expected = f"{g.value + 1}～{end.value}"
-        actual = _span(accrual)
+        first, last = dacn.accrual_span(g.value, end.value)
+        expected = f"{first}～{last}"
+        actual = dacn.covered_span(accrual)
         out.append(
             check.compare(
                 expected,
@@ -156,11 +145,7 @@ def _exit(t: ScenarioTable) -> ParsedField:
     return ParsedField.present("exit", t.exit_period, [])
 
 
-def _span(rows: list[Row]) -> str | None:
-    return f"{rows[0].first}～{rows[-1].last}" if rows else None
-
-
-def _contiguous(rows: tuple[Row, ...]) -> bool:
+def _contiguous(rows: tuple[CouponRow, ...]) -> bool:
     return all(b.first == a.last + 1 for a, b in zip(rows, rows[1:], strict=False))
 
 
@@ -172,7 +157,7 @@ def scenario_calculations(ctx: IssuerContext) -> list[CheckResult]:
     for t in _tables(ctx):
         sc = f"情境{t.scenario}"
         if t.problem:
-            out.append(_unreadable(ctx, CALC_RID, f"{sc}_fixed", f"第一章第 17 項{sc}配息表", t))
+            out.append(dacn.unreadable(ctx, CALC_RID, f"{sc}_fixed", f"第一章第 17 項{sc}配息表", t.lines, t.problem))
             continue
         legs = [dacn.CouponLeg(r.amount, r.periods) for r in t.rows]
         fixed = [r for r in t.rows if r.fixed]
@@ -182,46 +167,33 @@ def scenario_calculations(ctx: IssuerContext) -> list[CheckResult]:
             out.append(_calc(ctx, f"{sc}_accrual", f"{sc}區間累計列配息", accrual, _accrual_issues))
         check = kit.doc_check(ctx, CALC_RID, f"{sc}_total", f"第一章第 17 項{sc}總配息金額")
         issues = dacn.coupon_total_issues(f"{sc}總配息金額", t.total, legs)
-        out.append(_verdict(check, issues, _ev(t.lines)))
+        out.append(dacn.verdict(check, issues, kit.evidence(t.lines), TOLERANCE))
     return out
 
 
-def _fixed_issues(r: Row) -> list[str]:
+def _fixed_issues(r: CouponRow) -> list[str]:
     expected = (r.denomination * r.rate / 1200).quantize(kit.Q2, ROUND_HALF_UP)
     if expected == r.amount:
         return []
     return [f"固定列 {r.amount} 應為 {r.denomination} × {r.rate}% ÷ 12 = {expected}（四捨五入到小數點以下 2 位）"]
 
 
-def _accrual_issues(r: Row) -> list[str]:
+def _accrual_issues(r: CouponRow) -> list[str]:
+    assert r.days is not None and r.total_days is not None
     return dacn.accrual_coupon_issues(
-        "區間累計列", r.amount, r.denomination, r.rate, r.n, r.total_days, kit.Q2, per_year=12
+        "區間累計列", r.amount, r.denomination, r.rate, r.days, r.total_days, kit.Q2, per_year=12
     )
 
 
 def _calc(
-    ctx: IssuerContext, field: str, name: str, rows: list[Row], issues: Callable[[Row], list[str]]
+    ctx: IssuerContext, field: str, name: str, rows: list[CouponRow], issues: Callable[[CouponRow], list[str]]
 ) -> CheckResult:
     check = kit.doc_check(ctx, CALC_RID, field, f"第一章第 17 項{name}")
-    ev = _ev(_row_lines(rows))
+    ev = dacn.row_evidence(rows)
     if not rows:
         return check.result(S.REVIEW_REQUIRED, reason="document_missing", message="配息表沒有這種列", evidence=ev)
-    zero = any(r.total_days == 0 for r in rows)
     found = [x for r in rows for x in issues(r)]
-    if zero:
-        return check.result(S.REVIEW_REQUIRED, reason="document_inconsistent", message="；".join(found), evidence=ev)
-    return _verdict(check, found, ev)
-
-
-def _verdict(check: Check, issues: list[str], evidence: list[Evidence]) -> CheckResult:
-    return check.compare(
-        None,
-        None,
-        ok=not issues,
-        evidence=evidence,
-        tolerance="依文件寫的 n、N 驗算，四捨五入（half-up）到小數點以下 2 位",
-        fail_message="；".join(issues),
-    )
+    return dacn.verdict(check, found, ev, TOLERANCE, incalculable=any(r.total_days == 0 for r in rows))
 
 
 def run_all(ctx: IssuerContext) -> list[CheckResult]:
@@ -230,7 +202,7 @@ def run_all(ctx: IssuerContext) -> list[CheckResult]:
         *gs.run_all(ctx),
         kit.template_variant(ctx, SAMPLED),
         *dacn.barrier_column(ctx, BARRIER),
-        dacn.guaranteed_periods(ctx, "第一章第 9 項 (1)(a)", source="「就t <= g」", field=GUARANTEED),
+        dacn.guaranteed_periods(ctx, "第一章第 9 項 (1)(a)", source="「就t <= g」"),
         *guaranteed_places(ctx),
         *scenario_periods(ctx),
         *scenario_calculations(ctx),

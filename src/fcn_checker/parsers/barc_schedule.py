@@ -225,7 +225,7 @@ def ko_table(tables: list[Table], ko_observation: ParsedField) -> ParsedField:
     return f
 
 
-def guaranteed_periods(ko: ParsedField) -> ParsedField:
+def ko_guaranteed_periods(ko: ParsedField) -> ParsedField:
     """由提前出場表推得保證配息期（核對規則 §3.3）。
 
     期間型（含觀察期合併表）：第 1 期期始日有日期 → 0；否則 = 第一個期末日有日期的期別 G
@@ -233,7 +233,7 @@ def guaranteed_periods(ko: ParsedField) -> ParsedField:
     定日型：評價日表 = 開頭註記「(非自動提前出場評價日)」的期數；自動提前出場評價日表 = 0。
     可提前出場的期別之後又出現不可提前出場的期別 → invalid。
     """
-    name = "guaranteed_periods"
+    name = "ko_guaranteed_periods"
     if not ko.ok:
         return ParsedField(name, ko.status, None, list(ko.evidence), note=ko.note)
     t: Table = ko.value
@@ -285,9 +285,9 @@ def _renamed(pf: ParsedField, name: str) -> ParsedField:
     return ParsedField(name, pf.status, pf.value, list(pf.evidence), pf.candidates, pf.note)
 
 
-def guaranteed_periods_text(doc: Document, art13: Span | None) -> ParsedField:
+def ko_guaranteed_periods_text(doc: Document, art13: Span | None) -> ParsedField:
     """§13(7)「自動提前出場觀察期：」定義句（Daily Memory）。第 N 個 → N；t 等於 1 至 n → 0。"""
-    name = "guaranteed_periods_text"
+    name = "ko_guaranteed_periods_text"
     block = _observation_block(doc, art13)
     if isinstance(block, ParsedField):
         return _renamed(block, name)
@@ -365,7 +365,7 @@ def first_callable(f: Callable[[str], ParsedField]) -> ParsedField:
     比價日_1 = 第 1 期期始日（FCN_Express，#301）。
     """
     name = "first_callable_period"
-    obs, g, text = (f(k) for k in ("ko_observation", "guaranteed_periods", "guaranteed_periods_text"))
+    obs, g, text = (f(k) for k in ("ko_observation", "ko_guaranteed_periods", "ko_guaranteed_periods_text"))
     for pf in (obs, g):
         if not pf.ok:
             return ParsedField(name, pf.status, None, list(pf.evidence), note=pf.note)

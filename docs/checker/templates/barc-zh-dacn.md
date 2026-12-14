@@ -55,9 +55,9 @@
 | `monthly_coupon_pct` | §14 `配息率t=1=X%` | X（4 位）；`配息率t=2到N=X%×nt/Nt` 的 X 必須相同，否則讀不到 |
 | `coupon_pa_pct` | （沒有） | 範本沒有年利率（`absent`）；參考條件表 `Coupon p.a. (%)` 由月配息率推算規則核對（核對規則 §3.3） |
 | `coupon_barrier_pct` | §14 `「配息門檻」詳見本章第15條之表格所示（為最初價格的Y%）` | Y（2 位）；§15 價格表 `配息門檻` 欄頭 % 交叉驗證（§6） |
-| `coupon_guaranteed_periods`（BARC DACN 專屬） | §14 `配息率t=1=` | g = 1（`t=1` 單獨一段、第 2 段從 `t=2` 起）；寫法不同 → 讀不到 |
+| `coupon_guaranteed_periods`（DACN 家族欄位，`parsers/dacn.py`） | §14 `配息率t=1=` | g = 1（`t=1` 單獨一段、第 2 段從 `t=2` 起）；寫法不同 → 讀不到 |
 | `coupon_table` | §14 配息觀察期表 | 同 FCN 觀察期合併表（期末日當配息評價日），另有 Nt 欄（整數；第 1 期 `N/A`） |
-| `guaranteed_periods`、`first_callable_period` | §13(7) 自動提前出場觀察期表與定義句 | 同 FCN Daily Memory（第 1 期期始日 `N/A`、期末日有日期 → G = 1、Non-Call = 1） |
+| `ko_guaranteed_periods`、`first_callable_period` | §13(7) 自動提前出場觀察期表與定義句 | 同 FCN Daily Memory（第 1 期期始日 `N/A`、期末日有日期 → G = 1、Non-Call = 1） |
 
 `main_price_table` 交 §15 價格表**去掉配息門檻欄**（§16(3) 重印表沒有這欄，共用 `scenario.reprint` 逐格比其他欄）；`underlying_prices` 每列多配息門檻價格（BARC DACN 專屬規則核對）。
 

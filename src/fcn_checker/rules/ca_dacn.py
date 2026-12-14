@@ -31,7 +31,7 @@ SAMPLED = kit.Sampled(
         kit.baskets,
         kit.ko("ko_observation"),
         kit.ki(("none", "AM")),
-        kit.guaranteed((1,), field="coupon_guaranteed_periods"),
+        dacn.guaranteed((1,)),
         kit.non_call((1,)),
     ),
     not_covered="依規則推得、待樣本驗證（轉人工覆核）：美元以外的幣別、單一標的、KO 每期觀察或非記憶式、KI 每日觀察、"
@@ -79,9 +79,9 @@ def span(value: tuple[int, int] | None) -> str | None:
 def coupon_periods(ctx: IssuerContext) -> list[CheckResult]:
     """區間累積期別 a~N：a = 保證期數 + 1、N = 天期；第 9 項 (a)、第 16 項基本假設、情境二、三各一筆（核對規則 §3.5）。"""
     f = ctx.ts.f
-    g, tenor = f("coupon_guaranteed_periods"), f("tenor_months")
-    expected = span((g.value + 1, tenor.value)) if g.ok and tenor.ok else None
-    rid, message = "doc.coupon_periods", "區間累積配息期別須從保證期數 + 1 到天期"
+    g, tenor = f(dacn.GUARANTEED), f("tenor_months")
+    expected = span(dacn.accrual_span(g.value, tenor.value)) if g.ok and tenor.ok else None
+    rid, message = dacn.PERIODS_RID, "區間累積配息期別須從保證期數 + 1 到天期"
     art9 = f("accrual_periods")
     places = [("第 9 項 (a)「區間累積配息金額：於配息期(a~N)」", art9), *f("scenario_accrual_places").value]
     return [
@@ -94,10 +94,10 @@ def coupon_periods(ctx: IssuerContext) -> list[CheckResult]:
 
 def scenario_guaranteed_periods(ctx: IssuerContext) -> list[CheckResult]:
     """第 16 項基本假設「第1 個配息期：固定配息」、情境二、三「第 1 個月固定配息金額」的期數 = 第 9 項 (a) 保證期數（§3.5）。"""
-    g = ctx.ts.f("coupon_guaranteed_periods")
+    g = ctx.ts.f(dacn.GUARANTEED)
     return [
         kit.doc_check(
-            ctx, "doc.scenario_guaranteed_periods", place.value.name, f"{place.where}的 g", g, place.value
+            ctx, dacn.SCENARIO_GUARANTEED_RID, place.value.name, f"{place.where}的 g", g, place.value
         ).compare(g.value, place.value.value, fail_message="須等於第 9 項 (a)「固定配息金額：於配息期(g)」的保證期數")
         for place in ctx.ts.f("scenario_guaranteed_places").value
     ]
@@ -170,7 +170,7 @@ def scenario_calculations(ctx: IssuerContext) -> list[CheckResult]:
     """情境二、三用文件寫的 n/M 驗算固定配息、區間累積配息與累積配息（核對規則 §3.7）；n、M 本身、平均年化報酬率不核對。"""
     f = ctx.ts.f
     calcs, denom, monthly = f("scenario_calcs"), f("denomination"), f("monthly_coupon_pct")
-    g, tenor = f("coupon_guaranteed_periods"), f("tenor_months")
+    g, tenor = f(dacn.GUARANTEED), f("tenor_months")
     head = kit.doc_check(ctx, CALC_RID, "scenario_calcs", "第 16 項情境二、三算式", calcs, denom, monthly, g, tenor)
     if (problem := head.blocked) is not None:
         return [problem]
@@ -193,7 +193,6 @@ def run_all(ctx: IssuerContext) -> list[CheckResult]:
             9,
             source="(a)「固定配息金額：於配息期(g)」",
             name="配息公式保證期數",
-            field="coupon_guaranteed_periods",
         ),
         *coupon_periods(ctx),
         *scenario_guaranteed_periods(ctx),

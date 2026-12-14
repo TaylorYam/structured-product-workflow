@@ -78,7 +78,7 @@ def test_samples_follow_the_sampled_dacn_terms(documents):
         assert (f("ko_observation").value, f("ko_memory").value, f("currency_zh").value) == ("D", True, "美元")
         assert len(f("underlyings").value) >= 3
         tenor = f("tenor_months").value
-        assert f("guaranteed_periods").value == f("first_callable_period").value == 1
+        assert f("coupon_guaranteed_periods").value == f("first_callable_period").value == 1
         assert f("coupon_barrier_pct").value == f("strike_pct").value
         assert f("monthly_coupon_pct").value == (f("coupon_pa_pct").value / 12).quantize(Q4, ROUND_CEILING)
         pct = f("coupon_barrier_pct").value
@@ -100,7 +100,7 @@ def test_investor_sheets_agree_with_their_term_sheets(documents):
     for ts, iis in pairs:
         for name in ("coupon_barrier_pct", "ki_type", "coupon_pa_pct", "range_upper"):
             assert iis.f(name).value == ts.f(name).value, name
-        assert iis.f("first_callable_period").value == ts.f("guaranteed_periods").value
+        assert iis.f("first_callable_period").value == ts.f("coupon_guaranteed_periods").value
         assert [r.prices for r in iis.f("underlying_prices").value] == [
             r.prices for r in ts.f("underlying_prices").value
         ]

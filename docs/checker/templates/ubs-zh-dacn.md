@@ -56,7 +56,7 @@
 |---|---|---|
 | `monthly_coupon_pct`、`coupon_pa_pct` | 八 `固定配息率：x%。（年化配息率為y%）` | 同 FCN |
 | `variable_coupon_pct`、`variable_coupon_pa_pct` | 八 `變動配息率：x%X（nt/Nt）（年化配息率為y%X（nt/Nt））` | x、y（DACN 寫法）；十五設定參數重複的那一句同 |
-| `coupon_guaranteed_periods`（UBS DACN 專屬） | 八配息表公式 | 公式是 `固定配息率` 的期別須是 1～g 連續、其後都是 `變動配息率`，否則讀不到 |
+| `coupon_guaranteed_periods`（DACN 家族欄位，`parsers/dacn.py`） | 八配息表公式 | 公式是 `固定配息率` 的期別須是 1～g 連續、其後都是 `變動配息率`，否則讀不到 |
 | `guaranteed_periods_art14`（UBS DACN 專屬） | 十四 `到期最低保證配息率：第一個月有固定配息。` | `第一個月` → 1；其他寫法沒有樣本 → 讀不到 |
 | `coupon_barrier_pct` | 八價格表表頭 `區間下限價(即期初價格的X%)` | X；價格 = 期初 × X%（共用 `derive.prices` 的算法） |
 | `accrual_scope`（UBS DACN 專屬） | 八 nt 定義 | `所有連結標的股票收盤價皆高於或等於區間下限價` → 全部標的；`連結標的股票收盤價高於或等於區間下限價` → 單一寫法（§4.5） |

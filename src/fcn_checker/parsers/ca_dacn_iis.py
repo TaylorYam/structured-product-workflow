@@ -77,6 +77,6 @@ def read(lines: Sequence[Line]) -> iis.IisSheet:
     base = ca_iis.read(lines)
     fields = dict(base.fields)
     income = _income(lines)
-    fields["guaranteed_periods"] = ca_dacn.guaranteed(income, "guaranteed_periods", "收益分配事項 (a) ")
+    fields[dacn.IIS_GUARANTEED] = ca_dacn.guaranteed(income, dacn.IIS_GUARANTEED, "收益分配事項 (a) ")
     fields["accrual_periods"] = ca_dacn.accrual_periods(income, "accrual_periods", "收益分配事項 (a) ")
-    return iis.IisSheet(fields, base.full_text, base.provided | {"guaranteed_periods", "accrual_periods"})
+    return iis.IisSheet(fields, base.full_text, base.provided | {dacn.IIS_GUARANTEED, "accrual_periods"})
