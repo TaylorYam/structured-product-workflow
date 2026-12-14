@@ -1,6 +1,6 @@
 # 0035: 不需資料庫的備援核對／Database-Free Backup Check
 
-- 狀態／Status: Accepted（已實作：備援檔讀取 #613、核對條件與 `fcn-batch --backup` #614、入口視窗 `spw-backup` #615、回填通用 #616、寄信草稿 #617、打包與發佈 #612、作業說明與回來重跑的驗證 #618、股價改讀每日價格檔 #682、交易明細與起單建檔改在視窗貼上 #683、正式視窗的回填通用直接寫回 ELN 通用工作簿 #691、備援視窗放回頁的回填通用 #690（共用 #691 的核心）；公司電腦從公槽執行的實測仍待 #612／implemented: reading the backup workbook (#613), check terms with `fcn-batch --backup` (#614), the `spw-backup` entry window (#615), the generic backfill (#616), mail drafts (#617), packaging and release (#612), the operator guide with rerun verification (#618), prices from the daily price files (#682), trade rows and the order sheet pasted in the window (#683), the regular window's generic backfill writing straight into the ELN generic workbook (#691), and the backup window's return-tab generic backfill (#690, reusing the #691 core); running from the shared drive on company computers is still to be tested in #612）
+- 狀態／Status: Accepted（已實作：備援檔讀取 #613、核對條件與 `fcn-batch --backup` #614、入口視窗 `spw-backup` #615、回填通用 #616、寄信草稿 #617、打包與發佈 #612、作業說明與回來重跑的驗證 #618、股價改讀每日價格檔 #682、交易明細與起單建檔改在視窗貼上 #683、正式視窗的回填通用直接寫回 ELN 通用工作簿 #691、備援視窗放回頁的回填通用 #690（共用 #691 的核心）、貼上區改成準備頁固定表頭的表格 #704；公司電腦從公槽執行的實測仍待 #612／implemented: reading the backup workbook (#613), check terms with `fcn-batch --backup` (#614), the `spw-backup` entry window (#615), the generic backfill (#616), mail drafts (#617), packaging and release (#612), the operator guide with rerun verification (#618), prices from the daily price files (#682), trade rows and the order sheet pasted in the window (#683), the regular window's generic backfill writing straight into the ELN generic workbook (#691), the backup window's return-tab generic backfill (#690, reusing the #691 core), and fixed-header paste tables on the prepare tab (#704); running from the shared drive on company computers is still to be tested in #612）
 - 日期／Date: 2026-11-30
 - 追蹤／Tracking: #608（提案／proposal）、#611（施作路線／implementation roadmap）
 - 補充／Completes: [ADR 0001](0001-postgresql-workflow-storage.md)（公司伺服器上線前的備援）、[ADR 0013](0013-check-from-database.md)（資料庫是正式紀錄）／ADR 0001 (a fallback until the company server exists) and ADR 0013 (the database is the record of truth)
@@ -109,6 +109,15 @@
 - **舊流程保留**：選到沒有 `ELN待建檔_` 分頁的檔時照舊當 ELN 通用回補格式、另存（#616 的 `backup_source.fill_generic`，明日開盤價讀同一個批次資料夾存下來的起單建檔），成本只有一個判斷。
 - 回填通用的模組都不 import `psycopg`，備援執行檔的相依不變。
 
+### 補充（2026-12-14，#704）
+
+作業人員試用 #683 後的回饋，使用者 2026-12-14 定案。上面 #683 補充裡「核對頁兩個貼上區、連表頭一起貼、載入預覽時存檔、重開視窗帶回」改成：
+
+- **剪貼簿的數字取 15 位有效數字**：Excel 存的 0.37% 是 `0.0037000000000000002` 這類有二進位誤差的數字，#683 原樣寫出，貼上區出現一長串小數。讀到的值本來就和格子一樣、不影響核對；現在轉文字時取 Excel 自己的精度（15 位有效數字），`0.0037` 就是 `0.0037`。比 15 位多出的差距（約 1e-15）不影響任何比對。
+- **固定表頭的表格、只貼資料列**：兩個貼上區改成表格，表頭由程式固定（交易明細新版面 17 欄、起單建檔照現行起單建檔 28 欄，其中三欄是起單建檔上的隱藏欄、只複製看得到的格子時補空白；舊版面不收），作業人員只貼資料列；不小心連表頭一起貼時表頭列拿掉，欄數太多、TDCC 欄不對或日期欄不是日期（欄位沒對齊）時什麼都不貼。表格只能貼上、刪除選的列、清空，不能逐格修改（不加新套件，用 `ttk.Treeview`）。存檔時補上表頭，所以讀取規則、存下來的檔與 `fcn-batch --backup` 都不變。交易明細的 UF 在表格上照 Excel 顯示成百分比。
+- **搬到「1 準備」、TDCC 交叉比對**：準備頁由上到下是交易明細、起單建檔兩個表格，下面是開始準備；核對頁拿掉貼上區。準備頁不再貼 TDCC：交易明細上沒取消的 TDCC（重複只留一個）、起單建檔也有的才準備；都已取消的、起單建檔沒有的、不支援的商品不準備並在結果表寫原因；起單建檔多出來的列（其他交易日的）不管。按「開始準備」時兩份內容存進新的批次資料夾，核對、回填通用、寄信草稿讀那兩份。
+- **準備後改表格不處理**：要用新內容就從頭重新準備。拿掉「改了貼上區時預覽失效」與「重開視窗帶回、從批次資料夾帶回」：核對讀的是批次資料夾裡的檔，以前的批次資料夾本來就存著那天的兩份。
+
 ## English
 
 ### Context
@@ -212,3 +221,12 @@ After the user confirmed the regular window (#691) on 2026-12-12, the backup win
 - **Screen**: the button, the confirmation (the file is written in place, so make sure nobody has it open), and the result table are those of the regular window, with reasons and key figures naming 核對結果檔. Without the two saved paste files in the batch folder it says so and does not start.
 - **The old flow stays**: a chosen file without `ELN待建檔_` sheets is still filled as an ELN generic backfill format and saved as a copy (#616's `backup_source.fill_generic`, with next-day-open products read from the order sheet saved in the same batch folder); keeping it costs one check.
 - None of the generic-backfill modules imports `psycopg`, so the backup executable's dependencies are unchanged.
+
+### Addendum (2026-12-14, #704)
+
+Operator feedback after trying #683, decided by the user on 2026-12-14. The #683 addendum's "two paste areas on the check tab, pasted with headers, saved when the preview loads, restored on reopening" becomes:
+
+- **Clipboard numbers keep 15 significant digits**: Excel stores 0.37% as a number with binary noise such as `0.0037000000000000002`; #683 wrote it out verbatim and the paste area showed a long tail of decimals. The value read was already the cell's and did not affect checking; the text conversion now keeps Excel's own precision (15 significant digits), so `0.0037` is `0.0037`. Differences beyond 15 digits (about 1e-15) affect no comparison.
+- **Fixed-header tables, data rows only**: both paste areas become tables whose headers the program fixes (the trade rows' new 17-column layout and the current order sheet's 28 columns, three of them hidden in the order sheet and filled with blanks when only visible cells are copied; the legacy layout is not accepted), and operators paste only data rows; a header row copied by mistake is dropped, and too many columns, a wrong TDCC column, or a date column without dates (columns out of line) pastes nothing. The tables only take pastes, deleting the selected rows, and clearing; no cell-by-cell editing (no new dependency: `ttk.Treeview`). Saving adds the header, so the reading rules, the saved files, and `fcn-batch --backup` are unchanged. The trade rows' UF is shown as a percentage on the table, as in Excel.
+- **Moved to 「1 準備」, TDCCs from a cross-check**: the prepare tab has the trade-row and order-sheet tables above 「開始準備」; the check tab loses its paste areas. The prepare tab no longer takes TDCCs: a TDCC with a trade row not cancelled (duplicates kept once) is prepared when the order sheet also has it; one whose rows are all cancelled, one missing from the order sheet, and unsupported products are not prepared, with the reason in the result table; extra order-sheet rows (other trade dates) are ignored. 「開始準備」 saves both into the new batch folder, which checking, the generic backfill, and mail drafts read.
+- **Editing the tables after preparing is not handled**: to use new content, prepare again from the start. "Editing a paste area invalidates the preview" and "restore on reopening / 從批次資料夾帶回" are removed: checking reads the batch folder's files, and an earlier batch folder already keeps that day's two files.

@@ -63,14 +63,14 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         metavar="交易明細檔",
-        help="用 --backup 時交易明細讀這份（備援視窗載入預覽時存在批次資料夾的 交易明細_貼上.txt）",
+        help="用 --backup 時交易明細讀這份（備援視窗準備時存在批次資料夾的 交易明細_貼上.txt）",
     )
     p.add_argument(
         "--orders",
         type=Path,
         default=None,
         metavar="起單建檔檔",
-        help="用 --backup 時起單建檔讀這份（備援視窗載入預覽時存在批次資料夾的 起單建檔_貼上.txt）",
+        help="用 --backup 時起單建檔讀這份（備援視窗準備時存在批次資料夾的 起單建檔_貼上.txt）",
     )
     p.add_argument(
         "--price-folder",

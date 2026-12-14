@@ -23,6 +23,8 @@ import pytest
 from backup_synth import (
     ORDER_LINES,
     TRADES,
+    grid_orders_text,
+    grid_trades_text,
     order_rows,
     orders_text,
     paste_text,
@@ -287,7 +289,7 @@ def test_check_lists_both_areas_at_once() -> None:
         backup_paste.check("", trades_text())
 
     assert str(caught.value).splitlines() == [
-        "還沒貼「交易明細」：在 Excel 選表頭那一列和要核對的列，複製後貼在「交易明細」那一格",
+        "還沒貼「交易明細」：在 Excel 選要核對的列，複製後貼在「1 準備」的「交易明細」表格",
         "「起單建檔」那一格貼的是交易明細（表頭是交易明細的欄），請改貼到「交易明細」那一格",
     ]
     backup_paste.check(trades_text(), orders_text())  # 兩格都對時不丟
@@ -303,7 +305,6 @@ def test_saved_files_hold_the_paste_as_is_and_come_back(tmp_path: Path) -> None:
 
     assert files == (tmp_path / TRADE_FILE, tmp_path / ORDER_FILE)
     assert files[0].read_bytes() == trades.encode("utf-8") and files[1].read_bytes() == orders.encode("utf-8")
-    assert backup_paste.saved(tmp_path) == (trades, orders)
     assert set(tmp_path.iterdir()) == set(files)  # 沒有留下暫存檔
 
 
@@ -315,12 +316,6 @@ def test_unchanged_content_is_not_rewritten(tmp_path: Path) -> None:
     write_pasted(tmp_path)
 
     assert trade_file.stat().st_mtime_ns == before - 10**9
-
-
-def test_nothing_saved_yet_gives_nothing_back(tmp_path: Path) -> None:
-    assert backup_paste.saved(tmp_path) is None
-    (tmp_path / TRADE_FILE).write_text(trades_text(), encoding="utf-8")
-    assert backup_paste.saved(tmp_path) is None  # 少一份
 
 
 def test_read_pasted_hashes_what_it_read_and_names_the_file(tmp_path: Path) -> None:
@@ -335,3 +330,180 @@ def test_read_pasted_hashes_what_it_read_and_names_the_file(tmp_path: Path) -> N
     order_file.write_bytes("不是 UTF-8".encode("big5"))
     with pytest.raises(PasteError, match="不是備援視窗存的文字檔"):
         read_pasted(trade_file, order_file)
+
+
+# ---------------------------------------------------------------- 剪貼簿數字的位數（#704）
+
+
+@pytest.mark.parametrize(
+    ("stored", "text"),
+    [
+        ("3.7000000000000002E-3", "0.0037"),  # Excel 存 0.37% 的樣子：二進位誤差
+        ("2.379999999999995", "2.38"),
+        ("57.35599999999999", "57.356"),
+        ("72.3456", "72.3456"),
+        ("1E-05", "0.00001"),
+        ("3000000", "3000000"),
+        ("1.5E+2", "150"),
+    ],
+)
+def test_clipboard_numbers_keep_fifteen_significant_digits(stored: str, text: str) -> None:
+    """剪貼簿的數字取 Excel 的 15 位有效數字：多出來的是二進位誤差，不再顯示一長串小數（#704）。"""
+    data = malformed(f'<Row><Cell><Data ss:Type="Number">{stored}</Data></Cell></Row>')
+
+    assert xml_text(data) == f"{text}\n"
+
+
+# ---------------------------------------------------------------- 準備頁固定表頭的表格（#704）
+
+
+def test_pasted_rows_drop_blank_and_header_rows_and_fill_every_column() -> None:
+    text = paste_text([[" TDCC\n" if c == "TDCC" else c for c in trade_rows()[0]]])  # 表頭格子有換行、空白
+    text += "\r\n" + grid_trades_text() + "\t\t\r\n" + "1\t2026/10/15\tFCN\t'037199990009\r\n"
+
+    rows = backup_paste.pasted_rows(backup_paste.TRADE_LAYOUT, text)
+
+    width = len(backup_paste.TRADE_LAYOUT.columns)
+    assert len(rows) == 3 and {len(row) for row in rows} == {width}, "表頭列、空白列拿掉；每列補滿欄數"
+    assert rows[2][:4] == ("1", "2026/10/15", "FCN", "'037199990009") and rows[2][4:] == ("",) * (width - 4)
+
+
+@pytest.mark.parametrize(
+    ("layout", "text", "message"),
+    [
+        (backup_paste.TRADE_LAYOUT, " \r\n\t\r\n", "剪貼簿沒有交易明細的資料列"),
+        (backup_paste.TRADE_LAYOUT, "x\t" * 18 + "y", "貼上的資料有 19 欄，比「交易明細」的表頭（17 欄）多"),
+        (backup_paste.ORDER_LAYOUT, "trades", "「起單建檔」的 TDCC 欄（第 2 欄）沒有任何一格是 TDCC"),
+        (
+            backup_paste.TRADE_LAYOUT,
+            "2026/10/15\tFCN\t037199990009",
+            "「交易明細」的 TDCC 欄（第 4 欄）沒有任何一格是 TDCC",
+        ),
+    ],
+)
+def test_pasting_the_wrong_rows_adds_nothing(layout, text: str, message: str) -> None:
+    text = grid_trades_text() if text == "trades" else text
+
+    with pytest.raises(PasteError, match=re.escape(message)):
+        backup_paste.pasted_rows(layout, text)
+
+
+@pytest.mark.parametrize("source", ["text", "xml"])
+def test_grid_rows_saved_with_the_header_read_like_the_whole_copy(source: str) -> None:
+    """只貼資料列、存檔時補上表頭：讀出來和以前連表頭一起貼的一樣（交易明細、起單建檔）。"""
+    order_lines = [{k: v for k, v in line.items() if k in backup_paste.ORDER_COLUMNS} for line in ORDER_LINES]
+    if source == "text":
+        trades, orders = grid_trades_text(), grid_orders_text()
+    else:
+        trades = xml_text(xml_spreadsheet(trade_rows()[1:]))
+        orders = xml_text(xml_spreadsheet(order_rows(order_lines, backup_paste.ORDER_COLUMNS)[1:]))
+
+    saved_trades = backup_paste.layout_text(
+        backup_paste.TRADE_LAYOUT, backup_paste.pasted_rows(backup_paste.TRADE_LAYOUT, trades)
+    )
+    saved_orders = backup_paste.layout_text(
+        backup_paste.ORDER_LAYOUT, backup_paste.pasted_rows(backup_paste.ORDER_LAYOUT, orders)
+    )
+
+    assert saved_trades.startswith("編號\t交易日期\tProduct\tTDCC\t") and saved_orders.startswith("No.\tTDCC\t")
+    assert daily_fields(read_trades(saved_trades)) == daily_fields(read_trades(trades_text()))
+    assert read_orders(saved_orders) == read_orders(orders_text(order_lines))
+    assert backup_paste.layout_text(backup_paste.ORDER_LAYOUT, []) == ""
+
+
+@pytest.mark.parametrize(
+    ("column", "cell", "text"),
+    [
+        ("UF", "0.0037", "0.37%"),
+        ("UF", "2.15%", "2.15%"),
+        ("UF", "", ""),
+        ("TDCC", "'037199990001", "037199990001"),
+        ("金額", "500000", "500000"),
+    ],
+)
+def test_the_grid_shows_uf_as_a_percentage_like_excel(column: str, cell: str, text: str) -> None:
+    at = backup_paste.TRADE_LAYOUT.columns.index(column)
+
+    assert backup_paste.shown(backup_paste.TRADE_LAYOUT, at, cell) == text
+
+
+# ---------------------------------------------------------------- 準備：交叉比對出 TDCC（#704）
+
+
+C = "037199990003"
+D = "037199990004"
+
+
+def test_prepare_list_keeps_trades_that_are_live_and_ordered() -> None:
+    """交易明細沒取消、起單建檔也有的才準備（重複只留一個）；都已取消的、起單建檔沒有的、不支援的商品列出原因；
+    起單建檔多出來的列不管。"""
+    trades = [
+        TRADES[0],
+        {**TRADES[0], "金額": 500000},  # 同一檔兩列
+        {**TRADES[1], "備註": "Cancel"},  # B 都已取消
+        {**TRADES[0], "TDCC": C},  # 起單建檔沒有
+        {**TRADES[0], "TDCC": D, "Product": "RA"},  # 不支援的商品
+    ]
+    orders = [*ORDER_LINES, sheet_line("037199990005")]  # B 在起單建檔、多一檔其他交易日的
+
+    listed = backup_paste.prepare_list(trades_text(trades), orders_text(orders))
+
+    assert listed.tdccs == (A,)
+    assert listed.skipped == (
+        (B, backup_paste.ALL_CANCELLED),
+        (C, backup_paste.NOT_ORDERED),
+        (D, "商品種類「RA」不在備援核對的範圍，不準備"),
+    )
+
+
+def test_prepare_list_stops_when_nothing_can_be_prepared() -> None:
+    with pytest.raises(PasteError) as caught:
+        backup_paste.prepare_list(trades_text([{**TRADES[0], "備註": "Cancel"}]), orders_text())
+
+    assert str(caught.value).splitlines() == [
+        "交易明細和起單建檔對不出任何一檔可以準備：",
+        f"{A}：{backup_paste.ALL_CANCELLED}",
+    ]
+    with pytest.raises(PasteError, match=re.escape("還沒貼「起單建檔」")):
+        backup_paste.prepare_list(trades_text(), "")
+
+
+def test_copying_only_visible_cells_fills_the_hidden_order_columns() -> None:
+    """起單建檔的 Observation Frequency (m)、OTC、Funding Spread (bps) 是隱藏欄：只複製看得到的格子時剪貼簿少這三欄，
+    貼上時補空白，讀出來和連隱藏欄一起複製的一樣（真實起單建檔 2026-10 起都是 28 欄、這三欄隱藏）。"""
+    rows = order_rows(ORDER_LINES, backup_paste.ORDER_COLUMNS)[1:]
+    hidden = [backup_paste.ORDER_COLUMNS.index(c) for c in ("Observation Frequency (m)", "OTC", "Funding Spread (bps)")]
+    visible = [[v for i, v in enumerate(row) if i not in hidden] for row in rows]
+
+    full = backup_paste.pasted_rows(backup_paste.ORDER_LAYOUT, xml_text(xml_spreadsheet(rows)))
+    short = backup_paste.pasted_rows(backup_paste.ORDER_LAYOUT, xml_text(xml_spreadsheet(visible)))
+
+    assert len(visible[0]) == 25 and [row[:18] for row in short] == [row[:18] for row in full]
+    assert all(row[18:21] == ("", "", "") for row in short) and [row[21:] for row in short] == [
+        row[21:] for row in full
+    ]
+    read = [read_orders(backup_paste.layout_text(backup_paste.ORDER_LAYOUT, r)) for r in (full, short)]
+    assert read[0] == read[1], "讀取端不讀隱藏的三欄"
+
+
+def test_columns_out_of_line_are_caught_by_the_date_columns() -> None:
+    """欄位沒對齊（例：中間少選一欄）時 TDCC 還在原位，日期欄的檢查擋下，什麼都不貼。"""
+    rows = order_rows(ORDER_LINES, backup_paste.ORDER_COLUMNS)[1:]
+    at = backup_paste.ORDER_COLUMNS.index("Effective Date Offset(Calendar Days)")
+    shifted = [[*row[:at], *row[at + 1 :]] for row in rows]  # 少了一欄：日期都往左一格，Maturity date 那格變成期初價格
+
+    with pytest.raises(PasteError, match=re.escape("貼上的第 1 列「Maturity date」（第 26 欄）是「")) as caught:
+        backup_paste.pasted_rows(backup_paste.ORDER_LAYOUT, xml_text(xml_spreadsheet(shifted)))
+    assert "不是日期，欄位沒有對齊" in str(caught.value)
+    with pytest.raises(PasteError, match=re.escape("「交易明細」的「交易日期」欄（第 2 欄）沒有日期")):
+        backup_paste.pasted_rows(backup_paste.TRADE_LAYOUT, "1\t-\tFCN\t037199990001")
+
+
+def test_whole_rows_copied_with_the_blank_column_a_line_up() -> None:
+    """點列號選整列：前面多出表格左邊的空白 A 欄，拿掉後照樣對齊（續列的編號空白也一樣）。"""
+    rows = [[None, *row] for row in trade_rows([TRADES[0], {**TRADES[1], "編號": None}])[1:]]
+
+    got = backup_paste.pasted_rows(backup_paste.TRADE_LAYOUT, xml_text(xml_spreadsheet(rows)))
+
+    assert got == backup_paste.pasted_rows(backup_paste.TRADE_LAYOUT, xml_text(xml_spreadsheet([r[1:] for r in rows])))
+    assert got[0][3] == A and got[1][0] == ""

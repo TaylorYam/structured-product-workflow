@@ -16,6 +16,10 @@ from sp_workflow.window_actions import PrepareResult, run_prepare
 
 class PrepareTab(Tab):
     READY_TEXT = "貼上 TDCC，選好輸出位置後按「開始準備」（在最上方的根目錄底下找商品資料夾）。"
+    DESCRIPTION = (
+        "在最上方的根目錄底下找出每個 TDCC 的中文說明書與投資人須知，改成標準檔名放進新的批次資料夾；"
+        "商品資料夾只讀不改。"
+    )
 
     def __init__(
         self,
@@ -35,18 +39,12 @@ class PrepareTab(Tab):
         self.root_folder = root_folder
         self.out_var = tk.StringVar(value=memory.load().get("out", ""))
         self.status_var.set(self.READY_TEXT)
-        self.page_header(
-            "準備待核對批次",
-            "在最上方的根目錄底下找出每個 TDCC 的中文說明書與投資人須知，改成標準檔名放進新的批次資料夾；"
-            "商品資料夾只讀不改。",
-        )
+        self.page_header("準備待核對批次", self.DESCRIPTION)
         self.tdcc_hint(1)  # 從起單資料帶入的 TDCC
-        card = self.card(2)
-        self.tdcc_column(card)
-        body = self.body(card, column=1)
+        body, row = self._build_inputs(self.card(2))
         row = self.field(
             body,
-            0,
+            row,
             "輸出位置",
             self.out_var,
             lambda: ask_dir("選擇批次資料夾要開在哪裡", self.out_var),
@@ -57,6 +55,11 @@ class PrepareTab(Tab):
         self.start_button.pack(side=tk.LEFT)
         self.next_button = NextButton(self.buttons, "下一步：核對 →", on_next)
         self.place_table(3)
+
+    def _build_inputs(self, card: ttk.Frame) -> tuple[ttk.Frame, int]:
+        """卡片左邊直的 TDCC 欄；回傳 (放輸出位置與按鈕的那一欄, 下一個可用的列)。備援視窗換成兩個貼上表格（#704）。"""
+        self.tdcc_column(card)
+        return self.body(card, column=1), 0
 
     def receive_tdccs(self, tdccs: Sequence[str]) -> bool:
         """起單資料匯入完成後帶入成功匯入的 TDCC（#281）；回傳是否帶入。不切頁、不自動準備。"""
