@@ -21,7 +21,7 @@ from .common import derived
 from .layout import TextIndex
 
 TEMPLATE_ID = "ubs-zh-stepdown-pd"
-# 2：商品基本資料八價格表前的「其中」冒號可有可無（workflow #712）
+# 2：商品基本資料八價格表前的「其中」冒號可有可無（ubs.py，workflow #712）
 PARSER_VERSION = "2"
 UNSUPPORTED = "UBS FCN_Stepdown 的寫法和範本不同"
 

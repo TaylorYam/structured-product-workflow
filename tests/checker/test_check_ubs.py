@@ -17,7 +17,9 @@ import natixis_synth
 import nomura_synth
 import sg_synth
 from fcn_checker.issuers import UBS
+from fcn_checker.parsers import ubs
 from fcn_checker.schema import CheckStatus as S
+from fcn_checker.schema import Line
 from harness import check_all
 from harness import field_problems as problems
 from harness import results as rule
@@ -459,6 +461,26 @@ def test_subscription_amount_without_a_colon_is_read(tmp_path):
     """一般交易事項五「申購價金之計算」後少冒號（OOS 樣本）：照常讀出申購價金。"""
     r = check(tmp_path, edits=[Edit("申購價金之計算：", "申購價金之計算", "ts")])
     assert r.status == S.PASS, problems(r)
+
+
+@pytest.mark.parametrize(
+    ("lead", "header"),
+    [("其中：", "籃子中連結標"), ("其中", "籃子中連結標"), ("其中", "連結標的股票名稱")],
+    ids=["colon", "no-colon-basket", "no-colon-single"],
+)
+def test_price_table_starts_after_qizhong_before_the_header(lead, header):
+    """八價格表的起點（workflow #712）：「其中：」或緊接表頭第一格的「其中」；前文別處不接表頭的「其中」不算。"""
+    texts = [
+        "否則，其中",
+        "（2）若觸及下限事件曾經發生，則投資人將會收到股數。",
+        lead,
+        header,
+        "期初價格",
+        "將四捨五入至小數點後第4 位",
+    ]
+    lines = [Line(1, 72, 10 * i, 500, 10 * i + 8, s) for i, s in enumerate(texts)]
+    region = ubs.table_region(lines, ubs.PRICE_TABLE_START, ubs.PRICE_TABLE_END)
+    assert [ln.text for ln in region] == [header, "期初價格"]
 
 
 def test_another_english_name_suffix_is_a_mismatch(tmp_path):
