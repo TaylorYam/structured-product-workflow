@@ -66,7 +66,7 @@ from sp_workflow.backup_mail import create_backup_drafts
 from sp_workflow.backup_package import default_install_root
 from sp_workflow.backup_source import NO_WRITE_BACK, BackupSource, fill_generic, fill_generic_workbook
 from sp_workflow.generic_backfill import RESULT_FILE
-from sp_workflow.local_settings import FILE_NAME, FolderMemory, load_folders, save_folders
+from sp_workflow.local_settings import FILE_NAME, FolderMemory
 from sp_workflow.preparation import PrepareReceipt
 from sp_workflow.tabs.base import BackgroundFactory, DatabaseLogin, RootFolder
 from sp_workflow.tabs.mail import MailDraftTab
@@ -120,24 +120,21 @@ CHECK_DESCRIPTION = (
 
 
 class BackupMemory(FolderMemory):
-    """備援視窗的個人設定：讀的時候還沒選過的欄位補上預設路徑（`defaults`，#706）；記住時只寫自己選的，預設不寫進
-    紀錄（之後改了預設，還沒選過的人下次開就帶新的）。"""
+    """備援視窗的個人設定：畫面帶入時還沒選過的欄位補上預設路徑（`prefill`，#706）；記住時照舊只寫自己選的，預設不
+    寫進紀錄（之後改了預設，還沒選過的人下次開就帶新的）。"""
+
+    def __init__(self, path: Path, prefill: Mapping[str, str]) -> None:
+        super().__init__(path, defaults={})
+        self.prefill = dict(prefill)
 
     def load(self) -> dict[str, str]:
-        return {**self.defaults, **self.saved()}
-
-    def saved(self) -> dict[str, str]:
-        """本機紀錄裡自己選過的（不含預設）。"""
-        return load_folders(self.path)
-
-    def remember(self, **folders: str) -> None:
-        save_folders({**self.saved(), **folders}, self.path)
+        return {**self.prefill, **self.saved()}
 
 
 def backup_memory(install_root: Path | None) -> BackupMemory:
     """備援視窗的個人設定（#633）：`--install-root` 底下的 `.local/`；沒傳時用每個人本機的 `%APPDATA%\\FCN備援核對\\`
     （同打包的執行檔）。還沒選過的根目錄、備援檔、價格檔資料夾帶入 `DEFAULT_PATHS`（#706）。"""
-    return BackupMemory((install_root or default_install_root()) / ".local" / FILE_NAME, defaults=DEFAULT_PATHS)
+    return BackupMemory((install_root or default_install_root()) / ".local" / FILE_NAME, prefill=DEFAULT_PATHS)
 
 
 def stale_remembered(remembered: Mapping[str, str]) -> list[str]:
@@ -660,14 +657,14 @@ class BackupWindow:
             background=background,
             errors_folder=memory.path.parent / error_log.FOLDER_NAME,  # 非預期錯誤紀錄跟使用紀錄同一層（#627）
         )
-        self.check.add_next_step("下一步：放回 →", lambda: self.notebook.select(self.returning.frame))
+        self.check.add_next_step("下一步：放回 →", lambda: self.notebook.select(self.returning.page))
         self.notebook.add(self.check, text="核對")
         self.returning = BackupReturnTab(
             self.notebook,
             memory,
             self.db,
             on_returned=lambda tdccs: self.mail.receive_returned(tdccs, self.returning.started_result),
-            on_next=lambda: self.notebook.select(self.mail.frame),
+            on_next=lambda: self.notebook.select(self.mail.page),
             config_paths=lambda: self.session.paths,
             background=background,
         )
@@ -688,8 +685,8 @@ class BackupWindow:
         for page, tab in (
             (self.prepare.page, self.prepare),
             (self.check, self.check),
-            (self.returning.frame, self.returning),
-            (self.mail.frame, self.mail),
+            (self.returning.page, self.returning),
+            (self.mail.page, self.mail),
         ):
             tab.show_step(f"步驟 {self.notebook.index(page) + 1}／{len(tabs)}")
         self.sidebar = StepSidebar(body, self.notebook, pixels, STEP_GROUPS)
@@ -754,7 +751,12 @@ class BackupWindow:
             labels = "、".join(label for key, label, _exists in REMEMBERED if key in stale)
             saved = self.memory.saved()
             chosen = sum(key in saved for key in stale)
-            whose = "上次記住的" if chosen == len(stale) else "預設的" if not chosen else "上次記住或預設的"
+            if chosen == len(stale):
+                whose = "上次記住的"
+            elif chosen:
+                whose = "上次記住或預設的"
+            else:
+                whose = "預設的"
             self.prepare.hint.show(
                 f"{whose}{labels}已經找不到（可能搬走、改名或公槽沒連上），已留空；請按旁邊的按鈕重新選擇。"
             )

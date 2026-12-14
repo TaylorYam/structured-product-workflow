@@ -61,7 +61,7 @@ CELL_COPY_HINT = "按右鍵可以只複製一格或一列"  # 人工維護的檢
 class ScrollPage(ttk.Frame):
     """可以上下捲的分頁（#706）：內容 `content` 放在 Canvas 裡。視窗夠高時內容撐滿整頁（同一般分頁，有 weight 的列
     吃掉多的高度）；不夠高時照內容要的高度排，用右邊的捲軸或滾輪往下捲，下面的東西不會被切掉。
-    滾輪停在表格、文字框上時照舊捲那個表格；停在其他地方捲整頁。
+    滾輪停在表格、文字框上時照舊捲那個表格（表格本身不用捲時改捲整頁）；停在其他地方捲整頁。
 
     內容的大小改變（例：做完後出現重點數字）時要重排：`follow` 登記內容裡的區塊，它們大小一變就重排。"""
 
@@ -105,9 +105,18 @@ class ScrollPage(ttk.Frame):
         widget = event.widget
         if not isinstance(widget, tk.Misc) or not str(widget).startswith(f"{self}."):
             return  # 別頁、別的視窗
-        if widget is not self.canvas and widget.winfo_class() in self.OWN_WHEEL:
+        if widget is not self.canvas and widget.winfo_class() in self.OWN_WHEEL and self._scrolls_itself(widget):
             return
         self.canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
+
+    @staticmethod
+    def _scrolls_itself(widget: tk.Misc) -> bool:
+        """表格、文字框裡的內容超過看得到的範圍（自己捲得動）；問不到時當作捲得動，不搶它的滾輪。"""
+        try:
+            first, last = (float(value) for value in widget.yview())  # type: ignore[attr-defined]
+        except (AttributeError, tk.TclError, ValueError):
+            return True
+        return first > 0 or last < 1
 
 
 class Tab:
@@ -303,10 +312,10 @@ class Tab:
         body.bind("<Configure>", lambda event: self.status_label.configure(wraplength=max(300, event.width - 20)))
 
     def place_table(self, row: int) -> None:
-        """結果表與上下、左右捲軸放在第 row 列，並讓它佔滿剩下的高度（排版的最後一步）。
+        """結果表與上下、左右捲軸放在第 row 列，並讓它佔滿剩下的高度。
 
         欄位比畫面寬時用下方的捲軸左右捲動，看得到最右邊的欄（#179）。可以捲的分頁（`SCROLLS`）從這裡開始跟著
-        頁首、卡片與結果表的大小重排（#706）。
+        這時已經排進 `frame` 的區塊大小重排（#706），所以可以捲的分頁要最後才呼叫這裡。
         """
         self.frame.rowconfigure(row, weight=1)
         self.table_area.grid(row=row, column=0, columnspan=2, sticky="nsew", pady=(20, 0))

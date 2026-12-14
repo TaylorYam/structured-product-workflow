@@ -123,6 +123,13 @@ def test_check_record_commit_comes_from_the_build_info(tmp_path) -> None:
     assert version.program_commit(tmp_path / "使用者", package=package) is None
 
 
+@pytest.fixture
+def no_default_paths(monkeypatch):
+    """寫死的預設路徑（#706）在公槽上；開發機有 G: 時不讓開視窗去碰公槽。"""
+    monkeypatch.setattr(backup_app, "DEFAULT_PATHS", {})
+
+
+@pytest.mark.usefixtures("no_default_paths")
 def test_window_title_shows_the_packaged_version(master, tmp_path, immediate) -> None:
     args = backup_app.parse_args(["--install-root", str(tmp_path)])
 
@@ -132,6 +139,7 @@ def test_window_title_shows_the_packaged_version(master, tmp_path, immediate) ->
     window.close()
 
 
+@pytest.mark.usefixtures("no_default_paths")
 def test_window_title_from_source_has_no_version(master, tmp_path, immediate) -> None:
     window = build_backup_window(master, backup_app.parse_args(["--install-root", str(tmp_path)]), background=immediate)
 

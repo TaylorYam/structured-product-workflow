@@ -925,6 +925,12 @@ def test_a_short_window_scrolls_the_prepare_page_down_to_the_result_table(
     master.update()
     assert bottom(table) <= bottom(master), "捲到底看得到整個結果表"
     assert table.winfo_height() >= table.winfo_reqheight(), "結果表不被壓扁"
+    prepare.page.canvas.yview_moveto(0)
+    master.update()
+    top = table.winfo_rooty()
+    prepare.trades.table.event_generate("<MouseWheel>", delta=-120, x=5, y=5)
+    master.update()
+    assert table.winfo_rooty() < top, "滾輪停在不用捲的貼上表格上也捲整頁"
 
     master.maxsize(4000, 4000)
     master.geometry("1200x2400")
