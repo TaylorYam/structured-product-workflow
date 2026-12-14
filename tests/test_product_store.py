@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import datetime as dt
 import json
+import re
 from decimal import Decimal
 from pathlib import Path
 
@@ -19,7 +20,16 @@ from db_synth import check_terms, inventory, seed_products
 from sp_workflow.exposure import load_positions
 from sp_workflow.observation import _load_closes, _load_terms, observe
 from sp_workflow.product_record import UnderlyingPrice
-from sp_workflow.product_store import CheckTermsState, Difference, PricingState, Stored, read, read_many
+from sp_workflow.product_store import (
+    CheckTermsState,
+    Difference,
+    PricingState,
+    Stored,
+    locked,
+    read,
+    read_many,
+    unlocked_columns,
+)
 from sp_workflow.status import Lifecycle, Pricing
 from sp_workflow.stock_splits import Split, SplitBook, add_split, load_splits
 from sp_workflow.underlying_pricing import KiTouch
@@ -177,6 +187,39 @@ def test_check_terms_state_without_differences_defaults_to_none() -> None:
     state = CheckTermsState("完成", "", None, dt.datetime(2026, 10, 20, 9, 0))
 
     assert state.differences == ()
+
+
+@pytest.mark.db
+def test_unlocked_columns_are_the_stored_columns_of_the_unlocked_products(pg) -> None:
+    """#730：人工維護「檢查」讀的還沒鎖住的商品，和 `read_many` 讀到、`locked` 判斷沒鎖住的是同一批、同樣的欄。"""
+    b, c = "000000000002", "000000000003"
+    seed_products(pg, [inventory(t, [("分行甲", 100)]) for t in (c, A, b)])
+    pg.execute("UPDATE workflow.product SET locked_at = now() WHERE tdcc = %s", (b,))
+
+    found = unlocked_columns(pg)
+    stored = read_many(pg)
+
+    assert list(found) == [A, c], "依 TDCC 排，已鎖住的不列"
+    assert found == {tdcc: s.columns for tdcc, s in stored.items() if not locked(s)}
+
+
+# ---------- 商品條件的讀取只在這裡（#730） ----------
+
+
+def test_product_terms_are_read_only_in_the_store() -> None:
+    """`workflow.product` 的讀取（FROM／JOIN）只在 `product_store`；module 開頭列的例外照數量釘住，多一處要先想能不能
+    搬進來。"""
+    reads = re.compile(r"\b(FROM|JOIN)\s+workflow\.product\b")
+    found = {
+        path.name: count
+        for path in SRC.rglob("*.py")
+        if path.name != "product_store.py" and (count := len(reads.findall(path.read_text(encoding="utf-8"))))
+    }
+
+    assert found == {
+        "product_terms.py": 3,  # `backfill` 讀要覆蓋的原值（兩處）、`missing_products` 只問有沒有商品條件
+        "stock_splits.py": 1,  # `refresh_basis` join Strike date
+    }
 
 
 # ---------- 不 import 寫入端 ----------

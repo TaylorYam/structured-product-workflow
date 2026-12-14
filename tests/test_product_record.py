@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import datetime as dt
+import re
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
@@ -242,3 +244,19 @@ def test_loading_does_not_pull_in_the_daily_import(module: str) -> None:
     result = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True)
 
     assert result.stdout.strip() == "False"
+
+
+def test_the_workflow_asks_the_product_rule_instead_of_comparing_product_names() -> None:
+    """#730：流程端看商品種類一律問商品規則（`product_rule`／`ProductRule`），不拿 Product 和商品種類的字面值比較。"""
+    names = "|".join(re.escape(name) for name in PRODUCT_RULES)
+    compared = re.compile(rf'(==|!=)\s*"({names})"|"({names})"\s*(==|!=)|\bin\s*[(\[{{][^)\]}}]*"({names})"')
+    src = Path(__file__).resolve().parents[1] / "src" / "sp_workflow"
+    found = [
+        f"{path.relative_to(src)}:{n}"
+        for path in sorted(src.rglob("*.py"))
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if compared.search(line)
+    ]
+
+    assert found == []
+    assert compared.search('lookback=draft.values.get("Product") == "BEN",'), "#730 之前的寫法要抓得到"

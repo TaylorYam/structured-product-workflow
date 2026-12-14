@@ -80,7 +80,7 @@ from sp_workflow.product_record import (
     same_value,
     to_json,
 )
-from sp_workflow.product_store import Stored, issuer_code, lifecycle_status, locked, read
+from sp_workflow.product_store import Stored, issuer_code, lifecycle_status, locked, read, unlocked_columns
 from sp_workflow.status import ImportResult, OrderReview, ProductSource
 from sp_workflow.trade_rows import (
     CHECK_TERM_FIELDS,
@@ -1074,16 +1074,12 @@ def missing_products(conn: psycopg.Connection, config: ImportConfig) -> tuple[Mi
     """
     found = []
     with conn.transaction():
-        for tdcc, *row in conn.execute(
-            # 還沒鎖住（同 `locked`）
-            f"SELECT tdcc, {', '.join(PRODUCT_COLUMNS)} FROM workflow.product WHERE locked_at IS NULL"
-        ):
-            columns = dict(zip(PRODUCT_COLUMNS, row, strict=True))
+        for tdcc, columns in unlocked_columns(conn).items():
             missing = tuple(missing_fields(columns))
             if missing:
                 issuer = issuer_code(tdcc, columns["issuer"], config)
                 found.append(MissingProduct(tdcc, issuer, OrderReview.UNLOCKED, fields_of(columns), missing))
-        for (tdcc,) in conn.execute(
+        for (tdcc,) in conn.execute(  # 只問有沒有商品條件、不讀條件（`product_store` 開頭列的例外）
             "SELECT DISTINCT tdcc FROM workflow.trade_row t"
             " WHERE NOT EXISTS (SELECT 1 FROM workflow.product p WHERE p.tdcc = t.tdcc)"
         ):

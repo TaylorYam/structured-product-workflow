@@ -10,6 +10,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from fcn_checker.check_config import ConfigPaths
+from fcn_checker.fields import LOOKBACK_FIELD
 from fcn_checker.ui import NUMBER_FONT, Background, CopyArea, WrapLabel
 from sp_workflow.check_terms import is_vwap
 from sp_workflow.database import ConnectionSettings
@@ -29,7 +30,7 @@ from sp_workflow.order_terms import format_field
 from sp_workflow.preparation import parse_tdccs
 from sp_workflow.product_export import ExportReceipt, summary_name
 from sp_workflow.product_record import LISTED as REQUIRED_LISTED
-from sp_workflow.product_record import PRICING_FIELD, UNDERLYINGS
+from sp_workflow.product_record import PRICING_FIELD, UNDERLYINGS, product_rule
 from sp_workflow.product_store import Stored, lookback_text
 from sp_workflow.product_terms import Draft, MissingProduct, Receipt
 from sp_workflow.status import OrderReview, Pricing
@@ -404,6 +405,7 @@ class MaintenanceTab(Tab):
         vwap = is_vwap(draft.values.get(PRICING_FIELD))
         underlyings = [(n, str(code)) for n, name in enumerate(UNDERLYINGS, 1) if (code := draft.values.get(name))]
         final = draft.values.get("Final valuation date")
+        rule = product_rule(draft.values.get("Product"))  # 有回顧期間的商品種類（BEN）提醒先填回顧結束日
         form = ManualCheckForm(
             self.master,
             draft.tdcc,
@@ -413,7 +415,7 @@ class MaintenanceTab(Tab):
             vwap=underlyings if vwap else (),
             reason=self.reason_var.get(),
             seen=draft.stored,
-            lookback=draft.values.get("Product") == "BEN",
+            lookback=rule is not None and rule.has_term(LOOKBACK_FIELD),
         )
         entry = ask_form(form)
         if not isinstance(entry, ManualCheck):

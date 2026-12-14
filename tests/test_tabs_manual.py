@@ -655,6 +655,27 @@ def test_manual_check_writes_locks_and_reopens_the_product(master, tmp_path: Pat
     assert str(tab.manual_check_button.cget("state")) == "disabled"
 
 
+@pytest.mark.parametrize(("product", "lookback"), [("BEN", True), ("FCN", False), ("DACN", False)])
+def test_only_products_with_a_lookback_are_reminded_of_the_lookback_end_date(
+    master, tmp_path: Path, monkeypatch, product: str, lookback: bool
+) -> None:
+    """#730：要不要提醒先填回顧結束日問商品規則（`ProductRule.has_term`），不比 Product 的字面值。"""
+    window = new_window(master, tmp_path)
+    shown, errors = [], []
+    monkeypatch.setattr(messagebox, "showerror", lambda title, message, **_: errors.append(message))
+    monkeypatch.setattr(
+        sp_workflow.tabs.manual, "ManualCheckForm", lambda *args, **kwargs: shown.append(kwargs["lookback"])
+    )
+    monkeypatch.setattr(sp_workflow.tabs.manual, "ask_form", lambda form: None)
+    opened(window, maintenance_draft(Product=product))
+    # 合成的草稿只換了 Product，編輯區會把其他欄照商品種類整理成「有改過」；這裡只看提醒，當成已存檔
+    monkeypatch.setattr(window.manual, "has_unsaved", lambda: False)
+
+    window.manual.manual_check()
+
+    assert (shown, errors) == ([lookback], []), "跳出錯誤對話框會卡住測試，先記下來"
+
+
 def test_saying_no_to_the_confirmation_writes_nothing(master, tmp_path: Path, monkeypatch, immediate) -> None:
     window = new_window(master, tmp_path, background=immediate, logged_in=True)
     sent = []
