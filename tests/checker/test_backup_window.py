@@ -11,6 +11,8 @@
 - 風險等級待算的原因寫在核對頁的狀態列（備援核對沒有進度、人工維護畫面）。
 - 選過的備援檔記在 `--install-root` 底下的 `.local/`。
 - 根目錄、備援檔、價格檔資料夾、輸出位置、結果清單位置選好就記住，下次開視窗帶入；找不到的那欄留空並提示重選（#633）。
+  第一次開時根目錄、備援檔、價格檔資料夾帶入寫死的預設路徑，預設不寫進紀錄（#706）。
+- 視窗矮時準備頁可以捲，捲得到結果表（#706）。
 - 核對存檔後，寄信草稿頁的核對結果檔帶入剛存的那份；剛開視窗時不帶舊檔（#633）。
 資料全部虛構（tests/checker/barc_synth.py、tests/backup_synth.py、tests/price_synth.py）。
 """
@@ -69,6 +71,14 @@ from test_generic_backfill import sheet_row as format_row
 from test_generic_backfill import write_sheet as write_format
 from test_generic_workbook import table as generic_table
 from window_synth import texts
+
+BUILT_IN_PATHS = dict(backup_app.DEFAULT_PATHS)  # 寫死的預設（#706）；測試期間 `no_default_paths` 換成空的
+
+
+@pytest.fixture(autouse=True)
+def no_default_paths(monkeypatch):
+    """寫死的預設路徑（#706）在公槽上；開發機有 G: 時不能讓它影響測試，只有專門的測試換成假的預設。"""
+    monkeypatch.setattr(backup_app, "DEFAULT_PATHS", {})
 
 
 @pytest.fixture
@@ -834,12 +844,100 @@ def test_stale_remembered_checks_files_and_folders(tmp_path) -> None:
 
 
 def test_settings_default_to_appdata_without_an_install_root(tmp_path, monkeypatch) -> None:
-    """沒傳 `--install-root`：個人設定放 `%APPDATA%\\FCN備援核對\\.local\\`；傳了就放它底下。不帶任何預設路徑。"""
+    """沒傳 `--install-root`：個人設定放 `%APPDATA%\\FCN備援核對\\.local\\`；傳了就放它底下。"""
     monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
 
     assert backup_memory(None).path == tmp_path / "Roaming" / "FCN備援核對" / ".local" / FILE_NAME
     assert backup_memory(tmp_path / "別處").path == tmp_path / "別處" / ".local" / FILE_NAME
-    assert backup_memory(None).defaults == {}, "還沒選過的欄位是空的，不帶寫死的路徑"
+
+
+def test_the_built_in_default_paths_are_the_shared_drive_locations() -> None:
+    """#706：寫死在程式裡的預設是公槽上的根目錄、備援檔與價格檔資料夾（使用者 2026-12-14 指定）。"""
+    assert BUILT_IN_PATHS == {
+        "root": r"G:\結構型商品",
+        BACKUP_KEY: r"G:\Bond Data\Taylor益農\TS-IIS核對\TS核對資料表.xlsx",
+        PRICES_KEY: r"G:\Bond Data\PM事項\0.常用工具\SN-Price",
+    }
+
+
+def test_the_first_launch_fills_the_header_with_the_default_paths(
+    master, tk_root, tmp_path, immediate, no_database, monkeypatch
+) -> None:
+    """#706：第一次開（本機沒有任何紀錄）頁首三列直接帶入預設路徑，不用自己選；預設不寫進本機紀錄。
+    選過別的之後，下次開帶入選的那個。"""
+    install, root, prices, other = (tmp_path / name for name in ("安裝", "商品", "價格檔", "別的價格檔"))
+    for folder in (root, prices, other):
+        folder.mkdir()
+    book = write_backup(tmp_path / "備援檔.xlsx")
+    monkeypatch.setattr(
+        backup_app, "DEFAULT_PATHS", {"root": str(root), BACKUP_KEY: str(book), PRICES_KEY: str(prices)}
+    )
+
+    window = open_window(master, install, immediate)
+
+    assert window.root_folder.var.get() == str(root)
+    assert window.backup_var.get() == str(book) and window.choice.path == book
+    assert window.prices_var.get() == str(prices) and window.choice.prices == prices
+    assert window.prepare.hint.text.get() == ""
+    set_if_chosen(window.prepare.out_var, lambda: str(tmp_path))  # 改輸出位置會記住，預設不跟著寫進紀錄
+    assert set(json.loads((install / ".local" / FILE_NAME).read_text(encoding="utf-8"))) == {"out"}
+    window.use_prices(other)
+    window.close()
+    reopened, again = reopen(tk_root, install, immediate)
+    try:
+        assert again.prices_var.get() == str(other), "選過的優先於預設"
+        assert again.backup_var.get() == str(book) and again.root_folder.var.get() == str(root)
+    finally:
+        reopened.destroy()
+
+
+def test_a_default_path_that_cannot_be_found_is_left_blank_with_a_hint(
+    master, tmp_path, immediate, no_database, monkeypatch
+) -> None:
+    """#706：預設的備援檔找不到（公槽沒連上）：留空、提示條寫「預設的備援檔」找不到，請重選。"""
+    monkeypatch.setattr(backup_app, "DEFAULT_PATHS", {BACKUP_KEY: str(tmp_path / "沒連上" / "備援檔.xlsx")})
+
+    window = open_window(master, tmp_path / "安裝", immediate)
+
+    assert window.choice.path is None and window.backup_var.get() == ""
+    assert "預設的備援檔已經找不到" in window.prepare.hint.text.get()
+
+
+def test_a_short_window_scrolls_the_prepare_page_down_to_the_result_table(
+    master, tmp_path, immediate, no_database
+) -> None:
+    """#706：兩個貼上表格加頁首三列，螢幕不夠高時準備頁下面（重點數字、結果表）被切掉、看不到。視窗矮時準備頁出現
+    捲軸，滾輪往下捲看得到整個結果表；視窗夠高時沒有捲軸，結果表照舊撐滿剩下的高度。"""
+    window = open_window(master, tmp_path, immediate)
+    prepare = window.prepare
+    master.deiconify()
+    master.geometry("1200x600")
+    master.update()
+    table = prepare.table_area
+
+    def bottom(widget: tk.Misc) -> int:
+        return widget.winfo_rooty() + widget.winfo_height()
+
+    assert not prepare.page.bar.instate(["disabled"]), "放不下時捲軸捲得動"
+    assert bottom(table) > bottom(master), "還沒捲時結果表在視窗外"
+    for _ in range(40):
+        prepare.header.event_generate("<MouseWheel>", delta=-120, x=5, y=5)
+    master.update()
+    assert bottom(table) <= bottom(master), "捲到底看得到整個結果表"
+    assert table.winfo_height() >= table.winfo_reqheight(), "結果表不被壓扁"
+    prepare.page.canvas.yview_moveto(0)
+    master.update()
+    top = table.winfo_rooty()
+    prepare.trades.table.event_generate("<MouseWheel>", delta=-120, x=5, y=5)
+    master.update()
+    assert table.winfo_rooty() < top, "滾輪停在不用捲的貼上表格上也捲整頁"
+
+    master.maxsize(4000, 4000)
+    master.geometry("1200x2400")
+    master.update()
+    assert prepare.page.bar.instate(["disabled"]), "放得下時不用捲"
+    assert table.winfo_height() > table.winfo_reqheight(), "多的高度給結果表"
+    assert table.winfo_rooty() >= prepare.page.winfo_rooty(), "放得下時從頂端開始排"
 
 
 def test_the_result_file_from_the_check_can_still_be_changed(

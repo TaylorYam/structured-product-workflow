@@ -14,7 +14,8 @@
 - 記住路徑（#633）：根目錄、備援檔、價格檔資料夾、準備頁的輸出位置與寄信草稿頁的結果清單位置，選好就記在每個人本機的設定
   （`%APPDATA%\\FCN備援核對\\.local\\`；啟動時有傳 `--install-root` 就放它底下的 `.local/`），下次開視窗自動帶入。
   記住的路徑已經找不到時（搬走、改名、公槽沒連上）那一欄留空、準備頁的提示條請作業人員重選，其他欄照常帶入；
-  記住的值不刪，連得上時下次照常帶入。程式不帶任何預設路徑。
+  記住的值不刪，連得上時下次照常帶入。第一次開（本機還沒選過）時根目錄、備援檔、價格檔資料夾帶入寫死的公槽路徑
+  （`DEFAULT_PATHS`，#706）；選過就以記住的為準，預設不寫進本機的紀錄。
 - 核對頁的條件來源固定是備援檔、批次資料夾裡準備時存的兩份貼上內容加價格檔（`BackupChoice` →
   `backup_source.BackupSource`），不出現「資料庫」選項：沒選備援檔或價格檔資料夾、PDF 不在準備好的批次資料夾、
   存下來的內容不能用時載入預覽會說清楚；換備援檔或價格檔資料夾時預覽與結果失效
@@ -92,6 +93,12 @@ REMEMBERED = (
     (OUT_KEY, "輸出位置", Path.is_dir),
     (MAIL_OUT_KEY, "結果清單位置", Path.is_dir),
 )
+# 第一次開（本機還沒選過）時頁首三列帶入的公槽路徑（#706，使用者 2026-12-14 指定）；選過就以記住的為準
+DEFAULT_PATHS = {
+    ROOT_KEY: r"G:\結構型商品",
+    BACKUP_KEY: r"G:\Bond Data\Taylor益農\TS-IIS核對\TS核對資料表.xlsx",
+    PRICES_KEY: r"G:\Bond Data\PM事項\0.常用工具\SN-Price",
+}
 WINDOW_FILE = "backup_window.json"  # 視窗大小；和正式視窗的分開記
 STEP_GROUPS = (("備援流程", 4),)
 MISSING_BACKUP = "請先在視窗最上方按「選擇…」選備援檔（信箱、評等），再載入預覽。"
@@ -112,10 +119,22 @@ CHECK_DESCRIPTION = (
 )
 
 
-def backup_memory(install_root: Path | None) -> FolderMemory:
+class BackupMemory(FolderMemory):
+    """備援視窗的個人設定：畫面帶入時還沒選過的欄位補上預設路徑（`prefill`，#706）；記住時照舊只寫自己選的，預設不
+    寫進紀錄（之後改了預設，還沒選過的人下次開就帶新的）。"""
+
+    def __init__(self, path: Path, prefill: Mapping[str, str]) -> None:
+        super().__init__(path, defaults={})
+        self.prefill = dict(prefill)
+
+    def load(self) -> dict[str, str]:
+        return {**self.prefill, **self.saved()}
+
+
+def backup_memory(install_root: Path | None) -> BackupMemory:
     """備援視窗的個人設定（#633）：`--install-root` 底下的 `.local/`；沒傳時用每個人本機的 `%APPDATA%\\FCN備援核對\\`
-    （同打包的執行檔）。不帶任何預設路徑：還沒選過的欄位就是空的。"""
-    return FolderMemory((install_root or default_install_root()) / ".local" / FILE_NAME, defaults={})
+    （同打包的執行檔）。還沒選過的根目錄、備援檔、價格檔資料夾帶入 `DEFAULT_PATHS`（#706）。"""
+    return BackupMemory((install_root or default_install_root()) / ".local" / FILE_NAME, prefill=DEFAULT_PATHS)
 
 
 def stale_remembered(remembered: Mapping[str, str]) -> list[str]:
@@ -334,7 +353,11 @@ class PasteGrid:
 class BackupPrepareTab(PrepareTab):
     """準備頁（#704）：由上到下是交易明細、起單建檔兩個貼上表格（`PasteGrid`），下面是輸出位置與「開始準備」。
     不另外貼 TDCC：按「開始準備」時交易明細和起單建檔交叉比對出這批的 TDCC，照現行準備，兩份內容補上表頭存進新的
-    批次資料夾（`backup_paste.prepare_pasted`）；交叉比對不準備的那幾檔列在結果表（跳過）。不連資料庫、不留步驟紀錄。"""
+    批次資料夾（`backup_paste.prepare_pasted`）；交叉比對不準備的那幾檔列在結果表（跳過）。不連資料庫、不留步驟紀錄。
+
+    兩個表格加上視窗頂端三列，螢幕不夠高時放不下：整頁可以上下捲（`SCROLLS`，#706），下面的重點數字與結果表捲得到。"""
+
+    SCROLLS = True
 
     READY_TEXT = (
         "貼上交易明細與起單建檔，選好輸出位置後按「開始準備」"
@@ -571,7 +594,7 @@ class BackupWindow:
     def __init__(
         self,
         master: tk.Tk,
-        memory: FolderMemory,
+        memory: BackupMemory,
         session: PanelSession,
         choice: BackupChoice,
         *,
@@ -634,14 +657,14 @@ class BackupWindow:
             background=background,
             errors_folder=memory.path.parent / error_log.FOLDER_NAME,  # 非預期錯誤紀錄跟使用紀錄同一層（#627）
         )
-        self.check.add_next_step("下一步：放回 →", lambda: self.notebook.select(self.returning.frame))
+        self.check.add_next_step("下一步：放回 →", lambda: self.notebook.select(self.returning.page))
         self.notebook.add(self.check, text="核對")
         self.returning = BackupReturnTab(
             self.notebook,
             memory,
             self.db,
             on_returned=lambda tdccs: self.mail.receive_returned(tdccs, self.returning.started_result),
-            on_next=lambda: self.notebook.select(self.mail.frame),
+            on_next=lambda: self.notebook.select(self.mail.page),
             config_paths=lambda: self.session.paths,
             background=background,
         )
@@ -660,10 +683,10 @@ class BackupWindow:
             self.notebook.tab(tab, text=f"{number} {self.notebook.tab(tab, 'text')}")
         self.pages = (self.prepare, self.returning, self.mail)
         for page, tab in (
-            (self.prepare.frame, self.prepare),
+            (self.prepare.page, self.prepare),
             (self.check, self.check),
-            (self.returning.frame, self.returning),
-            (self.mail.frame, self.mail),
+            (self.returning.page, self.returning),
+            (self.mail.page, self.mail),
         ):
             tab.show_step(f"步驟 {self.notebook.index(page) + 1}／{len(tabs)}")
         self.sidebar = StepSidebar(body, self.notebook, pixels, STEP_GROUPS)
@@ -715,7 +738,8 @@ class BackupWindow:
         show_missing()
 
     def _prefill(self, remembered: Mapping[str, str]) -> None:
-        """開視窗時帶入記住的路徑（#633）：找不到的那幾欄留空、準備頁的提示條請作業人員重選，其他欄照常帶入。
+        """開視窗時帶入記住的路徑（#633；還沒選過的帶預設，#706）：找不到的那幾欄留空、準備頁的提示條請作業人員重選
+        （寫出是上次記住的還是預設的），其他欄照常帶入。
         記住的值不刪（公槽暫時沒連上時，下次開還會帶入）。之後輸出位置與結果清單位置一改就記住（根目錄、備援檔與
         價格檔資料夾由「變更…」「選擇…」記住）。"""
         stale = stale_remembered(remembered)
@@ -725,8 +749,16 @@ class BackupWindow:
                 fields[key].set("")
         if stale:
             labels = "、".join(label for key, label, _exists in REMEMBERED if key in stale)
+            saved = self.memory.saved()
+            chosen = sum(key in saved for key in stale)
+            if chosen == len(stale):
+                whose = "上次記住的"
+            elif chosen:
+                whose = "上次記住或預設的"
+            else:
+                whose = "預設的"
             self.prepare.hint.show(
-                f"上次記住的{labels}已經找不到（可能搬走、改名或公槽沒連上），已留空；請按旁邊的按鈕重新選擇。"
+                f"{whose}{labels}已經找不到（可能搬走、改名或公槽沒連上），已留空；請按旁邊的按鈕重新選擇。"
             )
         for key in (OUT_KEY, MAIL_OUT_KEY):
             fields[key].trace_add("write", lambda *_args, key=key: self._remember(key, fields[key].get()))
@@ -814,7 +846,7 @@ class BackupWindow:
         then = f"在視窗最上方選好{'、'.join(missing)}後，" if missing else ""
         return bool(pdfs) and self.check.receive_pdfs(
             pdfs,
-            f"已帶入「{self.page_name(self.prepare.frame)}」的批次（{len(pdfs)} 份 PDF；交易明細、起單建檔已存在批次資料夾），"
+            f"已帶入「{self.page_name(self.prepare.page)}」的批次（{len(pdfs)} 份 PDF；交易明細、起單建檔已存在批次資料夾），"
             f"{then}按「載入／重新載入預覽」：\n{receipt.batch_dir}",
         )
 

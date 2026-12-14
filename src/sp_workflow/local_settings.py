@@ -54,6 +54,11 @@ class FolderMemory:
         return cls(install_root / ".local" / FILE_NAME)
 
     def load(self) -> dict[str, str]:
+        """畫面要帶入的值；這裡就是記住的值（`saved`），子類別可以補上預設。"""
+        return self.saved()
+
+    def saved(self) -> dict[str, str]:
+        """本機紀錄裡記住的值。"""
         return load_folders(self.path)
 
     def default(self, name: str) -> Path | None:
@@ -62,4 +67,4 @@ class FolderMemory:
         return Path(folder) if folder else None
 
     def remember(self, **folders: str) -> None:
-        save_folders({**self.load(), **folders}, self.path)
+        save_folders({**self.saved(), **folders}, self.path)

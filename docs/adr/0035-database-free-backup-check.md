@@ -70,7 +70,7 @@
 
 使用者 2026-12-11 決定：股價**改讀公槽上每天更新的價格檔**（一天一份 `YYYYMMDD.xlsx`），備援檔拿掉 BBG_DATA、日股開盤(需要再貼) 兩頁，不留備案。上面「輸入是一份 Excel…分成兩頁的股價」「明日開盤價用今日日股開盤」與 2026-12-01 補充裡貼 BBG_DATA、重貼日股開盤的做法改成：
 
-- 作業人員只選一次「價格檔資料夾」（視窗頁首，記在每個人本機的設定；指令版 `--price-folder`），不挑檔、程式不帶預設路徑。程式依每一檔的 Strike date、交易日找對應日期的那一份，不用「今天」或「最新」那一份。
+- 作業人員只選一次「價格檔資料夾」（視窗頁首，記在每個人本機的設定；指令版 `--price-folder`），不挑檔。程式本來不帶預設路徑；#706（使用者 2026-12-14）起還沒選過時帶入公槽上的價格檔資料夾，根目錄與備援檔也一樣。程式依每一檔的 Strike date、交易日找對應日期的那一份，不用「今天」或「最新」那一份。
 - 收盤價（開盤價）進場：Strike date 之後第一份存在的價格檔的昨日收盤價（昨日開盤價），那一列的昨日價格日期要等於 Strike date。明日開盤價：檔名是 Strike date 那一份的今日開盤價，今日價格日期要等於 Strike date；交易日隔天日本休市時不用重貼，等那一份出來重新載入即可。
 - 每一列的日期都核對過，所以假日表只檢查 Strike date 是標的市場的交易日，不再推中間的營業日；以前「BBG_DATA 和 Strike date 之間跨過交易日」轉人工的情況消失。
 - 風險等級的波動率取檔名是交易日那一份的 200日波動率，和資料庫的正式算法相同：上面後果裡「風險等級的波動率差一天」與「明日開盤價的進場價來源和資料庫不同（今日日股開盤）」的已知差異消失。明日開盤價改用價格檔的今日開盤價，使用者回來重跑時仍會對出和資料庫不一樣的。
@@ -183,7 +183,7 @@ The operator guide is the [README](../../README.md) section "Backup check"; the 
 
 Decided by the user on 2026-12-11: prices **come from the price files updated daily on the shared drive** (one `YYYYMMDD.xlsx` per day), and the backup workbook drops the BBG_DATA and 日股開盤(需要再貼) sheets with no fallback. This replaces "prices split into two sheets" and "明日開盤價 uses 今日日股開盤" above, and the pasting of BBG_DATA and re-pasting of 日股開盤 in the 2026-12-01 addendum:
 
-- Operators choose the 「價格檔資料夾」 (price folder) once (in the window header, remembered in each person's local settings; `--price-folder` on the command line), never pick a file, and the program carries no default path. The program finds the file for each product's Strike date or trade date, never "today's" or "the latest" file.
+- Operators choose the 「價格檔資料夾」 (price folder) once (in the window header, remembered in each person's local settings; `--price-folder` on the command line), never pick a file. The program originally carried no default path; since #706 (user, 2026-12-14) the shared-drive price folder is prefilled until one is chosen, as are the root folder and the backup workbook. The program finds the file for each product's Strike date or trade date, never "today's" or "the latest" file.
 - Initial price at the close (open): 昨日收盤價 (昨日開盤價) from the first existing price file after the Strike date, whose row must have 昨日價格日期 equal to the Strike date. 明日開盤價: 今日開盤價 from the file named after the Strike date, with 今日價格日期 equal to the Strike date; when Japan is closed the day after the trade date nothing is re-pasted, and reloading once that file exists is enough.
 - Every row's date is checked, so the holiday calendar only checks that the Strike date is a trading day of the underlying's market and no longer infers the business days in between; the former manual case "BBG_DATA and the Strike date span a trading day" disappears.
 - Risk-level volatility is 200日波動率 from the file named after the trade date, the same as the database's regular rule: the known gaps "the risk level's volatility is one day off" and "the initial price of a 明日開盤價 product comes from a different source (今日日股開盤)" in the consequences above are gone. 明日開盤價 now uses the price file's 今日開盤價, and the user's rerun still shows any difference from the database.
