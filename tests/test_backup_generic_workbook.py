@@ -50,7 +50,7 @@ def jp_row(tdcc: str, day: dt.date | str, **cells) -> dict:
 
 
 def batch_folder(tmp_path: Path, prepared=(A, B), *, trades=TRADES, order_lines=ORDER_LINES, skipped=()) -> Path:
-    """批次資料夾：準備清單，加上核對頁載入預覽時存下來的交易明細、起單建檔（預設 A 收盤價、B 日股明日開盤價，
+    """批次資料夾：準備清單，加上準備時存下來的交易明細、起單建檔（預設 A 收盤價、B 日股明日開盤價，
     兩檔的交易日都是 2026-10-15）。"""
     batch = preparation_list(tmp_path / "待核對_1", list(prepared), list(skipped))
     write_pasted(batch, trades=trades, order_lines=order_lines)

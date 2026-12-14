@@ -254,8 +254,8 @@ def test_order_sheet_reads_like_the_daily_order_sheet(tmp_path: Path, source: st
         (read_orders, " \r\n\t\r\n", "還沒貼「起單建檔」"),
         (read_trades, paste_text([trade_rows()[0]]), "「交易明細」那一格只有表頭，沒有任何一列資料"),
         (read_orders, paste_text([order_rows()[0]]), "「起單建檔」那一格只有表頭，沒有任何一列資料"),
-        (read_trades, "".join(trades_text().splitlines(True)[1:]), "「交易明細」那一格少了表頭：第一列看起來是資料"),
-        (read_orders, "".join(orders_text().splitlines(True)[1:]), "「起單建檔」那一格少了表頭：第一列看起來是資料"),
+        (read_trades, "".join(trades_text().splitlines(True)[1:]), "「交易明細」少了表頭：第一列看起來是資料"),
+        (read_orders, "".join(orders_text().splitlines(True)[1:]), "「起單建檔」少了表頭：第一列看起來是資料"),
         (
             read_trades,
             orders_text(),
@@ -497,6 +497,18 @@ def test_columns_out_of_line_are_caught_by_the_date_columns() -> None:
     assert "不是日期，欄位沒有對齊" in str(caught.value)
     with pytest.raises(PasteError, match=re.escape("「交易明細」的「交易日期」欄（第 2 欄）沒有日期")):
         backup_paste.pasted_rows(backup_paste.TRADE_LAYOUT, "1\t-\tFCN\t037199990001")
+
+
+def test_legacy_trade_rows_are_not_taken() -> None:
+    """舊版面（FC/PB、前台主管/投專，16 欄）的交易明細：TDCC、交易日期同位置，但 UF 那一格是期初價格的文字，
+    整批擋下；不然備註會錯位到期初價格，取消的列被當成沒取消而準備（code review）。"""
+    legacy = [{**TRADES[0], "FC/PB": "王小明", "前台主管/投專": None}, {**TRADES[1], "備註": "Cancel"}]
+    rows = trade_rows(legacy, LEGACY_TRADE_HEADERS)[1:]
+
+    with pytest.raises(
+        PasteError, match=re.escape("貼上的第 1 列「UF」（第 11 欄）是「收盤價」，不是數字，欄位沒有對齊")
+    ):
+        backup_paste.pasted_rows(backup_paste.TRADE_LAYOUT, xml_text(xml_spreadsheet(rows)))
 
 
 def test_whole_rows_copied_with_the_blank_column_a_line_up() -> None:

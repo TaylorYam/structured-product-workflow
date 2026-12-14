@@ -257,13 +257,15 @@ _CODE_LIKE = re.compile(r"[0-9]{9,12}")  # TDCC 欄看起來是代號（Excel �
 class Layout:
     """準備頁一個表格的固定表頭：作業人員只貼資料列，存檔時補上表頭（讀取端照舊找表頭）。
 
-    `date_columns` 是該是日期的欄（空白或 `-` 也可以；第一欄至少要有一格是日期），用來看貼上的欄有沒有對齊；
+    `date_columns` 是該是日期的欄（空白或 `-` 也可以；第一欄至少要有一格是日期）、`number_columns` 是該是數字的欄，
+    用來看貼上的欄有沒有對齊；
     `percent` 是畫面照 Excel 顯示成百分比的欄（存的值不變）；`hidden` 是 Excel 上隱藏的欄，只複製看得到的格子時不在
     剪貼簿裡，貼上時補空白。"""
 
     label: str
     columns: tuple[str, ...]
     date_columns: tuple[str, ...]
+    number_columns: tuple[str, ...] = ()
     percent: frozenset[str] = frozenset()
     hidden: tuple[str, ...] = ()
 
@@ -276,9 +278,8 @@ class Layout:
         return tuple(c for c in self.columns if c not in self.hidden)
 
 
-TRADE_LAYOUT = Layout(
-    TRADES, daily_import.TRADE_HEADERS, ("交易日期",), frozenset({"UF"})
-)  # 新版面（#420），舊版面不收
+# 新版面（#420）；舊版面（FC/PB、前台主管/投專，16 欄）TDCC、交易日期同位置，UF 那一格會是期初價格的文字而擋下
+TRADE_LAYOUT = Layout(TRADES, daily_import.TRADE_HEADERS, ("交易日期",), ("UF",), frozenset({"UF"}))
 ORDER_LAYOUT = Layout(
     ORDERS,
     ORDER_COLUMNS,
@@ -315,7 +316,7 @@ def pasted_rows(layout: Layout, text: str) -> list[tuple[str, ...]]:
         rows.append((*row, *("" for _ in range(width - len(row)))))
     if not any(_is_code(row, layout.tdcc_at) for row in rows):
         raise PasteError(f"「{label}」的 TDCC 欄（第 {layout.tdcc_at + 1} 欄）沒有任何一格是 TDCC：{where}")
-    _check_dates(layout, rows, where)
+    _check_columns(layout, rows, where)
     return rows
 
 
@@ -343,21 +344,29 @@ def _with_hidden(layout: Layout, rows: list[list[str]]) -> list[list[str]]:
     return filled
 
 
-def _check_dates(layout: Layout, rows: Sequence[Sequence[str]], where: str) -> None:
-    """日期欄要是日期（空白、`-` 也可以），第一個日期欄至少要有一格是日期；不是時欄位沒有對齊，丟 `PasteError`。"""
+def _check_columns(layout: Layout, rows: Sequence[Sequence[str]], where: str) -> None:
+    """日期欄要是日期、數字欄要是數字（空白、`-` 都可以），第一個日期欄至少要有一格是日期；不是時欄位沒有對齊
+    （或貼的是舊版面），丟 `PasteError`。"""
     first = layout.columns.index(layout.date_columns[0])
     if not any(_is_date(row, first) for row in rows):
         raise PasteError(
             f"「{layout.label}」的「{layout.date_columns[0]}」欄（第 {first + 1} 欄）沒有日期，欄位沒有對齊：{where}"
         )
+    checks = [(name, "日期", _is_date) for name in layout.date_columns]
+    checks += [(name, "數字", _is_number) for name in layout.number_columns]
     for number, row in enumerate(rows, 1):
-        for name in layout.date_columns:
+        for name, kind, ok in checks:
             at = layout.columns.index(name)
             cell = row[at].strip()
-            if cell and cell != "-" and not _is_date(row, at):
+            if cell and cell != "-" and not ok(row, at):
                 raise PasteError(
-                    f"貼上的第 {number} 列「{name}」（第 {at + 1} 欄）是「{cell}」，不是日期，欄位沒有對齊：{where}"
+                    f"貼上的第 {number} 列「{name}」（第 {at + 1} 欄）是「{cell}」，不是{kind}，欄位沒有對齊：{where}"
                 )
+
+
+def _is_number(row: Sequence[str], at: int) -> bool:
+    value = excel_value(row[at])
+    return isinstance(value, int | float | Decimal) and not isinstance(value, bool)
 
 
 def _is_code(row: Sequence[str], at: int) -> bool:
@@ -544,7 +553,7 @@ def _wrong_area(label: str, other: str) -> str:
 
 
 def _no_header(label: str) -> str:
-    return f"「{label}」那一格少了表頭：第一列看起來是資料；在 Excel 複製時請連表頭那一列一起選"
+    return f"「{label}」少了表頭：第一列看起來是資料；請在備援視窗「1 準備」貼上{label}後重新準備"
 
 
 def _only_header(label: str) -> str:
