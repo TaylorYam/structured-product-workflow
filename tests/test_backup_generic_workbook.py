@@ -14,6 +14,7 @@ from __future__ import annotations
 import datetime as dt
 import os
 import random
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -145,10 +146,12 @@ def test_formula_cells_are_overwritten_and_the_calc_chain_is_dropped(tmp_path: P
 def test_a_locked_workbook_is_not_written(tmp_path: Path) -> None:
     workbook = build(tmp_path / "通用.xlsm", {OCT: Sheet([row(A, DAY)])})
     before = workbook.read_bytes()
-    (tmp_path / "~$通用.xlsm").write_bytes(b"owner")
-
-    with pytest.raises(WorkbookLockedError, match="通用.xlsm 有人用 Excel 開著") as error:
-        run(tmp_path, workbook)
+    os.chmod(workbook, stat.S_IREAD)
+    try:
+        with pytest.raises(WorkbookLockedError, match="通用.xlsm 現在無法寫入") as error:
+            run(tmp_path, workbook)
+    finally:
+        os.chmod(workbook, stat.S_IREAD | stat.S_IWRITE)
 
     assert str(tmp_path) not in str(error.value)
     assert workbook.read_bytes() == before

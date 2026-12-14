@@ -29,8 +29,9 @@
 - 先寫到同資料夾的暫存檔，重開檢查（zip 完整、成員與順序相同、沒改的成員內容相同、改過的 XML 讀得了、寫的格子讀回來
   是要寫的值），再確認原檔在這段期間沒被改過，才用 `os.replace` 取代原檔；任何一步失敗原檔不動、暫存檔刪掉。
   不另留備份：只填空白格（價格欄覆寫照原規則），結果表逐檔列出回填格數與原因。
-- 開工前與取代時都檢查檔案有沒有被鎖住（同資料夾有 Excel 的 `~$` 鎖定檔、無法以寫入方式開啟、取代失敗）：
-  丟 `WorkbookLockedError`（訊息只寫檔名），什麼都不寫。
+- 開工前與取代時都檢查檔案有沒有被鎖住（無法以寫入方式開啟、取代失敗）：
+  丟 `WorkbookLockedError`（訊息只寫檔名），什麼都不寫。不看 Excel 的 `~$` 鎖定檔：公槽上常留著舊的鎖定檔，
+  沒人開也會卡住（#713）；Excel 開著時以寫入方式開啟本來就會失敗。
 - 沒有要寫的格子時不重寫檔案。
 """
 
@@ -281,15 +282,13 @@ def _places(hits: Sequence[tuple[_SheetPart, int]], shown: int = 10) -> str:
 
 
 def _ensure_writable(path: Path) -> None:
-    """開工前檢查：檔案在、沒有 Excel 的 `~$` 鎖定檔、能以寫入方式開啟；不行時丟錯，什麼都不寫。"""
+    """開工前檢查：檔案在、能以寫入方式開啟；不行時丟錯，什麼都不寫。
+
+    不看 `~$` 鎖定檔：公槽上 Excel 當掉或斷線後常留著，沒人開也會擋住（#713）。
+    """
     name = path.name
     if not path.is_file():
         raise GenericBackfillError(f"找不到 {name}，整份不寫")
-    lock = path.with_name(f"~${name}")
-    if lock.exists():
-        raise WorkbookLockedError(
-            f"{name} 有人用 Excel 開著（同資料夾有鎖定檔 {lock.name}），沒有寫入；請確認沒有人開著這份檔後再按一次"
-        )
     try:
         with open(path, "r+b"):
             pass

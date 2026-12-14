@@ -445,24 +445,26 @@ def test_nothing_to_write_leaves_the_file_alone(tmp_path: Path) -> None:
 def test_an_open_workbook_is_not_written(tmp_path: Path) -> None:
     path = build(tmp_path / "通用.xlsm", {DEC: Sheet([row(A, DAY)])})
     before = path.read_bytes()
-    lock = tmp_path / "~$通用.xlsm"
-    lock.write_bytes(b"owner")
-
-    with pytest.raises(WorkbookLockedError) as error:
-        run(path, {A: DAY})
-
-    assert str(error.value).startswith("通用.xlsm 有人用 Excel 開著（同資料夾有鎖定檔 ~$通用.xlsm）")
-    assert str(tmp_path) not in str(error.value), "只寫檔名"
-    assert path.read_bytes() == before
-    lock.unlink()
 
     os.chmod(path, stat.S_IREAD)
     try:
-        with pytest.raises(WorkbookLockedError, match="通用.xlsm 現在無法寫入"):
+        with pytest.raises(WorkbookLockedError, match="通用.xlsm 現在無法寫入") as error:
             run(path, {A: DAY})
     finally:
         os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+    assert str(tmp_path) not in str(error.value), "只寫檔名"
     assert path.read_bytes() == before
+
+
+def test_a_leftover_lock_file_does_not_block_writing(tmp_path: Path) -> None:
+    """公槽上常留著舊的 `~$` 鎖定檔，沒人開時照樣寫（#713）。"""
+    path = build(tmp_path / "通用.xlsm", {DEC: Sheet([row(A, DAY)])})
+    before = path.read_bytes()
+    (tmp_path / "~$通用.xlsm").write_bytes(b"owner")
+
+    receipt, _ = run(path, {A: DAY})
+
+    assert receipt.cells > 0 and path.read_bytes() != before
 
 
 def test_a_failed_replace_keeps_the_original_and_removes_the_temporary_file(tmp_path: Path, monkeypatch) -> None:
