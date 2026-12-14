@@ -36,6 +36,7 @@ from fcn_checker.rating_formats import GUARANTOR
 from sp_workflow import credit_ratings, sheet_cells
 from sp_workflow.credit_ratings import INITIAL, CreditRatingError, Entity, Rating, RatingRows
 from sp_workflow.database import OperatorError
+from sp_workflow.file_tools import FileReadError, open_workbook
 from sp_workflow.mailbox import Mailbox, MailboxError, Person, alias_from, name_key, person_from
 
 MAILBOX_SHEET = "信箱"
@@ -89,10 +90,10 @@ class BackupBook:
 
 def read_backup(path: Path) -> BackupBook:
     """讀一份備援檔，不連資料庫。整份不能用時丟 `BackupBookError`；個別列的問題記在回傳值（見 module 說明）。"""
-    try:
-        wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
-    except Exception as exc:  # openpyxl 對壞檔會丟各種錯誤
-        raise BackupBookError(f"打不開備援檔：{path}（{exc}）") from exc
+    try:  # 完整路徑照舊，給作業人員看時 `backup_source.book_problem` 換成檔名
+        wb = open_workbook(path, "備援檔", full_path=True, read_only=True, data_only=True)
+    except FileReadError as exc:
+        raise BackupBookError(str(exc)) from exc
     try:
         sheets = _find_sheets(wb.sheetnames)
         problems: list[BookProblem] = []

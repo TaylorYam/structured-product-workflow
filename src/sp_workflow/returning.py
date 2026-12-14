@@ -24,14 +24,21 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
-import openpyxl
 from openpyxl.cell.cell import Cell
 from openpyxl.styles import Alignment
 
 from sp_workflow import import_run
 from sp_workflow.database import OperatorError
 from sp_workflow.documents import DocKind, content_key
-from sp_workflow.file_tools import FileWriteError, save_book, sha256_file, table_book, tdcc_as_text
+from sp_workflow.file_tools import (
+    FileReadError,
+    FileWriteError,
+    open_workbook,
+    save_book,
+    sha256_file,
+    table_book,
+    tdcc_as_text,
+)
 from sp_workflow.preparation import LIST_NAME, PENDING_SUFFIX, PREPARED
 from sp_workflow.sheet_cells import TDCC_DIGITS
 
@@ -57,8 +64,6 @@ ERROR_PAGES_COLUMN = "PDF 頁碼"  # 核對工具 acb5dbd（#350）起才有；�
 ERROR_FIX_COLUMN = "應改為"  # #339 起才有；舊格式沒有這欄也能讀（#343）
 
 NOT_CHECKED_REASON = "核對結果檔沒有這個商品（還沒核對）"
-NOT_EXCEL = "不是 Excel 檔或檔案已損壞"  # 讀 Excel 檔失敗、又不是 OSError 時的原因（#697）
-UNOPENABLE = "檔案打不開"  # OSError 沒有系統原因時（#697）
 _TEMP_SUFFIX = ".spw-tmp"  # 放回時先寫成暫存名，確認指紋後才改成正式檔名
 
 # 放回清單的欄（欄名, 欄寬）
@@ -277,15 +282,10 @@ def _read_rows(path: Path, sheet: str | None, label: str) -> list[tuple]:
 def _read_sheets(path: Path, sheets: tuple[str | None, ...], label: str) -> list[list[tuple]]:
     """一次讀幾張工作表的所有列（None 表示第一張），讀完就關檔，不鎖住檔案。"""
     try:
-        wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
-    except OSError as exc:  # 權限不足、檔案被占用等：原文帶完整路徑，只寫檔名時改寫系統原因
-        why = exc.strerror or UNOPENABLE
-        raise ReturnError(f"讀不到{label}：{path}（{exc}）", f"讀不到{label}：{path.name}（{why}）") from None
-    # 其他都是不是 Excel 檔或壞檔：openpyxl 丟出的例外型別不固定（BadZipFile、InvalidFileException…），
-    # 例外名稱與原文作業人員看不懂，正式、備援視窗都只寫中文原因與檔名（#697）
-    except Exception:
-        broken = f"讀不到{label}：{path.name}（{NOT_EXCEL}）"
-        raise ReturnError(broken, broken) from None
+        wb = open_workbook(path, label, full_path=True, read_only=True, data_only=True)
+    # 權限不足、檔案被占用等（OSError）：正式視窗的訊息帶完整路徑；不是 Excel 檔或壞檔：正式、備援視窗都只寫檔名（#697）
+    except FileReadError as exc:
+        raise ReturnError(str(exc) if isinstance(exc.error, OSError) else exc.brief, exc.brief) from None
     try:
         for sheet in sheets:
             if sheet is not None and sheet not in wb.sheetnames:

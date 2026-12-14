@@ -292,6 +292,12 @@ def load_reference_sheet(path: Path, fmt: ReferenceFormat) -> ReferenceSheet:
         wb = openpyxl.load_workbook(path, data_only=True)
     except Exception as e:
         raise IngestionError("reference_unreadable", f"參考條件表無法開啟（可能已損毀或不是 Excel）：{e}") from e
+    return reference_sheet(wb, fmt)
+
+
+def reference_sheet(wb: Workbook, fmt: ReferenceFormat) -> ReferenceSheet:
+    """已開好的參考條件表（`data_only` 讀值）→ 每一列，同 `load_reference_sheet`；找不到表頭時丟 `IngestionError`。
+    流程端自己開檔（`sp_workflow.file_tools.open_workbook`，讀不了時的用語在那裡，#719）再交給這裡。"""
     layout = locate(wb, fmt)
     ws = wb[layout.sheet]
     by_header = header_columns(ws, layout)

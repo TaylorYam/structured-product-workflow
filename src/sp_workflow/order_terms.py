@@ -41,10 +41,9 @@ from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import openpyxl
-
 from fcn_checker.products import ProductRule, payoff_product
 from sp_workflow.database import OperatorError
+from sp_workflow.file_tools import FileReadError, open_workbook
 from sp_workflow.preparation import is_tdcc, parse_tdccs
 from sp_workflow.product_record import (
     CHOICES,
@@ -157,9 +156,9 @@ def read_sheet(path: Path) -> dict[str, list[tuple[int, dict[str, object]]]]:
     if not path.is_file():
         raise OrderTermsError(f"起單建檔不存在：{path}")
     try:
-        workbook = openpyxl.load_workbook(path, read_only=True, data_only=True)
-    except Exception as exc:  # openpyxl 對壞檔會丟各種錯誤
-        raise OrderTermsError(f"起單建檔打不開：{path.name}（{exc}）") from exc
+        workbook = open_workbook(path, "起單建檔", read_only=True, data_only=True)
+    except FileReadError as exc:
+        raise OrderTermsError(str(exc)) from exc
     try:
         if len(workbook.worksheets) != 1:
             raise OrderTermsError(

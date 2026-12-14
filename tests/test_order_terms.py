@@ -247,7 +247,7 @@ def test_an_unreadable_ben_ko_column_moves_its_note_to_the_bonus_barrier(tmp_pat
             "表頭少了：KO Type、期初價格",
         ),
         (lambda p: write_sheet(p, [sheet_line()], headers=[*HEADERS, "Tenor (M)"]), "表頭有兩欄都是「Tenor (m)」"),
-        (lambda p: p.write_bytes(b"not excel") and p, "起單建檔打不開"),
+        (lambda p: p.write_bytes(b"not excel") and p, "讀不到起單建檔：s.xlsx（不是 Excel 檔或檔案已損壞）"),
         (lambda p: p, "起單建檔不存在"),
     ],
 )

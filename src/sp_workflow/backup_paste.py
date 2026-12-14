@@ -42,6 +42,7 @@ from typing import TYPE_CHECKING
 from sp_workflow import daily_import, order_terms, preparation
 from sp_workflow.daily_import import DailyFile, DailyImportError
 from sp_workflow.database import OperatorError
+from sp_workflow.file_tools import system_reason
 from sp_workflow.order_terms import OrderHeaderError, OrderRow
 
 if TYPE_CHECKING:
@@ -453,7 +454,7 @@ def prepare_pasted(
     try:
         save(receipt.batch_dir, trades, orders)
     except OSError as exc:
-        why = exc.strerror or type(exc).__name__
+        why = system_reason(exc, "寫不進去")
         raise PasteError(
             f"貼上的交易明細、起單建檔存不進批次資料夾 {receipt.batch_dir.name}（{why}）；請重新準備"
         ) from exc

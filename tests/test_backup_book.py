@@ -205,7 +205,7 @@ def test_a_file_that_is_not_excel_stops(tmp_path: Path) -> None:
     path = tmp_path / "b.xlsx"
     path.write_bytes(b"not excel")
 
-    with pytest.raises(BackupBookError, match="打不開備援檔"):
+    with pytest.raises(BackupBookError, match="讀不到備援檔：.*b.xlsx（不是 Excel 檔或檔案已損壞）"):
         read_backup(path)
 
 

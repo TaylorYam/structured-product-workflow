@@ -252,7 +252,7 @@ def test_a_sheet_without_the_backfill_columns_is_refused(pg, tmp_path: Path) -> 
     assert not (tmp_path / "out.xlsx").exists()
 
     (tmp_path / "壞.xlsx").write_text("不是 Excel", encoding="utf-8")
-    with pytest.raises(GenericBackfillError, match="壞.xlsx 打不開"):
+    with pytest.raises(GenericBackfillError, match="讀不到回補檔：壞.xlsx（不是 Excel 檔或檔案已損壞），整份不處理"):
         backfill_generic(pg, tmp_path / "壞.xlsx", tmp_path / "out.xlsx", FMT)
 
 

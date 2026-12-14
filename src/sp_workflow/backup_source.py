@@ -68,7 +68,7 @@ from sp_workflow.check_terms import (
     terms_of,
 )
 from sp_workflow.credit_ratings import RatingRows
-from sp_workflow.file_tools import sha256_file
+from sp_workflow.file_tools import sha256_file, system_reason
 from sp_workflow.generic_backfill import GenericBackfillError, GenericReceipt, ResultFileValues, backfill
 from sp_workflow.generic_workbook import TradeDateSides, agree_trade_dates, backfill_workbook, unconfirmed_trade_dates
 from sp_workflow.import_config import ImportConfig, ImportConfigError, load_import_config
@@ -312,7 +312,7 @@ class BackupSource:
         except PasteError as exc:
             raise IngestionError("backup_unavailable", f"讀貼上的交易明細、起單建檔失敗：{exc}") from exc
         except OSError as exc:
-            why = exc.strerror or type(exc).__name__  # 只寫檔名與原因，不印完整路徑
+            why = system_reason(exc)  # 只寫檔名與原因，不印完整路徑
             name = Path(exc.filename).name if exc.filename else reading.name
             raise IngestionError("backup_unavailable", f"從備援檔讀核對條件失敗：讀不到 {name}（{why}）") from exc
         return conditions(book, pasted, PriceFolder(self.prices), tdccs, fmt, config, digest=digest)
@@ -351,7 +351,7 @@ def fill_generic(source: Path, result: Path, orders: Path, target: Path, paths: 
     except PasteError as exc:
         raise GenericBackfillError(f"{exc}，整份不處理") from exc
     except OSError as exc:
-        why = exc.strerror or type(exc).__name__  # 只寫檔名與原因，不印完整路徑
+        why = system_reason(exc)  # 只寫檔名與原因，不印完整路徑
         raise GenericBackfillError(f"讀不到起單建檔檔 {orders.name}（{why}），整份不處理") from exc
     return backfill(ResultFileValues(result, fmt, later_strikes(cells, orders, config)), source, target, fmt)
 
@@ -385,7 +385,7 @@ def fill_generic_workbook(workbook: Path, batch: Path, result: Path, paths: Conf
     except PasteError as exc:
         raise GenericBackfillError(f"{exc}，整份不寫") from exc
     except OSError as exc:
-        why = exc.strerror or type(exc).__name__
+        why = system_reason(exc)
         name = Path(exc.filename).name if exc.filename else trade_file.name
         raise GenericBackfillError(f"讀不到 {name}（{why}），整份不寫") from exc
     sides = _pasted_sides(tdccs, pasted, config)

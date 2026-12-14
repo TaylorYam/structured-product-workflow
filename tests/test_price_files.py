@@ -178,7 +178,7 @@ def test_a_broken_file_is_unusable_naming_only_the_file(tmp_path: Path) -> None:
 
     found = PriceFolder(tmp_path).file_on(NEXT)
 
-    assert found.startswith("打不開 20261211.xlsx（") and str(tmp_path) not in found
+    assert found == "讀不到價格檔：20261211.xlsx（不是 Excel 檔或檔案已損壞）"
 
 
 def test_the_first_sheet_is_read_whatever_its_name(tmp_path: Path) -> None:

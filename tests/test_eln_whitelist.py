@@ -114,7 +114,7 @@ def test_a_workbook_in_the_wrong_format_is_rejected(tmp_path, kwargs, message) -
 
 
 def test_a_missing_file_is_rejected(tmp_path) -> None:
-    with pytest.raises(WhitelistError, match="打不開"):
+    with pytest.raises(WhitelistError, match="讀不到白名單：沒有.xlsm（"):
         read_whitelist(tmp_path / "沒有.xlsm")
 
 

@@ -31,13 +31,12 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import openpyxl
 from openpyxl.cell.cell import Cell
 from openpyxl.utils import get_column_letter
 
 from sp_workflow import import_run, sheet_cells
 from sp_workflow.database import OperatorError, require_in_transaction
-from sp_workflow.file_tools import sha256_file
+from sp_workflow.file_tools import FileReadError, open_workbook, sha256_file
 
 if TYPE_CHECKING:
     import psycopg
@@ -459,9 +458,9 @@ def import_history(
 
 def _read_history(path: Path, calendar: TradingCalendar) -> _History:
     try:
-        book = openpyxl.load_workbook(path, read_only=True, data_only=True)
-    except Exception as exc:  # openpyxl 對壞檔丟的例外種類很多
-        raise ClosePriceError(f"打不開歷史收盤價：{path}（{exc}）") from exc
+        book = open_workbook(path, "歷史收盤價", full_path=True, read_only=True, data_only=True)
+    except FileReadError as exc:
+        raise ClosePriceError(str(exc)) from exc
     try:
         rows = list(book.worksheets[0].iter_rows(values_only=True))
     finally:
