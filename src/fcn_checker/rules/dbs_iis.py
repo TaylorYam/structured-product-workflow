@@ -15,7 +15,9 @@ from .kit import Check
 
 
 def print_dates(ctx: IisIssuerContext) -> list[CheckResult]:
-    """每頁頁首的刊印日期 = 同商品說明書第 2 頁的刊印日期；沒有可比的說明書時，各頁 = 第 1 頁頁首（2026-10-15 確認）。"""
+    """每頁頁首的刊印日期 = 同商品說明書第 2 頁的刊印日期；沒有可比的說明書時，各頁 = 第 1 頁頁首（2026-10-15 確認）。
+
+    沒有說明書時改和第 1 頁頁首比（不是一律轉人工覆核），所以不走 `iis.vs_term_sheet`。"""
     rid = "iis.print_dates"
     container = read_iis(ctx.sheet, "print_dates")
     if not container.ok:

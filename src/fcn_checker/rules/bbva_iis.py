@@ -7,10 +7,8 @@
 
 from __future__ import annotations
 
-from ..investor_sheet import read_iis
-from ..schema import CheckResult, Item
-from .iis import NO_TERM_SHEET, IisIssuerContext, ts_unavailable
-from .kit import Check
+from ..schema import CheckResult
+from .iis import IisIssuerContext, vs_term_sheet
 from .ms_iis import redemption_start
 
 # 投資人須知欄位 → (rule_id, 同商品說明書欄位, 項目名稱)
@@ -22,25 +20,9 @@ VS_TERM_SHEET = (
 )
 
 
-def vs_term_sheet(ctx: IisIssuerContext, field: str, rid: str, ts_field: str, name: str) -> CheckResult:
-    """投資人須知某欄 = 同商品說明書某欄；說明書沒有可比對的值時轉人工覆核。"""
-    pf = read_iis(ctx.sheet, field)
-    check = Check(rid, field, Item.term_sheet(name), ctx.document).needs(pf)
-    if (problem := check.blocked) is not None:
-        return problem
-    if ctx.term_sheet is None:
-        return ts_unavailable(rid, field, name, NO_TERM_SHEET, pf.value, document=ctx.document)
-    expected = ctx.term_sheet.f(ts_field)
-    if not expected.ok:
-        return ts_unavailable(
-            rid, field, name, f"同商品說明書讀不到「{name}」，無法比對", pf.value, document=ctx.document
-        )
-    return check.compare(expected.value, pf.value)
-
-
 def run_all(ctx: IisIssuerContext) -> list[CheckResult]:
     out = [redemption_start(ctx)]
     for field, rid, ts_field, name in VS_TERM_SHEET:
         if ctx.sheet.provides(field):
-            out.append(vs_term_sheet(ctx, field, rid, ts_field, name))
+            out.append(vs_term_sheet(ctx, rid, field, name, source=ts_field))
     return out

@@ -8,12 +8,12 @@ from __future__ import annotations
 from ..schema import CheckResult
 from . import sg_iis
 from .iis import IisIssuerContext
-from .sg_dacn_iis import vs_term_sheet
+from .sg_dacn_iis import vs_article8
 
 
 def run_all(ctx: IisIssuerContext) -> list[CheckResult]:
     return [
-        vs_term_sheet(ctx, "doc.bonus", "coupon_pa_pct", "收益分配事項自動提前出場配息率 %"),
-        vs_term_sheet(ctx, "doc.redemption_pct", "maturity_redemption_pct", "收益分配事項到期贖回 %"),
+        vs_article8(ctx, "doc.bonus", "coupon_pa_pct", "收益分配事項自動提前出場配息率 %"),
+        vs_article8(ctx, "doc.redemption_pct", "maturity_redemption_pct", "收益分配事項到期贖回 %"),
         sg_iis.has_autocall(ctx),
     ]

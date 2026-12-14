@@ -7,7 +7,8 @@
   發行日是回填欄位：表上有值就和參考條件表比，空白時才和說明書比（將回填的值）。
   說明書錯時錯訊只在說明書那份，這裡不重複報。
 審查標準類（C 類）在 review_standard.iis_review_standard_rules；範本專屬的規則（例：MS 商品種類）由上手的投資人須知範本
-提供（`IisTemplate.rules`，輸入 `IisIssuerContext`，不含參考條件表）。
+提供（`IisTemplate.rules`，輸入 `IisIssuerContext`，不含參考條件表）；共用與專屬規則的「投資人須知欄位 = 同商品說明書欄位」
+都經 `vs_term_sheet`（workflow #717）。
 """
 
 from __future__ import annotations
@@ -104,6 +105,7 @@ def _prices(ctx: Context) -> list[CheckResult]:
 
     和參考條件表比時，同一檔標的的價格欄全部差同一比例 → 疑似分割調整，轉人工覆核（同說明書，Issue #222）；
     VWAP 時兩份文件差同一比例不是分割調整，照常判不一致。
+    VWAP 時和說明書比的是價格表同一列的一格（列數、欄位逐格對），不是單一欄位，所以不走 `vs_term_sheet`。
     """
     rid, rows = "iis.underlying_prices", read_iis(ctx.iis, "underlying_prices")
     table = Check(rid, "price_table", Item.sheet("價格表"), ctx.document)
@@ -251,7 +253,8 @@ def _first_callable(ctx: Context) -> CheckResult:
 
 def _ko_observation_dates(ctx: Context) -> list[CheckResult]:
     """期間每日觀察的觀察起日 = 同商品說明書提前出場排程第 k 期的比價日（k 取投資人須知；排程沒有這一期時取說明書日期表第 k 期
-    的期末日）；迄日 = 參考條件表最終比價日。"""
+    的期末日）；迄日 = 參考條件表最終比價日。起日依投資人須知的 k 在說明書兩個欄位之間找，不是一欄對一欄，所以不走
+    `vs_term_sheet`。"""
     rid = "iis.ko_observation_dates"
     start, k = read_iis(ctx.iis, "ko_observation_start"), read_iis(ctx.iis, "first_callable_period")
     check = Check(rid, "ko_observation_start", Item.term_sheet("KO 觀察起日"), ctx.document)
@@ -329,16 +332,22 @@ def reference_fields(ctx: Context) -> list[CheckResult]:
 
 
 Found = tuple[Any, str | None]  # （說明書的值, 無法比對的原因）
+Source = str | tuple[str, ...] | Callable[[TermSheet], Found]  # 說明書那一邊：欄位名、多個欄位名，或自己找值的函式
+
+
+def _standard(ts: TermSheet, name: str, label: str) -> Found:
+    """同商品說明書讀出的標準欄位值；讀不到時回傳原因（`label` 是給作業人員看的名稱）。"""
+    pf = read_standard(ts, name)
+    if not pf.ok:
+        return None, f"同商品說明書讀不到「{label}」，無法比對"
+    return pf.value, None
 
 
 def _term_sheet_field(ctx: Context, name: str, label: str) -> Found:
     """同商品說明書讀出的標準欄位值；沒有可比對的說明書或讀不到時回傳原因（`label` 是給作業人員看的名稱）。"""
     if ctx.term_sheet is None:
         return None, NO_TERM_SHEET
-    pf = read_standard(ctx.term_sheet, name)
-    if not pf.ok:
-        return None, f"同商品說明書讀不到「{label}」，無法比對"
-    return pf.value, None
+    return _standard(ctx.term_sheet, name, label)
 
 
 def ts_unavailable(
@@ -350,23 +359,78 @@ def ts_unavailable(
     )
 
 
-def _vs_term_sheet(
-    ctx: Context,
+def _same(v: Any) -> Any:
+    return v
+
+
+def vs_term_sheet(
+    ctx: IisIssuerContext,
     rid: str,
     field: str,
     name: str,
-    found: Found,
-    normalize: Callable[[Any], Any],
-    tolerance: str | None,
+    *,
+    source: Source | None = None,
+    expect: Callable[[Any], Any] | None = None,
+    show: Callable[[Any], Any] = _same,
+    same: Callable[[Any], Any] | None = None,
+    unreadable: str | None = None,
+    pf: ParsedField | None = None,
+    message: str = "",
+    fail_message: str = "",
+    tolerance: str | None = None,
 ) -> CheckResult:
-    pf = read_iis(ctx.iis, field)
+    """投資人須知欄位 `field` = 同商品說明書的值（rule_id `rid`、項目名稱 `name`）：各家投資人須知規則只宣告欄位對、名稱、
+    轉換與訊息，流程只寫在這裡（workflow #717）。依序：
+
+    1. 投資人須知那一欄讀不到 → 轉人工覆核（`Check.blocked`）；
+    2. 沒有成對的同商品說明書 → 轉人工覆核，原因 `NO_TERM_SHEET`；
+    3. 說明書那一欄讀不到 → 轉人工覆核，原因 `unreadable`（預設「同商品說明書讀不到「`name`」，無法比對」）；
+    4. 兩邊比對（`message` 一律寫、`fail_message` 不一致時接在後面）。
+
+    - `source`：說明書那一邊。欄位名（預設同 `field`）、多個欄位名（值依序合成 tuple；任一讀不到就是讀不到），
+      或自己找值的函式（說明書 → (值, 讀不到的原因)；共用規則經 `read_standard` 讀標準欄位時用）。
+    - `expect`：說明書的值 → 預期值（例：KI 型態 → 有無 KI）；有給時回傳 None 也算說明書讀不到。
+    - `show`：兩邊轉成結果上的寫法（例：`有`／`沒有`）；2、3 轉人工時顯示的投資人須知值也用它。
+    - `same`：判定相等前兩邊先轉（例：忽略空白），結果上仍顯示 `show` 的寫法；沒給時比 `show` 後的值。
+    - `pf`：已讀出的投資人須知值（例：出處清單的一處）；沒給時讀 `field`。
+    """
+    pf = ctx.sheet.f(field) if pf is None else pf
     check = Check(rid, field, Item.term_sheet(name), ctx.document).needs(pf)
     if (problem := check.blocked) is not None:
         return problem
-    expected, why = found
-    if why:
-        return ts_unavailable(rid, field, name, why, pf.value, document=ctx.document)
-    return check.compare(expected, pf.value, ok=normalize(expected) == normalize(pf.value), tolerance=tolerance)
+    unreadable = unreadable or f"同商品說明書讀不到「{name}」，無法比對"
+    expected, why = _found(ctx.term_sheet, field if source is None else source, expect, unreadable)
+    if why is not None:
+        return ts_unavailable(rid, field, name, why, show(pf.value), document=ctx.document)
+    ok = None if same is None else same(expected) == same(pf.value)
+    return check.compare(
+        show(expected),
+        show(pf.value),
+        ok=ok,
+        message=message,
+        fail_message=fail_message,
+        tolerance=tolerance,
+    )
+
+
+def _found(ts: TermSheet | None, source: Source, expect: Callable[[Any], Any] | None, unreadable: str) -> Found:
+    """`vs_term_sheet` 說明書那一邊的預期值；沒有成對的說明書時原因是 `NO_TERM_SHEET`，讀不到時是 `unreadable`
+    （自己找值的函式另給原因）。"""
+    if ts is None:
+        return None, NO_TERM_SHEET
+    if callable(source):
+        value, why = source(ts)
+        if why is not None:
+            return None, why
+    else:
+        found = [ts.f(n) for n in ((source,) if isinstance(source, str) else source)]
+        if not all(x.ok for x in found):
+            return None, unreadable
+        value = found[0].value if isinstance(source, str) else tuple(x.value for x in found)
+    if expect is None:
+        return value, None
+    value = expect(value)
+    return (None, unreadable) if value is None else (value, None)
 
 
 def _name(text: str) -> str:
@@ -374,8 +438,8 @@ def _name(text: str) -> str:
     return _NAME_TAIL.sub("", full_brackets(squash(text)))
 
 
-def _min_subscription(ctx: Context) -> Found:
-    occs, why = _term_sheet_field(ctx, "min_amounts", "最低申購金額")
+def _min_subscription(ts: TermSheet) -> Found:
+    occs, why = _standard(ts, "min_amounts", "最低申購金額")
     if why:
         return None, why
     occ = next((o for o in occs if o.code == "minimum_subscription"), None)
@@ -384,8 +448,8 @@ def _min_subscription(ctx: Context) -> Found:
     return occ.value.value, None
 
 
-def _underlying_names(ctx: Context) -> Found:
-    rows, why = _term_sheet_field(ctx, "underlying_prices", "價格表")
+def _underlying_names(ts: TermSheet) -> Found:
+    rows, why = _standard(ts, "underlying_prices", "價格表")
     if why:
         return None, why
     if not all(r.name for r in rows):
@@ -393,30 +457,49 @@ def _underlying_names(ctx: Context) -> Found:
     return [r.name for r in rows], None
 
 
+def _of_standard(name: str, label: str) -> Callable[[TermSheet], Found]:
+    return lambda ts: _standard(ts, name, label)
+
+
+def _issuer_context(ctx: Context) -> IisIssuerContext:
+    """共用規則改用 `vs_term_sheet` 時的輸入：同一份投資人須知與同商品說明書。"""
+    return IisIssuerContext(ctx.iis, ctx.term_sheet, ctx.document)
+
+
 def term_sheet_fields(ctx: Context) -> list[CheckResult]:
     names = lambda v: [squash(x) for x in v] if isinstance(v, list) else v  # noqa: E731
     checks = (
-        ("isin", "ISIN", lambda: _term_sheet_field(ctx, "isin", "ISIN"), lambda v: v, None),
+        ("isin", "ISIN", _of_standard("isin", "ISIN"), _same, None),
         (
             "name_zh",
             "中文商品名稱",
-            lambda: _term_sheet_field(ctx, "name_zh", "中文商品名稱"),
+            _of_standard("name_zh", "中文商品名稱"),
             _name,
             "忽略空白；全形／半形括號不計；不看「下稱「本商品」」",
         ),
         (
             "name_en",
             "英文商品名稱",
-            lambda: _term_sheet_field(ctx, "name_en", "英文商品名稱"),
+            _of_standard("name_en", "英文商品名稱"),
             _name,
             "忽略所有空白；全形／半形括號不計",
         ),
-        ("min_subscription", "最低申購金額", lambda: _min_subscription(ctx), lambda v: v, None),
-        ("underlying_names", "標的中文名稱", lambda: _underlying_names(ctx), names, "忽略空白，依標的順序"),
+        ("min_subscription", "最低申購金額", _min_subscription, _same, None),
+        ("underlying_names", "標的中文名稱", _underlying_names, names, "忽略空白，依標的順序"),
     )
+    iis = _issuer_context(ctx)
     out = [
-        _vs_term_sheet(ctx, f"iis.{field}", field, name, expected(), normalize, tolerance)
-        for field, name, expected, normalize, tolerance in checks
+        vs_term_sheet(
+            iis,
+            f"iis.{field}",
+            field,
+            name,
+            source=source,
+            same=same,
+            tolerance=tolerance,
+            pf=read_iis(ctx.iis, field),
+        )
+        for field, name, source, same, tolerance in checks
         if ctx.provides(field)
     ]
     if ctx.provides("issue_date"):
@@ -432,8 +515,14 @@ def _issue_date(ctx: Context) -> CheckResult:
     ov = ctx.order.get("issue_date")
     if ov is not None and ov.value is not None:
         return _ISSUE_DATE.check(ctx)
-    found = _term_sheet_field(ctx, "issue_date", "發行日")
-    return _vs_term_sheet(ctx, "iis.issue_date", "issue_date", "發行日", found, lambda v: v, None)
+    return vs_term_sheet(
+        _issuer_context(ctx),
+        "iis.issue_date",
+        "issue_date",
+        "發行日",
+        source=_of_standard("issue_date", "發行日"),
+        pf=read_iis(ctx.iis, "issue_date"),
+    )
 
 
 # ---------------------------------------------------------------- 入口

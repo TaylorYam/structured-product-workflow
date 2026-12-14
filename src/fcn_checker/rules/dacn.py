@@ -13,12 +13,11 @@ from dataclasses import dataclass
 from decimal import ROUND_DOWN, ROUND_HALF_UP, ROUND_UP, Decimal
 from typing import Any
 
-from ..investor_sheet import read_iis
-from ..schema import CheckResult, Evidence, Item, ParsedField
+from ..schema import CheckResult, Evidence, ParsedField
 from ..schema import CheckStatus as S
 from ..standard_fields import PriceRow
 from . import kit
-from .iis import NO_TERM_SHEET, IisIssuerContext, ts_unavailable
+from .iis import IisIssuerContext, vs_term_sheet
 from .kit import Q4, Check, IssuerContext
 
 # 型態的一項（Aspect）：讀出結果 → 不在樣本內的描述（依序；讀不到的欄位由各自的規則轉人工，這裡不報）
@@ -157,16 +156,14 @@ def _where(article: int | str) -> str:
 def iis_guaranteed_periods(ctx: IisIssuerContext) -> CheckResult:
     """投資人須知（`guaranteed_periods`）推得的保證期數 = 同商品說明書配息公式的保證期數（`coupon_guaranteed_periods`；
     BNP、UBS、MS、CA、GS、JPM、HSBC DACN 投資人須知共用）。"""
-    rid, field, name = "iis.guaranteed_periods", "guaranteed_periods", "配息公式保證期數"
-    pf = read_iis(ctx.sheet, field)
-    check = Check(rid, field, Item.term_sheet(name), ctx.document).needs(pf)
-    if (problem := check.blocked) is not None:
-        return problem
-    ts = ctx.term_sheet.f("coupon_guaranteed_periods") if ctx.term_sheet is not None else None
-    if ts is None or not ts.ok:
-        why = NO_TERM_SHEET if ts is None else f"同商品說明書讀不到「{name}」，無法比對"
-        return ts_unavailable(rid, field, name, why, pf.value, document=ctx.document)
-    return check.compare(ts.value, pf.value, message="須等於同商品說明書配息公式的保證期數")
+    return vs_term_sheet(
+        ctx,
+        "iis.guaranteed_periods",
+        "guaranteed_periods",
+        "配息公式保證期數",
+        source="coupon_guaranteed_periods",
+        message="須等於同商品說明書配息公式的保證期數",
+    )
 
 
 def barrier_price(

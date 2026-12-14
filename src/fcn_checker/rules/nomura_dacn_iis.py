@@ -7,19 +7,12 @@ from __future__ import annotations
 
 from ..schema import CheckResult
 from . import nomura_iis
-from .iis import IisIssuerContext
+from .iis import IisIssuerContext, vs_term_sheet
 
 
 def coupon_pa(ctx: IisIssuerContext) -> CheckResult:
     """收益分配事項年化配息率 = 說明書第 7 項年化配息率。"""
-    return nomura_iis.vs_term_sheet(
-        ctx,
-        "iis.coupon_pa_term_sheet",
-        "coupon_pa_pct",
-        "年化配息率 %",
-        lambda v: v,
-        "coupon_pa_pct",
-    )
+    return vs_term_sheet(ctx, "iis.coupon_pa_term_sheet", "coupon_pa_pct", "年化配息率 %", expect=nomura_iis.as_is)
 
 
 def run_all(ctx: IisIssuerContext) -> list[CheckResult]:

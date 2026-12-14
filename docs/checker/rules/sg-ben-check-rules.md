@@ -158,7 +158,7 @@
 |---|---|
 | 範本辨識與讀出 | `parsers/sg_ben.py`、`parsers/sg_ben_iis.py`：沿用 `parsers/sg.py`、`sg_iis.py` 的骨架（`skeleton`）與 `read`，覆寫第 8 項、第 12 項（沒有日期表）、第 14 項、價格表（多門檻價欄）、第 15 項情境；投資人須知改讀英文名稱、風險程度、受理申購日、價格表與收益分配事項。`sg.py` 的價格表 % 欄對照多 `barrier`、`sg_scenario.section`／`sg_iis._table` 可傳入價格表規格（FCN、DACN 行為不變） |
 | 上手註冊 | `issuers.py` 登記 `SG_BEN`（`products=frozenset({BEN})`），順序 `SG_DACN, SG_BEN, SG` |
-| 規則 | `rules/sg_ben.py`（§3.1 型態、§3.3、§3.4、§3.6 情境種類；其餘沿用 `rules/sg.py` 與 BEN 共用的 `rules/ben.py`）、`rules/sg_ben_iis.py`（§3.7；說明書比對沿用 `rules/sg_dacn_iis.vs_term_sheet`） |
+| 規則 | `rules/sg_ben.py`（§3.1 型態、§3.3、§3.4、§3.6 情境種類；其餘沿用 `rules/sg.py` 與 BEN 共用的 `rules/ben.py`）、`rules/sg_ben_iis.py`（§3.7；說明書比對沿用 `rules/sg_dacn_iis.vs_article8`（共用的 `rules/iis.vs_term_sheet`）） |
 | 設定 | `[auto_check_products]` 的 `BEN` 加 `SG`；審查標準 `[issuer.sg.product_names.BEN]`（版本 +1） |
 | 測試 | 合成 PDF（`tests/checker/sg_synth.py` 的 `BenSpec`）；§7 的反例；註冊表測試（家族順序、家族標記）；本機真實樣本辨識與讀取測試（`test_real_sg_ben.py`，環境變數 `FCN_BEN_DIR` 指向本機樣本，不進 repo） |
 

@@ -14,7 +14,7 @@ from ..parsers.super_bull import ProfitReturn, Wording
 from ..schema import CheckResult, DocKind, Item, ParsedField
 from ..schema import CheckStatus as S
 from . import kit
-from .iis import NO_TERM_SHEET, IisIssuerContext, ts_unavailable
+from .iis import IisIssuerContext, vs_term_sheet
 from .kit import Check, IssuerContext
 
 AMOUNT_TOLERANCE = Decimal("0.01")  # 情境金額（CA 另含報酬率）容許的進位差（各上手核對規則 §3.7）
@@ -192,17 +192,8 @@ def iis_exit_bonus(
     ts_field: str = "coupon_pa_pct",
 ) -> CheckResult:
     """投資人須知的出場紅利 `field` = 同商品說明書的出場紅利 `ts_field`（CA BEN 的紅利、參與率同樣比，規則與名稱另給）。"""
-    pf = ctx.sheet.f(field)
-    check = Check(rid, field, Item.term_sheet(name), ctx.document).needs(pf)
-    if (problem := check.blocked) is not None:
-        return problem
-    if ctx.term_sheet is None:
-        return ts_unavailable(rid, field, name, NO_TERM_SHEET, pf.value, document=ctx.document)
-    expected = ctx.term_sheet.f(ts_field)
-    if not expected.ok:
-        why = f"同商品說明書讀不到{name}，無法比對"
-        return ts_unavailable(rid, field, name, why, pf.value, document=ctx.document)
-    return check.compare(expected.value, pf.value, fail_message=fail_message)
+    why = f"同商品說明書讀不到{name}，無法比對"
+    return vs_term_sheet(ctx, rid, field, name, source=ts_field, unreadable=why, fail_message=fail_message)
 
 
 class Scenario:

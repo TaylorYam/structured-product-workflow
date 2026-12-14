@@ -9,7 +9,7 @@ from ..parsers.dacn import FIELD as BARRIER_FIELD
 from ..schema import CheckResult, Item
 from ..schema import CheckStatus as S
 from . import dacn, gs_iis
-from .iis import NO_TERM_SHEET, IisIssuerContext, ts_unavailable
+from .iis import IisIssuerContext, ts_unavailable, vs_term_sheet
 from .kit import Check
 
 STRIKE_RID = "iis.accrual_strike"
@@ -27,18 +27,26 @@ def coupon_periods(ctx: IisIssuerContext) -> CheckResult:
 
 
 def accrual_strike(ctx: IisIssuerContext) -> list[CheckResult]:
-    """價格表應計執行價格欄：表頭 % = 說明書配息門檻 %；每檔價格 = 說明書價格表同一代號的應計執行價格。"""
+    """價格表應計執行價格欄：表頭 % = 說明書配息門檻 %；每檔價格 = 說明書價格表同一代號的應計執行價格。
+
+    表頭 % 走共用的 `iis.vs_term_sheet`，比不了（任一邊讀不到、沒有說明書）就不再看各檔；各檔價格依代號對到說明書價格表的
+    一列，不是單一欄位，所以另寫。"""
     name = "價格表應計執行價格 %"
     pct, rows = ctx.sheet.f(BARRIER_FIELD), ctx.sheet.f("underlying_prices")
     ts = ctx.term_sheet
-    head = Check(STRIKE_RID, "accrual_strike_head", Item.term_sheet(name), ctx.document).needs(pct)
-    if (problem := head.blocked) is not None:
-        return [problem]
-    ts_pct = ts.f(BARRIER_FIELD) if ts is not None else None
-    if ts_pct is None or not ts_pct.ok:
-        why = NO_TERM_SHEET if ts_pct is None else "同商品說明書讀不到配息門檻，無法比對"
-        return [ts_unavailable(STRIKE_RID, "accrual_strike_head", name, why, pct.value, document=ctx.document)]
-    out = [head.compare(ts_pct.value, pct.value, message="須等於說明書第 14 項應計執行價格 %")]
+    head = vs_term_sheet(
+        ctx,
+        STRIKE_RID,
+        "accrual_strike_head",
+        name,
+        pf=pct,
+        source=BARRIER_FIELD,
+        unreadable="同商品說明書讀不到配息門檻，無法比對",
+        message="須等於說明書第 14 項應計執行價格 %",
+    )
+    if not (pct.ok and ts is not None and ts.f(BARRIER_FIELD).ok):
+        return [head]
+    out = [head]
     whole = Check(STRIKE_RID, "accrual_strike_prices", Item.term_sheet("價格表應計執行價格"), ctx.document).needs(rows)
     if (problem := whole.blocked) is not None:
         return [*out, problem]
