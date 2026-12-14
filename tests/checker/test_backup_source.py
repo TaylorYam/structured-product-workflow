@@ -7,7 +7,7 @@
   逐欄相同（#683）。
 - 股價讀價格檔（#682）：收盤價、開盤價取 Strike date 之後第一份存在的檔（那一列的昨日價格日期要等於 Strike date）；
   明日開盤價取檔名等於 Strike date 那份的今日開盤價；找不到檔、日期不符、缺代碼、值衝突時不產生列、寫出原因；
-  VWAP 留空。風險等級的波動率取交易日那一份。
+  VWAP 留空。風險等級的波動率和進場價同一份：交易日之後第一份（#708）。
 - 交叉比對有差異、缺必填欄、缺股價等的那一檔不核對，原因在配對結果，同批其他照常。
 - 同一組資料放進資料庫與備援檔，兩邊排出的核對條件列逐欄相同（`db` 測試）。
 資料全部虛構（tests/checker/barc_synth.py、tests/backup_synth.py、tests/price_synth.py）。
@@ -139,7 +139,7 @@ def price_lines(*specs: barc_synth.Spec, last: dt.date = TRADE_DAY, **kw: object
 
 
 def default_files(*specs: barc_synth.Spec) -> dict[dt.date, list[tuple]]:
-    """交易日那份（波動率）與下一份（交易日的收盤價），同每天早上更新的價格檔。"""
+    """交易日那份與下一份（交易日的收盤價與波動率，#708），同每天早上更新的價格檔。"""
     return {TRADE_DAY: price_lines(*specs, last=BEFORE_DAY), PRICE_DAY: price_lines(*specs)}
 
 
@@ -228,7 +228,7 @@ def test_cli_checks_pdfs_from_the_backup_without_a_database(tmp_path, monkeypatc
     assert source["source"] == BACKUP and source["file"] == book.name and source["sha256"] == sha256_file(book)
     assert source["pasted_files"] == [{"file": p.name, "sha256": sha256_file(p)} for p in (trades, orders)]
     assert [p["file"] for p in source["pasted_files"]] == [TRADE_FILE, ORDER_FILE]
-    used = [folder / "20261105.xlsx", folder / "20261106.xlsx"]  # 交易日那份（波動率）、下一份（收盤價）
+    used = [folder / "20261106.xlsx"]  # 交易日之後第一份：收盤價與波動率同一份（#708），交易日那份不讀
     assert source["price_files"] == [{"file": p.name, "sha256": sha256_file(p)} for p in used]
 
 
@@ -390,7 +390,7 @@ def test_vwap_products_need_no_price_file(tmp_path) -> None:
     record = row_of(from_backup(book, s.product_code), s.product_code)
 
     assert value(record, price_key(1, "initial")) is None
-    assert value(record, "risk_level") == RISK_LEVEL_PENDING  # 交易日那份不在：風險等級待算（另寫原因）
+    assert value(record, "risk_level") == RISK_LEVEL_PENDING  # 交易日之後沒有價格檔：風險等級待算（另寫原因）
 
 
 def test_a_missing_next_file_takes_the_first_later_one(tmp_path) -> None:
@@ -547,46 +547,76 @@ def test_risk_level_uses_the_trade_date_file_and_rating_sheet(tmp_path) -> None:
     assert note.startswith(f"{s.product_code} 風險等級待算（RR 轉人工覆核）：") and "評等" in note, note
 
 
-def test_volatility_comes_from_the_trade_date_file_not_the_next_one(tmp_path) -> None:
-    """同資料庫的正式算法（#682）：波動率取檔名等於交易日的那一份，不是收盤價用的下一份。"""
+def risk_columns(s: barc_synth.Spec) -> dict[str, object]:
+    """`risk_of` 要的商品欄：標的與天期。"""
+    return {f"underlying_{n}": u.ticker for n, u in enumerate(s.underlyings, 1)} | {"tenor_months": s.tenor}
+
+
+@pytest.mark.parametrize("trade_day_file", ["低波動率", "沒有這些代碼", "沒有這份"])
+def test_volatility_comes_from_the_same_file_as_the_entry_price(tmp_path, trade_day_file) -> None:
+    """#708（使用者 2026-12-14）：波動率和進場價用同一份價格檔，交易日之後第一份（裡面是交易日的收盤價與波動率），
+    不是檔名等於交易日那一份；交易日那份缺代碼（12/11 那份的情形）或沒有都不影響。"""
     s = spec()
-    folder = price_synth.write_folder(
-        tmp_path, {TRADE_DAY: price_lines(s, last=BEFORE_DAY, vol=12.5), PRICE_DAY: price_lines(s, vol=90.0)}
-    )
-    columns = {f"underlying_{n}": u.ticker for n, u in enumerate(s.underlyings, 1)} | {"tenor_months": s.tenor}
+    files = {PRICE_DAY: price_lines(s, vol=90.0)}
+    if trade_day_file == "低波動率":
+        files[TRADE_DAY] = price_lines(s, last=BEFORE_DAY, vol=12.5)
+    elif trade_day_file == "沒有這些代碼":
+        files[TRADE_DAY] = [price_synth.line("ZZZ UN", last=BEFORE_DAY)]
+    folder = price_synth.write_folder(tmp_path, files)
     ratings = read_backup(backup_of(tmp_path / "備援", s)).ratings
 
-    risk = risk_of(s.product_code, columns, TRADE_DAY, PriceFolder(folder), ratings, IMPORT)
+    risk = risk_of(s.product_code, risk_columns(s), TRADE_DAY, PriceFolder(folder), ratings, IMPORT)
 
-    assert risk.price_date == TRADE_DAY and risk.detail is not None
-    assert risk.detail.average_volatility == Decimal("12.50")
+    assert risk.detail is not None, risk.reason
+    assert risk.detail.average_volatility == Decimal("90.00")
 
 
 @pytest.mark.parametrize(
-    ("files", "reason"),
+    ("kind", "reason"),
     [
-        ({PRICE_DAY: "ALL"}, "波動率要用交易日那一份價格檔，找不到 20261105.xlsx（價格檔資料夾："),
-        ({TRADE_DAY: "NONE", PRICE_DAY: "ALL"}, "UL_1 {code}：價格檔 20261105.xlsx 沒有這個代碼"),
-        ({TRADE_DAY: "BLANK", PRICE_DAY: "ALL"}, "UL_1 {code}：價格檔 20261105.xlsx 沒有 200 日波動率"),
-        ({TRADE_DAY: "TWICE", PRICE_DAY: "ALL"}, "UL_1 {code}：價格檔 20261105.xlsx 這個代碼有好幾列、值不同"),
+        ("NONE", "UL_1 {code}：價格檔 20261106.xlsx 沒有這個代碼"),
+        ("LATER", "波動率要用交易日之後第一份價格檔（同進場價），找不到 20261106.xlsx，也沒有更晚的價格檔"),
     ],
 )
-def test_a_pending_volatility_names_the_trade_date_file(tmp_path, files, reason) -> None:
+def test_a_pending_volatility_names_the_file_after_the_trade_date(tmp_path, kind, reason) -> None:
+    """寄信草稿也用 `risk_of` 重算：交易日之後那一份缺代碼、或還沒有任何一份時待算，原因寫出哪一份。"""
     s = spec()
     code = s.underlyings[0].ticker
-    others = price_lines(s, last=BEFORE_DAY)[1:]
+    files = {TRADE_DAY: price_lines(s, last=BEFORE_DAY)}
+    if kind == "NONE":
+        files[PRICE_DAY] = price_lines(s)[1:]
+    folder = price_synth.write_folder(tmp_path, files)
+    ratings = read_backup(backup_of(tmp_path / "備援", s)).ratings
+
+    risk = risk_of(s.product_code, risk_columns(s), TRADE_DAY, PriceFolder(folder), ratings, IMPORT)
+
+    assert risk.detail is None
+    assert reason.format(code=code) in risk.reason, risk.reason
+
+
+@pytest.mark.parametrize(
+    ("kind", "reason"),
+    [
+        ("BLANK", "UL_1 {code}：價格檔 20261106.xlsx 沒有 200 日波動率"),
+        ("TWICE", "UL_1 {code}：價格檔 20261106.xlsx 這個代碼有好幾列、值不同"),
+    ],
+)
+def test_a_pending_volatility_names_the_entry_price_file(tmp_path, kind, reason) -> None:
+    """進場價取得到、波動率空白或好幾列不同：這檔照樣核對，風險等級待算，原因寫出取進場價的那一份。"""
+    s = spec()
+    code, initial = s.underlyings[0].ticker, float(s.underlyings[0].initial)
+    others = price_lines(s)[1:]
     kinds = {
-        "ALL": price_lines(s),
-        "NONE": others,
-        "BLANK": [price_synth.line(code, last=BEFORE_DAY, vol=None), *others],
+        "BLANK": [price_synth.line(code, initial, last=TRADE_DAY, vol=None), *others],
         "TWICE": [
-            price_synth.line(code, last=BEFORE_DAY, vol=1),
-            price_synth.line(code, last=BEFORE_DAY, vol=2),
+            price_synth.line(code, initial, last=TRADE_DAY, vol=1),
+            price_synth.line(code, initial, last=TRADE_DAY, vol=2),
             *others,
         ],
     }
+    files = {TRADE_DAY: price_lines(s, last=BEFORE_DAY), PRICE_DAY: kinds[kind]}
 
-    source = from_backup(backup_of(tmp_path, s, files={d: kinds[k] for d, k in files.items()}), s.product_code)
+    source = from_backup(backup_of(tmp_path, s, files=files), s.product_code)
 
     assert value(row_of(source, s.product_code), "risk_level") == RISK_LEVEL_PENDING
     [note] = source.notes
@@ -629,7 +659,7 @@ def test_backup_source_writes_nothing_back(tmp_path) -> None:
     outcome, receipt = run_batch(CONFIG, conditions_, pdfs_of(tmp_path, s), tmp_path / "out", root=tmp_path)
 
     assert conditions_.name == BACKUP and not conditions_.is_database
-    used = [folder / "20261105.xlsx", folder / "20261106.xlsx"]
+    used = [folder / "20261106.xlsx"]  # 收盤價與波動率同一份（#708）
     assert conditions_.files == ()
     read = (book, *pasted_of(book), *used)
     assert conditions_.hashed == tuple((p, sha256_file(p)) for p in read)  # 讀取時取的
@@ -828,7 +858,7 @@ def test_backup_rows_equal_database_rows_for_the_same_data(pg, tmp_path) -> None
     trades = [trade_line(close.product_code), trade_line(OTHER, 500000), trade_line(THIRD), trade_line(OTHER, 20000)]
     prices = [*bbg_lines(close), price("1111 JT", 1500.0, open_=1490.0)]
     jp_line = {"open_": 1490.0, "today": NEXT_DAY, "today_open": 1234.5}
-    files = {  # 價格檔：交易日那份（波動率）、下一份（交易日的收盤價；日股另有 Strike date 的今日開盤價）
+    files = {  # 價格檔：交易日那份、下一份（交易日的收盤價與波動率；日股另有 Strike date 的今日開盤價）
         TRADE_DAY: [*price_lines(close, last=BEFORE_DAY), price_synth.line("1111 JT", 1500.0, last=BEFORE_DAY)],
         PRICE_DAY: [*price_lines(close), price_synth.line("1111 JT", 1500.0, last=TRADE_DAY, **jp_line)],
     }
@@ -853,7 +883,7 @@ def test_backup_rows_equal_database_rows_for_the_same_data(pg, tmp_path) -> None
         files=files,
         ratings=rating_lines,
     )
-    # 資料庫：交易日那一份股價檔（風險等級用）、備援檔那天的 BBG_Data、明日開盤價那天之後的 BBG_Data（最新開盤價 1234.5）
+    # 資料庫：交易日那一份股價檔（資料庫的風險等級用）、備援檔那天的 BBG_Data、明日開盤價那天之後的 BBG_Data（最新開盤價 1234.5）
     for day, rows in (
         (dt.datetime.combine(TRADE_DAY, dt.time()), prices),
         (dt.datetime.combine(PRICE_DAY, dt.time()), prices),
