@@ -26,6 +26,7 @@ from sp_workflow.daily_import import (
     read_daily,
     read_price_csv,
 )
+from sp_workflow.database import OperatorError
 
 A = "029199990001"
 B = "037199990002"
@@ -431,3 +432,15 @@ def test_a_price_csv_that_is_not_utf8_is_rejected(tmp_path: Path) -> None:
 
     with pytest.raises(DailyImportError, match="不是 UTF-8"):
         read_price_csv(source)
+
+
+def test_a_broken_workbook_is_an_operator_error_not_a_crash(tmp_path: Path) -> None:
+    """#719：壞掉的 .xlsx 以前漏接（`BadZipFile`），視窗顯示「執行失敗：BadZipFile(...)」；現在是給作業人員看的中文原因。"""
+    path = tmp_path / "broken.xlsx"
+    path.write_bytes(b"not a zip")
+
+    with pytest.raises(DailyImportError) as raised:
+        daily_import.read_daily(path, prices=True)
+
+    assert isinstance(raised.value, OperatorError)  # 視窗直接顯示訊息，不加「執行失敗」
+    assert str(raised.value) == f"讀不到每日更新：{path}（不是 Excel 檔或檔案已損壞）"

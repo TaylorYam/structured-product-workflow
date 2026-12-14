@@ -26,6 +26,7 @@ from sp_workflow.close_prices import (
     is_uncovered,
 )
 from sp_workflow.daily_import import import_daily, import_price_csv
+from sp_workflow.file_tools import NOT_EXCEL
 from sp_workflow.sheet_cells import bbg_code
 
 YEAR = (dt.date(2026, 1, 1), dt.date(2026, 12, 31))
@@ -483,7 +484,7 @@ def test_a_history_that_cannot_be_opened_writes_nothing(pg, tmp_path: Path) -> N
     source = tmp_path / "HP.xlsx"
     source.write_text("不是 Excel", encoding="utf-8")
 
-    with pytest.raises(ClosePriceError, match="打不開歷史收盤價"):
+    with pytest.raises(ClosePriceError, match=f"讀不到歷史收盤價：.*HP.xlsx（{NOT_EXCEL}）"):
         import_history(source, pg, CALENDAR, now=NOW)
 
     assert count(pg, "workflow.close_price_import") == 0

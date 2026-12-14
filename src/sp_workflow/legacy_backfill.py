@@ -26,18 +26,17 @@ from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import openpyxl
-
 from fcn_checker.ingestion import IngestionError
 from fcn_checker.orders.reference import (
     header_columns,
-    load_reference_sheet,
     locate,
+    reference_sheet,
     underlying_key,
 )
 from sp_workflow import import_run
 from sp_workflow.check_terms import DONE
 from sp_workflow.database import OperatorError
+from sp_workflow.file_tools import FileReadError, open_workbook
 from sp_workflow.lifecycle import KO, MATURITY, LifecycleError, current_events_of, record_legacy
 from sp_workflow.product_store import incomplete_locked, locked, read_many
 from sp_workflow.reference_values import cell_value, sheet_dates, sheet_prices, sheet_underlying
@@ -210,9 +209,11 @@ def backfill_legacy(
 def _read(path: Path, fmt: ReferenceFormat) -> tuple[list[OrderRecord], dict[int, str], bool]:
     """參考條件表的每一列、「庫存狀態」欄（列號 → 文字）與表上有沒有這一欄。"""
     try:
-        sheet = load_reference_sheet(path, fmt)
-        book = openpyxl.load_workbook(path, data_only=True)
+        book = open_workbook(path, "參考條件表", data_only=True)
+        sheet = reference_sheet(book, fmt)
         layout = locate(book, fmt)
+    except FileReadError as exc:
+        raise LegacyBackfillError(f"{exc}，整份不匯入") from exc
     except IngestionError as exc:
         raise LegacyBackfillError(f"{str(exc).removesuffix('，整批不核對')}，整份不匯入") from exc
     ws = book[layout.sheet]

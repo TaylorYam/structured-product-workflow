@@ -34,21 +34,20 @@ from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import openpyxl
-
 from fcn_checker.fields import BARRIER_TYPE_FIELD, KO_TYPE_FIELD, NON_CALL_FIELD
 from fcn_checker.ingestion import IngestionError
 from fcn_checker.orders.reference import (
     autocall_date_key,
     header_columns,
-    load_reference_sheet,
     locate,
+    reference_sheet,
     underlying_key,
 )
 from fcn_checker.products import FCN, PRODUCT_RULES, product_name
 from sp_workflow import import_run
 from sp_workflow.check_terms import DONE
 from sp_workflow.database import OperatorError
+from sp_workflow.file_tools import FileReadError, open_workbook
 from sp_workflow.import_config import ImportConfig
 from sp_workflow.legacy_backfill import (
     EXISTING,
@@ -205,9 +204,11 @@ def _read(path: Path, fmt: ReferenceFormat) -> tuple[list[OrderRecord], dict[int
     """參考條件表的每一列與 UF、分公司欄（列號 → 欄名 → 值；表上沒有的欄不在內）。這幾欄不是標準欄位（核對不比），
     欄名在格式設定的額外欄（`ReferenceFormat.extra`），直接讀格子。"""
     try:
-        sheet = load_reference_sheet(path, fmt)
-        book = openpyxl.load_workbook(path, data_only=True)
+        book = open_workbook(path, "參考條件表", data_only=True)
+        sheet = reference_sheet(book, fmt)
         layout = locate(book, fmt)
+    except FileReadError as exc:
+        raise ProductBackfillError(f"{exc}，整份不匯入") from exc
     except IngestionError as exc:
         raise ProductBackfillError(f"{str(exc).removesuffix('，整批不核對')}，整份不匯入") from exc
     ws = book[layout.sheet]

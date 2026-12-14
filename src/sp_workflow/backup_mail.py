@@ -27,14 +27,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import openpyxl
-
 from fcn_checker.orders.reference import UNDERLYING_SLOTS, header_columns, locate, normalize_cell, underlying_key
 from sp_workflow.backup_book import MAILBOX_SHEET, BackupBook, BackupBookError, read_backup
 from sp_workflow.backup_paste import TRADES, Pasted, PasteError, read_pasted
 from sp_workflow.backup_source import book_problem, risk_of
-from sp_workflow.file_tools import sha256_file
-from sp_workflow.generic_backfill import GenericBackfillError, result_sheet
+from sp_workflow.file_tools import sha256_file, system_reason
+from sp_workflow.generic_backfill import GenericBackfillError, result_book
 from sp_workflow.import_config import ImportConfig, ImportConfigError, load_import_config
 from sp_workflow.mail_drafts import (
     BUNDLED_MAIL_TEMPLATE,
@@ -166,7 +164,7 @@ class BackupMail:
         except GenericBackfillError as exc:
             raise MailDraftError(f"{str(exc).removesuffix('，整份不處理')}{NOTHING_DRAFTED}") from exc
         except OSError as exc:
-            why = exc.strerror or type(exc).__name__
+            why = system_reason(exc)
             name = Path(exc.filename).name if exc.filename else path.name
             raise MailDraftError(f"讀不到{what} {name}（{why}）{NOTHING_DRAFTED}") from exc
 
@@ -203,8 +201,7 @@ class BackupMail:
 
 def result_rows(path: Path, fmt: ReferenceFormat) -> dict[str, list[ResultRow]]:
     """核對結果檔「回填後」每一列 → TDCC → [列]（依表上順序）；不是核對結果檔或讀不了時丟 `GenericBackfillError`。"""
-    sheet = result_sheet(path, fmt)
-    book = openpyxl.load_workbook(path, data_only=True)  # UF、分公司不是標準欄位：直接讀格子
+    book, sheet = result_book(path, fmt)  # UF、分公司不是標準欄位：直接讀格子
     try:
         ws = book[sheet.sheet]
         by_header = header_columns(ws, locate(book, fmt))

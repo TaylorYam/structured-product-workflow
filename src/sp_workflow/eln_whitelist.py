@@ -93,12 +93,12 @@ class WhitelistReceipt:
 
 def read_whitelist(path: Path) -> Whitelist:
     """讀白名單的總表與抓取日；打不開或格式不對時丟 `WhitelistError`，說明哪裡不對。"""
-    import openpyxl
+    from sp_workflow.file_tools import FileReadError, open_workbook
 
     try:
-        book = openpyxl.load_workbook(path, read_only=True, data_only=True)
-    except Exception as exc:  # 檔案不在、不是 Excel、被別的程式鎖住
-        raise WhitelistError(f"白名單打不開（{path.name}）：{exc}") from exc
+        book = open_workbook(path, "白名單", read_only=True, data_only=True)
+    except FileReadError as exc:  # 檔案不在、不是 Excel、被別的程式鎖住
+        raise WhitelistError(str(exc)) from exc
     try:
         for name in (SUMMARY_SHEET, NOTES_SHEET):
             if name not in book.sheetnames:

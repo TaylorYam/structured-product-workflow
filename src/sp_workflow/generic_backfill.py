@@ -37,8 +37,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
-import openpyxl
 from openpyxl.cell.cell import Cell, MergedCell
+from openpyxl.workbook.workbook import Workbook
 from openpyxl.worksheet.worksheet import Worksheet
 
 from fcn_checker.backfill_values import SLOTS
@@ -49,16 +49,16 @@ from fcn_checker.orders.reference import (
     autocall_date_key,
     header_columns,
     header_names,
-    load_reference_sheet,
     locate,
     normalize_cell,
     price_key,
+    reference_sheet,
     underlying_key,
 )
 from fcn_checker.result_file import FILLED_SHEET, date_format
 from fcn_checker.rules.reference import VWAP
 from sp_workflow.database import OperatorError
-from sp_workflow.file_tools import save_export
+from sp_workflow.file_tools import FileReadError, open_workbook, save_export
 from sp_workflow.product_record import UnderlyingPrice
 from sp_workflow.product_store import Stored, read_many
 from sp_workflow.reference_values import cell_value, sheet_dates, sheet_underlying
@@ -221,13 +221,22 @@ class ResultFileValues:
 
 
 def result_sheet(path: Path, fmt: ReferenceFormat) -> ReferenceSheet:
-    """核對結果檔的「回填後」（回填通用與備援的寄信草稿 `backup_mail` 共用）；不是核對結果檔或讀不了時丟
-    `GenericBackfillError`（訊息只寫檔名）。"""
+    """核對結果檔的「回填後」（回填通用用）；不是核對結果檔或讀不了時丟 `GenericBackfillError`（訊息只寫檔名）。"""
+    return result_book(path, fmt)[1]
+
+
+def result_book(path: Path, fmt: ReferenceFormat) -> tuple[Workbook, ReferenceSheet]:
+    """核對結果檔（讀值開啟）與它的「回填後」（`result_sheet`；備援的寄信草稿 `backup_mail` 另外直接讀格子）；
+    不是核對結果檔或讀不了時丟 `GenericBackfillError`（訊息只寫檔名）。"""
     name = path.name
     if not path.is_file():
         raise GenericBackfillError(f"找不到核對結果檔 {name}，整份不處理")
     try:
-        sheet = load_reference_sheet(path, fmt)
+        book = open_workbook(path, RESULT_FILE, data_only=True)
+    except FileReadError as exc:
+        raise GenericBackfillError(f"{exc}，整份不處理") from exc
+    try:
+        sheet = reference_sheet(book, fmt)
     except IngestionError as exc:
         why = str(exc).removesuffix("，整批不核對")
         raise GenericBackfillError(f"核對結果檔 {name} 讀不了：{why}，整份不處理") from exc
@@ -235,7 +244,7 @@ def result_sheet(path: Path, fmt: ReferenceFormat) -> ReferenceSheet:
         raise GenericBackfillError(
             f"{name} 的第一張工作表是「{sheet.sheet}」不是「{FILLED_SHEET}」，不像核對結果檔，整份不處理"
         )
-    return sheet
+    return book, sheet
 
 
 def backfill_generic(conn: psycopg.Connection, source: Path, target: Path, fmt: ReferenceFormat) -> GenericReceipt:
@@ -246,9 +255,9 @@ def backfill_generic(conn: psycopg.Connection, source: Path, target: Path, fmt: 
 def backfill(values: ValueSource, source: Path, target: Path, fmt: ReferenceFormat) -> GenericReceipt:
     """讀 `source`、以 `values` 的回填值回填，寫到 `target`；回傳每列的結果（依表上順序）。"""
     try:
-        book = openpyxl.load_workbook(source)
-    except Exception as exc:
-        raise GenericBackfillError(f"{source.name} 打不開（可能開在 Excel、已損毀或不是 Excel）：{exc}") from exc
+        book = open_workbook(source, "回補檔")
+    except FileReadError as exc:
+        raise GenericBackfillError(f"{exc}，整份不處理") from exc
     try:
         layout = locate(book, fmt)
     except IngestionError as exc:

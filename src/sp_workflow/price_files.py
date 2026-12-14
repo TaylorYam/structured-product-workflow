@@ -32,11 +32,10 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-import openpyxl
-
 from sp_workflow import sheet_cells
-from sp_workflow.file_tools import sha256_file
+from sp_workflow.file_tools import FileReadError, open_workbook, read_error, sha256_file
 
+LABEL = "價格檔"  # 讀不了時訊息怎麼稱呼這份檔（`file_tools.read_error`）
 CODE = "BBG Code"
 LAST_DATE = "昨日價格日期"
 LAST_CLOSE = "昨日收盤價"
@@ -193,10 +192,10 @@ def _read(day: dt.date, path: Path) -> PriceFile | str:
         before = sha256_file(path)
         rows = _rows(path)
         after = sha256_file(path)
-    except OSError as exc:
-        return f"讀不到 {path.name}（{exc.strerror or type(exc).__name__}）"
-    except Exception as exc:  # openpyxl 對壞檔會丟各種錯誤
-        return f"打不開 {path.name}（{type(exc).__name__}）"
+    except FileReadError as exc:
+        return str(exc)
+    except Exception as exc:  # 取 sha256、逐列讀的時候：被鎖住或壞檔（openpyxl 對壞檔會丟各種錯誤）
+        return str(read_error(path, LABEL, exc))
     if before != after:
         return f"讀取期間 {path.name} 已變更，請重新載入"
     header = rows[0] if rows else ()
@@ -222,7 +221,7 @@ def _read(day: dt.date, path: Path) -> PriceFile | str:
 
 
 def _rows(path: Path) -> list[tuple[object, ...]]:
-    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    wb = open_workbook(path, LABEL, read_only=True, data_only=True)
     try:
         return [tuple(row) for row in wb.worksheets[0].iter_rows(values_only=True)]
     finally:

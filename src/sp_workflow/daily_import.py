@@ -63,7 +63,7 @@ from sp_workflow.close_prices import (
     write_closes,
 )
 from sp_workflow.database import OperatorError
-from sp_workflow.file_tools import sha256_file
+from sp_workflow.file_tools import FileReadError, open_workbook, sha256_file
 from sp_workflow.mailbox import Mailbox, is_pb, load_mailbox
 
 if TYPE_CHECKING:
@@ -903,10 +903,11 @@ def _put_back(path: Path, previous: bytes | None) -> None:
 
 
 def _open(path: Path) -> Any:
+    """壞檔、不是 Excel 的檔也丟 `DailyImportError`（#719：以前只接 OSError 等三種，壞檔變成「執行失敗：BadZipFile」）。"""
     try:
-        return openpyxl.load_workbook(path, read_only=True, data_only=True)
-    except (OSError, ValueError, KeyError) as exc:
-        raise DailyImportError(f"打不開 Excel：{path}（{exc}）") from exc
+        return open_workbook(path, "每日更新", full_path=True, read_only=True, data_only=True)
+    except FileReadError as exc:
+        raise DailyImportError(str(exc)) from exc
 
 
 def is_cancel_note(value: Any) -> bool:

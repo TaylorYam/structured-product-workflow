@@ -309,7 +309,7 @@ def test_unusable_files_stop_the_batch_naming_only_the_file(tmp_path: Path, root
     (tmp_path / "壞.xlsx").write_text("不是 Excel", encoding="utf-8")
     missing = write_backup(tmp_path / "缺頁.xlsx", drop=[MAILBOX_SHEET])
     cases = [
-        (result, tmp_path / "壞.xlsx", "打不開備援檔：壞.xlsx"),
+        (result, tmp_path / "壞.xlsx", "讀不到備援檔：壞.xlsx（不是 Excel 檔或檔案已損壞）"),
         (result, missing, f"缺少分頁：{MAILBOX_SHEET}"),
         (tmp_path / "沒有.xlsx", backup, "找不到核對結果檔 沒有.xlsx"),
         (other, backup, "別的.xlsx 的第一張工作表是「工作表1」不是「回填後」"),
