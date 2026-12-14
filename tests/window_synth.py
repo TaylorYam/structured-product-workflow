@@ -12,6 +12,7 @@ from fcn_checker.panel_workflow import PanelSession
 from fcn_checker.ui import Background
 from order_synth import CONFIG
 from sp_workflow import app
+from sp_workflow.after_write import AfterWrite
 from sp_workflow.app import PanelWindow
 from sp_workflow.check_terms import TO_CONFIRM, CalcLine
 from sp_workflow.documents import DocKind
@@ -22,7 +23,7 @@ from sp_workflow.product_store import Difference
 from sp_workflow.product_terms import drafts_from
 from sp_workflow.tabs import recalc
 from sp_workflow.tabs.base import DatabaseLogin
-from sp_workflow.window_actions import PrepareResult, ReadResult
+from sp_workflow.window_actions import ReadResult
 
 
 def texts(widget: tk.Misc, kind: type[tk.Misc]) -> list[str]:
@@ -116,9 +117,9 @@ def prepared_receipt(batch: Path) -> PrepareReceipt:
     return PrepareReceipt(batch, batch / "準備清單.xlsx", (ready, skipped))
 
 
-def prepared_result(batch: Path) -> PrepareResult:
+def prepared_result(batch: Path) -> AfterWrite:
     """`prepared_receipt`，步驟紀錄已寫進資料庫。"""
-    return PrepareResult(prepared_receipt(batch))
+    return AfterWrite(prepared_receipt(batch))
 
 
 def read_result(*rows: OrderRow) -> ReadResult:

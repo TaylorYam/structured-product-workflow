@@ -174,7 +174,7 @@ def test_records_cannot_be_changed_or_deleted(pg, tmp_path: Path, statement: str
 def test_nothing_to_record_does_not_connect(tmp_path: Path, monkeypatch) -> None:
     skipped = replace(prepare_receipt(tmp_path), outcomes=(ProductOutcome(B, SKIPPED, "找不到說明書"),))
     monkeypatch.setattr("sp_workflow.window_actions.prepare_batch", lambda text, root, out: skipped)
-    monkeypatch.setattr("sp_workflow.window_actions.connect", lambda settings: pytest.fail("不該連資料庫"))
+    monkeypatch.setattr("sp_workflow.after_write.connect", lambda settings: pytest.fail("不該連資料庫"))
 
     result = run_prepare(object(), B, tmp_path, tmp_path)
 

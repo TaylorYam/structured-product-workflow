@@ -8,12 +8,13 @@ from collections.abc import Sequence
 from tkinter import messagebox, ttk
 
 from fcn_checker.ui import Background
+from sp_workflow.after_write import AfterWrite
 from sp_workflow.daily_import import ImportInfo
 from sp_workflow.database import OperatorError
 from sp_workflow.local_settings import FolderMemory
 from sp_workflow.mail_drafts import DRAFTED, NOT_NEEDED, DraftReceipt, mail_template_from_env
 from sp_workflow.tabs.base import TITLE, BackgroundFactory, DatabaseLogin, RootFolder, Tab, ask_dir, record_note
-from sp_workflow.window_actions import DraftResult, make_mail_drafts, read_latest_import
+from sp_workflow.window_actions import make_mail_drafts, read_latest_import
 
 
 class MailDraftTab(Tab):
@@ -116,7 +117,7 @@ class MailDraftTab(Tab):
             before=lambda: self.memory.remember(mail_out=str(out)),
         )
 
-    def _done(self, result: DraftResult) -> None:
+    def _done(self, result: AfterWrite[DraftReceipt]) -> None:
         receipt = result.receipt
         last = _import_text(receipt.last_import) if receipt.last_import else "沒有匯入紀錄"
         self.show_receipt(receipt, f"最近一次每日匯入：{last}。", record_note(result.recorded))

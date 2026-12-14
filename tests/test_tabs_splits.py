@@ -13,10 +13,11 @@ import pytest
 
 import sp_workflow.tabs.splits as screen
 from sp_workflow import app
+from sp_workflow.after_write import Observation
 from sp_workflow.observation import EventChange, ObservationReceipt
 from sp_workflow.stock_splits import Split
 from sp_workflow.tabs.splits import SplitForm
-from sp_workflow.window_actions import Observation, SplitResult
+from sp_workflow.window_actions import SplitResult
 from window_synth import new_window
 
 DAY = dt.date(2030, 3, 4)

@@ -13,6 +13,7 @@ import pytest
 import sp_workflow.tabs.manual
 from fcn_checker.ui import SURFACE
 from order_synth import CONFIG, VALUES, maintenance_draft, maintenance_trades
+from sp_workflow.after_write import AfterWrite, Observation
 from sp_workflow.app import PanelWindow
 from sp_workflow.check_terms import DONE, TO_CONFIRM, CalcLine
 from sp_workflow.manual_check import AutocallCorrection, AutocallReceipt, ManualCheck, ManualCheckReceipt
@@ -25,7 +26,7 @@ from sp_workflow.status import OrderReview, Pricing
 from sp_workflow.tabs.editor import DIFFERENT_BG, PROBLEM_BG
 from sp_workflow.tabs.manual import AutocallForm, ManualCheckForm, autocall_text, correction_text
 from sp_workflow.trade_rows import CANCEL_NOTE, UNMATCHED_NOTE, TradeRowsDraft
-from sp_workflow.window_actions import AutocallResult, Checked, ManualCheckResult, Observation, Opened
+from sp_workflow.window_actions import Checked, Opened
 from store_synth import stored
 from window_synth import HeldBackground, new_window, started, type_into
 
@@ -632,7 +633,7 @@ def test_manual_check_writes_locks_and_reopens_the_product(master, tmp_path: Pat
 
     def check(settings, found, config):
         sent.append(found)
-        return ManualCheckResult(ManualCheckReceipt(A_TDCC, 3))
+        return AfterWrite(ManualCheckReceipt(A_TDCC, 3))
 
     monkeypatch.setattr(sp_workflow.tabs.manual, "ask_form", ask)
     monkeypatch.setattr(messagebox, "askyesno", lambda title, message, **_: questions.append(message) or True)
@@ -777,7 +778,7 @@ def test_correcting_autocall_dates_lists_the_changed_slots_writes_and_reopens(
     def correct(settings, found, config):
         sent.append(found)
         changes = (("比價日_2", APR, None), ("比價日_4", None, APR))
-        return AutocallResult(AutocallReceipt(A_TDCC, changes, 7), Observation())
+        return AfterWrite(AutocallReceipt(A_TDCC, changes, 7), observation=Observation())
 
     def reopen(settings, tdcc, paths):
         reopened.append(tdcc)
@@ -831,7 +832,7 @@ def test_the_autocall_form_shows_blank_periods_as_dashes_and_reads_them_back(mas
 def test_the_autocall_result_points_out_an_exited_product_and_its_own_pricing() -> None:
     receipt = AutocallReceipt(A_TDCC, (("比價日_6", None, APR),), 3, exited="KO 2026-11-18")
 
-    text = autocall_text(AutocallResult(receipt, Observation(error="讀不到交易所假日表，這次沒有比價")))
+    text = autocall_text(AfterWrite(receipt, observation=Observation(error="讀不到交易所假日表，這次沒有比價")))
 
     assert "比價：沒有跑，讀不到交易所假日表，這次沒有比價。更正已經完成" in text
     assert text.endswith(
@@ -844,7 +845,7 @@ def revisited(*, changes=(), errors=(), status=Pricing.ON_BOOK, reason="第 3 �
     receipt = AutocallReceipt(A_TDCC, (("比價日_6", None, APR),), 3, exited="KO 2026-11-18", revisit=True)
     state = PricingState(A_TDCC, status, reason, dt.date(2026, 12, 18), True)
     found = ObservationReceipt(dt.date(2026, 12, 18), (state,), tuple(changes), 1, tuple(errors))
-    return autocall_text(AutocallResult(receipt, Observation(found)))
+    return autocall_text(AfterWrite(receipt, observation=Observation(found)))
 
 
 def test_the_autocall_result_says_a_cleared_exit_is_back_on_book() -> None:
@@ -898,7 +899,7 @@ def test_the_autocall_result_says_when_the_new_exit_could_not_be_written() -> No
 def test_the_autocall_result_says_an_exit_was_not_observed_again_when_observation_failed() -> None:
     receipt = AutocallReceipt(A_TDCC, (("比價日_6", None, APR),), 3, exited="KO 2026-11-18", revisit=True)
 
-    text = autocall_text(AutocallResult(receipt, Observation(error="讀不到交易所假日表，這次沒有比價")))
+    text = autocall_text(AfterWrite(receipt, observation=Observation(error="讀不到交易所假日表，這次沒有比價")))
 
     assert text.endswith(
         "注意：這檔已出場（KO 2026-11-18），比價沒有跑，出場事件沒有重新比；結果和上手通知不同時，到「8 進度」提出異議。"

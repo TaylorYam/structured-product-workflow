@@ -18,7 +18,6 @@ from fcn_checker.orders.reference import headers_of
 from order_synth import CONFIG
 from sp_workflow.product_backfill import EXISTING, IMPORTED, SKIPPED, ProductBackfillError, backfill_products
 from sp_workflow.product_terms import read
-from sp_workflow.window_actions import import_other_products
 
 CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
 FMT = load_reference_format(CONFIG_DIR / "reference_sheet.toml")
@@ -359,13 +358,3 @@ def test_a_file_without_required_columns_imports_nothing(pg, tmp_path: Path) -> 
         backfill_products(pg, source, FMT, CONFIG)
 
     assert read(pg, A) is None
-
-
-@pytest.mark.db
-def test_the_window_action_observes_after_importing(pg, pg_settings, tmp_path: Path) -> None:
-    source = write_sheet(tmp_path / "x.xlsx", [express(A)])
-
-    result = import_other_products(pg_settings, source, PATHS)
-
-    assert result.receipt.count(IMPORTED) == 1
-    assert result.observation.receipt is not None and result.observation.error == ""

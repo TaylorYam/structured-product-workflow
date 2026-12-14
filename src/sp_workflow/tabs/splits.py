@@ -104,13 +104,9 @@ class SplitsWindow(SideWindow):
 
     def _saved(self, result: SplitResult, done: str) -> None:
         self._show(result.splits)
-        receipt = result.observation.receipt
-        changes = (
-            ""
-            if receipt is None
-            else "".join(
-                f"\n{c.tdcc} 存續事件：{events_text(c.previous)} → {events_text(c.current)}" for c in receipt.changes
-            )
+        changes = "".join(
+            f"\n{c.tdcc} 存續事件：{events_text(c.previous)} → {events_text(c.current)}"
+            for c in result.observation.changes  # 比價沒跑完時沒有
         )
         adjusted = (
             f"這個代碼有 {result.adjusted} 個標的的價格已經含這次拆股（上手調整過），比價時不會再換算一次。"

@@ -1,8 +1,8 @@
 """視窗按鈕背後的動作（#125）：自己開連線、決定 transaction 與容錯。對真的 PostgreSQL 跑，資料全部虛構。
 
-重點是 ADR 0012：匯入成功、之後的重算（或重讀）失敗時，匯入照樣寫進資料庫，原因放在結果裡；
-另一條連線（`pg`）看得到匯入，才算真的 commit 了。
-比價、自動拆股登記吞掉的程式錯誤記在本機錯誤紀錄（#720）：這幾個不連資料庫，用假的連線。
+匯入成功、之後的重算、比價（或重讀）失敗時匯入照樣保留（ADR 0012）的那一組在 `test_after_write`（#723）；
+這裡的 helper（`no_holidays`、`broken_recalculation`、假的連線）那邊也用。另一條連線（`pg`）看得到寫入，才算真的 commit 了。
+自動拆股登記吞掉的程式錯誤記在本機錯誤紀錄（#720）：這幾個不連資料庫，用假的連線。
 """
 
 from __future__ import annotations
@@ -22,7 +22,6 @@ from order_synth import CONFIG, SHEET, A, order_row, sheet_line, write_sheet
 from sp_workflow import split_calendar, window_actions
 from sp_workflow.check_terms import CheckTermsError
 from sp_workflow.database import DatabaseError, SchemaOutdatedError
-from sp_workflow.lifecycle import LifecycleError
 from sp_workflow.product_terms import drafts_from, write_batch
 from sp_workflow.progress import SentBatch
 from sp_workflow.status import ImportResult
@@ -105,57 +104,6 @@ def test_trades_only_daily_import_leaves_prices_alone(pg, pg_settings, tmp_path:
 
 
 @pytest.mark.db
-def test_a_missing_holiday_file_keeps_the_daily_import(pg, pg_settings, tmp_path: Path) -> None:
-    seed_mailbox(pg)
-    daily = write_daily(tmp_path / "d.xlsx", [trade(A, "Amy", "北區", 100000)], [price("AAA UW")])
-
-    result = run_daily_import(pg_settings, daily, no_holidays(tmp_path), prices=True)
-
-    assert result.recalc.receipt is None and result.recalc.config is None
-    assert "沒有這個檔.toml" in result.recalc.error and "\n" not in result.recalc.error
-    assert count(pg, "workflow.trade_row") == 1
-
-
-@pytest.mark.db
-def test_a_database_error_while_recalculating_keeps_the_daily_import(
-    pg, pg_settings, tmp_path: Path, monkeypatch
-) -> None:
-    seed_mailbox(pg)
-    daily = write_daily(tmp_path / "d.xlsx", [trade(A, "Amy", "北區", 100000)], [price("AAA UW")])
-    broken_recalculation(monkeypatch)
-
-    result = run_daily_import(pg_settings, daily, PATHS, prices=True)
-
-    assert result.recalc.receipt is None and "no_such_table" in result.recalc.error
-    assert count(pg, "workflow.trade_row") == 1
-
-
-@pytest.mark.db
-def test_a_failed_recalculation_keeps_the_price_csv(pg, pg_settings, tmp_path: Path) -> None:
-    source = write_price_csv(tmp_path / "MarketData_20261015.csv", [csv_price("AAA UW")])
-
-    result = run_price_csv(pg_settings, source, no_holidays(tmp_path))
-
-    assert result.receipt.prices.count == 1 and result.recalc.receipt is None and result.recalc.error
-    assert count(pg, "workflow.daily_price") == 1
-
-
-@pytest.mark.db
-def test_a_failed_observation_keeps_the_price_csv(pg, pg_settings, tmp_path: Path, monkeypatch) -> None:
-    source = write_price_csv(tmp_path / "MarketData_20261015.csv", [csv_price("AAA UW")])
-
-    def broken(conn, calendar, **kwargs):
-        raise RuntimeError("壞掉了")
-
-    monkeypatch.setattr(window_actions, "observe_all", broken)
-
-    result = run_price_csv(pg_settings, source, PATHS)
-
-    assert result.observation.receipt is None and "比價程式出錯（RuntimeError：壞掉了）" in result.observation.error
-    assert count(pg, "workflow.daily_price") == 1 and count(pg, "workflow.close_price") == 1, "匯入照樣保留"
-
-
-@pytest.mark.db
 def test_close_history_is_observed_after_the_import(pg, pg_settings, tmp_path: Path) -> None:
     from test_close_prices import write_history
 
@@ -183,8 +131,7 @@ def test_a_price_csv_without_holidays_stores_no_closes(pg, pg_settings, tmp_path
 
     result = run_price_csv(pg_settings, source, no_holidays(tmp_path))
 
-    assert result.receipt.closes is None and count(pg, "workflow.close_price") == 0
-    assert result.observation.receipt is None and "讀不到交易所假日表" in result.observation.error
+    assert result.receipt.closes is None and count(pg, "workflow.close_price") == 0, "比價的結果見 test_after_write"
 
 
 @pytest.mark.db
@@ -205,8 +152,8 @@ def test_close_history_needs_the_holiday_calendar(pg, pg_settings, tmp_path: Pat
 
 
 @pytest.mark.db
-def test_a_split_is_kept_even_when_observation_cannot_run(pg, pg_settings, tmp_path: Path) -> None:
-    """拆股登記（#270）：存檔後比價全部；讀不到假日表時登記照樣保留，原因放在結果裡。"""
+def test_a_split_is_added_then_deleted_and_each_is_observed(pg, pg_settings) -> None:
+    """拆股登記（#270）：存檔後比價全部、重讀全部登記；後續失敗時登記照樣保留見 test_after_write。"""
     (import_id,) = pg.execute(
         "INSERT INTO workflow.close_price_import (source, file_name, file_sha256, imported_by, summary)"
         " VALUES ('歷史收盤價', 'HP.xlsx', 'x', 'tester', '{}') RETURNING import_id"
@@ -217,9 +164,9 @@ def test_a_split_is_kept_even_when_observation_cannot_run(pg, pg_settings, tmp_p
     )
     split = Split("AAA UW", dt.date(2026, 10, 16), 1, 2)
 
-    added = add_stock_split(pg_settings, split, no_holidays(tmp_path))
+    added = add_stock_split(pg_settings, split, PATHS)
 
-    assert added.splits == (split,) and "讀不到交易所假日表" in added.observation.error
+    assert added.splits == (split,) and added.observation.receipt is not None
     assert count(pg, "workflow.stock_split") == 1, "另一條連線看得到：已經 commit"
     with pytest.raises(StockSplitError, match="已經有一筆"):
         add_stock_split(pg_settings, split, PATHS)
@@ -300,53 +247,11 @@ def test_importing_the_sheet_commits_then_recalculates_and_reloads(pg, pg_settin
     result = import_order_sheet(pg_settings, [draft], CONFIG)
 
     assert result.receipt.lines[0].result == ImportResult.NEW and coupon(pg) == Decimal("12.5")
-    assert result.recalc is not None and result.recalc.line_of(A) is not None, "重算看得到剛匯入的那一檔"
+    assert result.recalc.receipt is not None and result.recalc.receipt.line_of(A) is not None, (
+        "重算看得到剛匯入的那一檔"
+    )
     assert draft.stored is not None and draft.stored["Coupon p.a. (%)"] == Decimal("12.5"), "重讀是匯入後的值"
-    assert (result.recalc_error, result.reload_error) == ("", "")
-
-
-@pytest.mark.db
-def test_a_database_error_while_recalculating_keeps_the_sheet_import(pg, pg_settings, monkeypatch) -> None:
-    (draft,) = drafts_from([order_row()], CONFIG, pg)
-    broken_recalculation(monkeypatch)
-
-    result = import_order_sheet(pg_settings, [draft], CONFIG)
-
-    assert result.recalc is None and "no_such_table" in result.recalc_error
-    assert draft.stored is not None and result.reload_error == "", "重算失敗之後照樣重讀"
-    assert coupon(pg) == Decimal("12.5")
-
-
-@pytest.mark.db
-def test_a_recalculation_error_shows_its_first_line_and_keeps_the_sheet_import(pg, pg_settings, monkeypatch) -> None:
-    (draft,) = drafts_from([order_row()], CONFIG, pg)
-
-    def broken(*args, **kwargs):
-        raise CheckTermsError("找不到交易所假日表設定檔\n第二行")
-
-    monkeypatch.setattr("sp_workflow.window_actions.recalculate", broken)
-
-    result = import_order_sheet(pg_settings, [draft], CONFIG)
-
-    assert (result.recalc, result.recalc_error) == (None, "找不到交易所假日表設定檔")
-    assert result.receipt.lines[0].result == ImportResult.NEW and coupon(pg) == Decimal("12.5")
-    assert draft.stored is not None, "重算失敗之後照樣重讀"
-
-
-@pytest.mark.db
-def test_a_failed_reload_keeps_the_sheet_import_and_the_recalculation(pg, pg_settings, monkeypatch) -> None:
-    (draft,) = drafts_from([order_row()], CONFIG, pg)
-
-    def broken(conn, tdcc):
-        conn.execute("SELECT * FROM workflow.no_such_table")
-
-    monkeypatch.setattr("sp_workflow.window_actions.read", broken)
-
-    result = import_order_sheet(pg_settings, [draft], CONFIG)
-
-    assert result.recalc is not None and "no_such_table" in result.reload_error
-    assert coupon(pg) == Decimal("12.5")
-    assert pg.execute("SELECT count(*) FROM workflow.check_terms WHERE tdcc = %s", (A,)).fetchone()[0] == 1
+    assert (result.recalc.error, result.reload_error) == ("", "")
 
 
 @pytest.mark.db
@@ -394,29 +299,6 @@ def error_records(log) -> list[dict]:
     return [
         json.loads(line) for path in sorted(log.folder.glob("*.jsonl")) for line in path.read_text("utf-8").splitlines()
     ]
-
-
-def test_a_crashed_observation_is_recorded_and_still_kept_in_the_result(monkeypatch, installed_error_log) -> None:
-    def broken(conn, calendar, **kwargs):
-        raise RuntimeError("壞掉了")
-
-    monkeypatch.setattr(window_actions, "observe_all", broken)
-
-    observation = window_actions._observe_after_write(FakeConnection(), object())
-
-    assert observation.error == "比價程式出錯（RuntimeError：壞掉了）", "畫面上的訊息不變"
-    (record,) = error_records(installed_error_log)
-    assert record["action"] == "比價" and record["type"] == "RuntimeError" and "broken" in record["traceback"]
-
-
-def test_an_expected_observation_failure_is_not_recorded(monkeypatch, installed_error_log) -> None:
-    def refused(conn, calendar, **kwargs):
-        raise LifecycleError("比價日不對")
-
-    monkeypatch.setattr(window_actions, "observe_all", refused)
-
-    assert window_actions._observe_after_write(FakeConnection(), object()).error == "比價日不對"
-    assert error_records(installed_error_log) == []
 
 
 def fetched() -> split_calendar.Fetched:

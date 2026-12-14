@@ -16,6 +16,7 @@ import pytest
 
 from fcn_checker.check_config import ConfigPaths
 from sp_workflow import split_calendar
+from sp_workflow.after_write import AfterWrite
 from sp_workflow.check_terms import load_calendar
 from sp_workflow.split_calendar import (
     AUTO_NOTE,
@@ -40,7 +41,7 @@ from sp_workflow.split_calendar import (
     yahoo_rows,
 )
 from sp_workflow.stock_splits import Split, SplitBook, add_split, load_splits
-from sp_workflow.window_actions import SplitCalendarResult, import_split_calendar
+from sp_workflow.window_actions import import_split_calendar
 
 D = Decimal
 PATHS = ConfigPaths.with_fallback(Path(__file__).resolve().parents[1] / "config" / "review_standard.toml")
@@ -373,7 +374,7 @@ def test_nothing_new_does_not_observe(pg, pg_settings, monkeypatch) -> None:
 
     result = import_split_calendar(pg_settings, PATHS)
 
-    assert result == SplitCalendarResult(CalendarReceipt())
+    assert result == AfterWrite(CalendarReceipt())
 
 
 @pytest.mark.db

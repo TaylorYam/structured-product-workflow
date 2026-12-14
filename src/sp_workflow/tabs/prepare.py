@@ -8,10 +8,11 @@ from collections.abc import Callable, Sequence
 from tkinter import ttk
 
 from fcn_checker.ui import Background, NextButton
+from sp_workflow.after_write import AfterWrite
 from sp_workflow.local_settings import FolderMemory
 from sp_workflow.preparation import PREPARED, PrepareReceipt
 from sp_workflow.tabs.base import BackgroundFactory, DatabaseLogin, RootFolder, Tab, ask_dir, record_note
-from sp_workflow.window_actions import PrepareResult, run_prepare
+from sp_workflow.window_actions import run_prepare
 
 
 class PrepareTab(Tab):
@@ -98,7 +99,7 @@ class PrepareTab(Tab):
             database_error=lambda result: result.recorded.database_error,
         )
 
-    def _done(self, result: PrepareResult) -> None:
+    def _done(self, result: AfterWrite[PrepareReceipt]) -> None:
         recorded, receipt = result.recorded, result.receipt
         for o in receipt.outcomes:
             self.add_row((o.tdcc, o.status, o.reason), problem=o.status != PREPARED)

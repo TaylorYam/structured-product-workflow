@@ -12,6 +12,7 @@ from tkinter import filedialog, messagebox, ttk
 from fcn_checker.check_config import ConfigPaths
 from fcn_checker.fields import LOOKBACK_FIELD
 from fcn_checker.ui import NUMBER_FONT, Background, CopyArea, WrapLabel
+from sp_workflow.after_write import AfterWrite
 from sp_workflow.check_terms import is_vwap
 from sp_workflow.database import ConnectionSettings
 from sp_workflow.import_config import ImportConfig
@@ -19,7 +20,9 @@ from sp_workflow.local_settings import FolderMemory
 from sp_workflow.manual_check import (
     BLANK_SLOT,
     AutocallCorrection,
+    AutocallReceipt,
     ManualCheck,
+    ManualCheckReceipt,
     by_period,
     filled,
     parse_correction,
@@ -49,9 +52,7 @@ from sp_workflow.tabs.forms import Form, ask_form
 from sp_workflow.tabs.recalc import calc_status
 from sp_workflow.trade_rows import TradeRowsDraft
 from sp_workflow.window_actions import (
-    AutocallResult,
     Checked,
-    ManualCheckResult,
     Opened,
     check_missing,
     correct_autocall_dates,
@@ -442,7 +443,7 @@ class MaintenanceTab(Tab):
             before=lambda: self.mark_done(False),
         )
 
-    def _manual_checked(self, result: ManualCheckResult) -> None:
+    def _manual_checked(self, result: AfterWrite[ManualCheckReceipt]) -> None:
         tdcc = result.receipt.tdcc
         text = (
             f"已人工核對並鎖住 {tdcc}（寫入 {result.receipt.changes} 個值）。"
@@ -507,7 +508,7 @@ class MaintenanceTab(Tab):
             before=lambda: self.mark_done(False),
         )
 
-    def _autocall_corrected(self, result: AutocallResult) -> None:
+    def _autocall_corrected(self, result: AfterWrite[AutocallReceipt]) -> None:
         text = autocall_text(result)
         if not result.receipt.saved:
             self.status_var.set(text)
@@ -625,9 +626,9 @@ class AutocallForm(_DatesForm):
         return parse_correction(self.tdcc, self.dates.get("1.0", tk.END), self.reason, self.seen, self.opened)
 
 
-def autocall_text(result: AutocallResult) -> str:
+def autocall_text(result: AfterWrite[AutocallReceipt]) -> str:
     """更正比價日的結果：改了哪幾格、紀錄編號、這檔比價後的狀態。已出場、事件全部來自比價的重新比價，寫出事件怎麼變
-    （#660）；有非比價來源事件的提醒存續事件不會跟著改。"""
+    （#660）；有非比價來源事件的提醒存續事件不會跟著改。這檔的結果問 `Observation.of`（#723）。"""
     receipt = result.receipt
     if not receipt.saved:
         return f"{receipt.tdcc} 沒有改任何比價日，沒有寫入。"
@@ -635,13 +636,11 @@ def autocall_text(result: AutocallResult) -> str:
         f"已更正 {receipt.tdcc} 的比價日（第 {receipt.correction_id} 次更正）：{_dates_text(receipt.changes)}。"
         "商品維持鎖住，核對結果沒有變。"
     )
-    if result.observation is not None:
-        text += "\n" + observation_text(result.observation, "更正")
-        found = result.observation.receipt
-        mine = [r for r in (found.results if found else ()) if r.tdcc == receipt.tdcc]
-        if mine:
-            reason = f"（{mine[0].reason}）" if mine[0].reason else ""
-            text += f"這檔比價：{mine[0].status}{reason}。"
+    text += "\n" + observation_text(result.observation, "更正")  # 有改格子就比價（`correct_autocall_dates`）
+    state = result.observation.of(receipt.tdcc).state
+    if state is not None:
+        reason = f"（{state.reason}）" if state.reason else ""
+        text += f"這檔比價：{state.status}{reason}。"
     if receipt.exited and receipt.revisit:
         text += "\n" + _revisited_text(result)
     elif receipt.exited:
@@ -652,24 +651,24 @@ def autocall_text(result: AutocallResult) -> str:
     return text
 
 
-def _revisited_text(result: AutocallResult) -> str:
+def _revisited_text(result: AfterWrite[AutocallReceipt]) -> str:
     """已出場、事件全部來自比價的商品更正比價日後重新比價（#660）：出場事件怎麼變。事件清掉時，重比結果是在庫才寫
     變回在庫；待確認、等股價還沒有結論，寫出實際狀態、請作業人員確認（#696）。"""
     receipt = result.receipt
-    found = None if result.observation is None else result.observation.receipt
-    if found is None:
+    mine = result.observation.of(receipt.tdcc)
+    if not mine.observed:
         return (
             f"注意：這檔已出場（{receipt.exited}），比價沒有跑，出場事件沒有重新比；"
             "結果和上手通知不同時，到「8 進度」提出異議。"
         )
-    if any(tdcc == receipt.tdcc for tdcc, _ in found.errors):
+    if mine.write_error is not None:
         return f"注意：這檔已出場（{receipt.exited}），重新比價後的出場事件寫不進去，存續事件沒有變。"
-    change = next((c for c in found.changes if c.tdcc == receipt.tdcc), None)
+    change = mine.change
     if change is None:
         return f"這檔已出場（{receipt.exited}），照更正後的比價日重新比價，結果相同，出場事件沒有變。"
     if not change.current:
         cleared = events_text(change.previous)
-        state = next((r for r in found.results if r.tdcc == receipt.tdcc), None)
+        state = mine.state
         if state is not None and state.status == Pricing.ON_BOOK:
             return f"這檔照更正後的比價日重新比價，不再出場：出場事件（{cleared}）已清掉、變回在庫。"
         status = "" if state is None else f"，結果{state.status}" + (f"（{state.reason}）" if state.reason else "")
