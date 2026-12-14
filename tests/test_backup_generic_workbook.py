@@ -32,7 +32,7 @@ from sp_workflow.generic_workbook import WorkbookLockedError
 from sp_workflow.import_config import load_import_config
 from sp_workflow.preparation import LIST_NAME
 from test_generic_backfill_result import result_row, write_result
-from test_generic_workbook import CALC_CHAIN, PATHS, no_calc_chain, preparation_list, table
+from test_generic_workbook import CALC_CHAIN, PATHS, no_calc_chain, preparation_list, read_only, table
 
 C, D = "029199990003", "037199990004"
 DAY, EARLIER = dt.date(2026, 10, 15), dt.date(2026, 10, 14)  # 合成交易明細、起單建檔的交易日是 2026-10-15
@@ -145,9 +145,7 @@ def test_formula_cells_are_overwritten_and_the_calc_chain_is_dropped(tmp_path: P
 def test_a_locked_workbook_is_not_written(tmp_path: Path) -> None:
     workbook = build(tmp_path / "通用.xlsm", {OCT: Sheet([row(A, DAY)])})
     before = workbook.read_bytes()
-    (tmp_path / "~$通用.xlsm").write_bytes(b"owner")
-
-    with pytest.raises(WorkbookLockedError, match="通用.xlsm 有人用 Excel 開著") as error:
+    with read_only(workbook), pytest.raises(WorkbookLockedError, match="通用.xlsm 現在無法寫入") as error:
         run(tmp_path, workbook)
 
     assert str(tmp_path) not in str(error.value)

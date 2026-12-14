@@ -13,6 +13,8 @@ import os
 import random
 import stat
 import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -101,6 +103,16 @@ def table(path: Path, name: str) -> list[dict]:
 def run(path: Path, batch: dict[str, dt.date], found=None) -> tuple:
     source = Source(found if found is not None else {A: values(), B: values(), C: values()})
     return backfill_workbook(source, path, batch, FMT), source
+
+
+@contextmanager
+def read_only(path: Path) -> Iterator[None]:
+    """檔案暫時設成唯讀，模擬有人開著、無法以寫入方式開啟。"""
+    os.chmod(path, stat.S_IREAD)
+    try:
+        yield
+    finally:
+        os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
 
 
 def test_only_the_batch_date_and_tdcc_rows_are_filled_and_everything_else_is_kept(tmp_path: Path) -> None:
@@ -442,27 +454,25 @@ def test_nothing_to_write_leaves_the_file_alone(tmp_path: Path) -> None:
     )
 
 
-def test_an_open_workbook_is_not_written(tmp_path: Path) -> None:
+def test_an_unwritable_workbook_is_not_written(tmp_path: Path) -> None:
     path = build(tmp_path / "通用.xlsm", {DEC: Sheet([row(A, DAY)])})
     before = path.read_bytes()
-    lock = tmp_path / "~$通用.xlsm"
-    lock.write_bytes(b"owner")
 
-    with pytest.raises(WorkbookLockedError) as error:
+    with read_only(path), pytest.raises(WorkbookLockedError, match="通用.xlsm 現在無法寫入") as error:
         run(path, {A: DAY})
-
-    assert str(error.value).startswith("通用.xlsm 有人用 Excel 開著（同資料夾有鎖定檔 ~$通用.xlsm）")
     assert str(tmp_path) not in str(error.value), "只寫檔名"
     assert path.read_bytes() == before
-    lock.unlink()
 
-    os.chmod(path, stat.S_IREAD)
-    try:
-        with pytest.raises(WorkbookLockedError, match="通用.xlsm 現在無法寫入"):
-            run(path, {A: DAY})
-    finally:
-        os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
-    assert path.read_bytes() == before
+
+def test_a_leftover_lock_file_does_not_block_writing(tmp_path: Path) -> None:
+    """公槽上常留著舊的 `~$` 鎖定檔，沒人開時照樣寫（#713）。"""
+    path = build(tmp_path / "通用.xlsm", {DEC: Sheet([row(A, DAY)])})
+    before = path.read_bytes()
+    (tmp_path / "~$通用.xlsm").write_bytes(b"owner")
+
+    receipt, _ = run(path, {A: DAY})
+
+    assert receipt.cells > 0 and path.read_bytes() != before
 
 
 def test_a_failed_replace_keeps_the_original_and_removes_the_temporary_file(tmp_path: Path, monkeypatch) -> None:
