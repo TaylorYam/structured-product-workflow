@@ -67,8 +67,14 @@ def compare_slots(report) -> dict[str, object]:
             issue_price_amount=False,
             long_name=True,
         ),
+        StepdownSpec(product_code="092199990010", table_lead="其中"),  # 八價格表前「其中」沒有冒號（workflow #712）
     ],
-    ids=["three-underlyings-6m", "two-underlyings-4m-step2.5", "four-underlyings-9m-long-name"],
+    ids=[
+        "three-underlyings-6m",
+        "two-underlyings-4m-step2.5",
+        "four-underlyings-9m-long-name",
+        "table-lead-no-colon",
+    ],
 )
 def test_supported_stepdown_pairs_pass_and_fill(tmp_path, spec):
     ts, iis = check_pair(tmp_path, spec)

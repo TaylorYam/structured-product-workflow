@@ -21,7 +21,8 @@ from .common import derived
 from .layout import TextIndex
 
 TEMPLATE_ID = "ubs-zh-stepdown-pd"
-PARSER_VERSION = "1"
+# 2：商品基本資料八價格表前的「其中」冒號可有可無（workflow #712）
+PARSER_VERSION = "2"
 UNSUPPORTED = "UBS FCN_Stepdown 的寫法和範本不同"
 
 KO_WHERE = "商品基本資料八每期 KO 表"
@@ -132,7 +133,7 @@ def version_problems(ts: ubs.UbsTermSheet) -> list[str]:
         out.append(f"計價幣別是{currency.value}（美元以外的幣別沒有樣本）")
     if art9.ok and len(art9.value) < 2:
         out.append("單一標的（單一標的沒有樣本）")
-    region = ubs.table_region(art8, r"其中[:：]", "將四捨五入至小數點後第4位")
+    region = ubs.table_region(art8, ubs.PRICE_TABLE_START, ubs.PRICE_TABLE_END)
     if price_table.read("ko_column", region, ubs.PRICE_TABLE).ok:  # 照 FCN 的表頭（有 KO 欄）讀得出來
         out.append("商品基本資料八價格表有提前出場價欄")
     return out

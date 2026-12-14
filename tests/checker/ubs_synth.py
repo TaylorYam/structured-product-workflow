@@ -133,6 +133,7 @@ class Spec(ProductSpec):
     ko_pct_in_clause: bool = False  # 非記憶式多標的的 KO 條款寫出「提前出場價（即期初價格的Y%）」
     long_name: bool = False  # 第 1 檔標的名稱在價格表拆兩行
     name_suffix_en: str = ""  # 英文名稱結尾多寫的一段（OOS 樣本 `NAME_SUFFIX_EN`，workflow #475）
+    table_lead: str = "其中："  # 八價格表前一行；OOS 樣本也有沒有冒號的「其中」（workflow #712）
 
     def __post_init__(self) -> None:
         self.underlyings = underlyings(self.count, self.market, self.long_name)
@@ -527,7 +528,7 @@ def _article8(d: FlowDoc, s: Spec) -> None:
     else:
         d.text(77, "（1）若觸及下限事件從未發生，則投資人可領回100%之每單位面額；否則，")
         d.text(77, f"（2）若觸及下限事件曾經發生，則投資人將會收到股數，及以{s.currency_zh}支付剩餘金額（如有）。")
-    d.text(72, "其中：")
+    d.text(72, s.table_lead)
     d.section = "art8.table"
     _price_table(d, s)
     d.section = "art8"

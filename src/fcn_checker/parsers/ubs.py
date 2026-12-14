@@ -33,7 +33,8 @@ TEMPLATE_ID = "ubs-zh-pd"
 # 9：信用評等交成標準欄位 issuer_ratings／guarantor_ratings（Issue #240）
 # 10：確認文件寫明沒有保證機構（商品名稱「無保證機構」，Issue #243）
 # 11：一般交易事項五「申購價金之計算」後的冒號可有可無（workflow #475）
-PARSER_VERSION = "11"
+# 12：商品基本資料八價格表前的「其中」冒號可有可無（workflow #712）
+PARSER_VERSION = "12"
 # 發行機構信用評等（#240）：商品基本資料三 `…其長期債務信用評等為穆迪（Moody's）Aa2/…。`、相關機構事業概況一 `發行機構長期債務信用評等為穆迪（Moody's）Aa2/…。`
 RATINGS = (
     ratings.RatingPlace(
@@ -97,6 +98,11 @@ PRICE_TABLE = price_table.TableSpec(
     pct_label="（即期初價格的X%）",
 )
 SCENARIO_TABLE = replace(PRICE_TABLE, where="商品基本資料十五情境價格表")
+# 八價格表的起點（`table_region`）：「其中：」；沒有冒號的「其中」要緊接價格表表頭第一格（`（籃子中）連結標的股票名稱`，
+# 多標的時拆成「籃子中連結標」「的股票名稱」兩行，中間夾其他欄的表頭），避免八前文別處的「其中」被當成起點（workflow #712）。
+# FCN、DACN、FCN_Stepdown 共用
+PRICE_TABLE_START = r"其中[:：]|其中(?=(?:籃子中)?連結標)"
+PRICE_TABLE_END = "將四捨五入至小數點後第4位"
 
 
 @dataclass(frozen=True)
@@ -413,9 +419,7 @@ def _article8(fields: FieldsBuilder, art8: list[Line], variant: Variant) -> None
     fields["ko_wording_art8"] = ko_wording("ko_wording_art8", ti)
     _memory(fields, ti)
     ko_pct = list(ti.finditer(r"提前出場價（即期初價格的" + PCT + r"）"))
-    table = price_table.read(
-        "underlying_table", table_region(art8, r"其中[:：]", "將四捨五入至小數點後第4位"), variant.table
-    )
+    table = price_table.read("underlying_table", table_region(art8, PRICE_TABLE_START, PRICE_TABLE_END), variant.table)
     fields["underlying_table"] = table
     fields["main_price_table"] = price_table.at("main_price_table", table, variant.table)
     # KO 條款寫出的 KO %（UB3）：價格表表頭以外的出處

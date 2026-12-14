@@ -49,6 +49,9 @@ VARIANTS = {
     "KO 每期非記憶式、KI 到期、期初定價 VWAP、英文名稱後綴": Spec(  # OOS 樣本（workflow #475）
         ko_obs="P", memory=False, ki="AM", pricing="vwap", name_suffix_en=NAME_SUFFIX_EN
     ),
+    # OOS 樣本八價格表前只寫「其中」沒有冒號（workflow #712）：多標的表頭「籃子中連結標的股票名稱」、單一標的「連結標的股票名稱」
+    "價格表前「其中」沒有冒號、多標的": Spec(table_lead="其中"),
+    "價格表前「其中」沒有冒號、單一標的、KI 每日": Spec(count=1, ki="D", table_lead="其中"),
 }
 
 
