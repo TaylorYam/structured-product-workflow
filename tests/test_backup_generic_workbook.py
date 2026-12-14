@@ -1,8 +1,8 @@
-"""備援視窗的回填通用直接寫回 ELN 通用工作簿（#690，`backup_source.fill_generic_workbook`）：核心同正式視窗
-（#691，`generic_workbook.backfill_workbook`），不連資料庫。
+"""備援視窗的回填通用直接寫回 ELN 通用工作簿（#690，`backup_source.fill_generic_workbook`）：同正式視窗一次呼叫
+（#691、#724，`generic_workbook.write_back`），不連資料庫。
 
-- 這批：批次資料夾準備清單上的 TDCC；每檔的交易日讀同一個批次資料夾存下來的貼上內容（交易明細、起單建檔，#683），
-  兩邊要相同（`pasted_trade_dates`）：有一檔不同時整份不寫、原檔 bytes 不變；缺一邊的檔不回填、列在說明。
+- 這批：批次資料夾準備清單上的 TDCC；每檔的交易日讀同一個批次資料夾存下來的貼上內容（交易明細、起單建檔，#683，
+  `PastedTradeDates`）。這裡只測它給的兩邊與缺一邊的原因；兩邊一致的判斷與結果合併在 `test_generic_workbook.py` 測一次。
 - 回填值讀核對結果檔「回填後」；明日開盤價的 Strike date 由存下來的起單建檔算（填四個價格）。
 - 規則測試（備援路徑）：欄位順序打亂、表頭列往下移、同一個 TDCC 在不同交易日期只填這批那天、同日期＋TDCC 重複不填並
   寫原因；公式格被覆蓋、檔案被鎖住、跨月、找不到分頁。
@@ -27,7 +27,7 @@ from db_synth import trade
 from generic_workbook_synth import HEADERS, VBA, F, Sheet, build, members, row, row_xml, sheet_part
 from order_synth import A, B, sheet_line
 from sp_workflow.backup_batch import ORDER_FILE, TRADE_FILE, read_pasted
-from sp_workflow.backup_source import fill_generic_workbook, pasted_trade_dates
+from sp_workflow.backup_source import PastedTradeDates, fill_generic_workbook
 from sp_workflow.generic_backfill import RESULT_NOT_FOUND, GenericBackfillError
 from sp_workflow.generic_workbook import WorkbookLockedError
 from sp_workflow.import_config import load_import_config
@@ -153,56 +153,43 @@ def test_a_locked_workbook_is_not_written(tmp_path: Path) -> None:
     assert workbook.read_bytes() == before
 
 
-def test_trade_dates_that_differ_between_the_pastes_stop_everything(tmp_path: Path) -> None:
-    """B 的交易明細是 10/14、起單建檔是 10/15；A 的交易明細有兩天：整份不寫，列出兩檔與兩邊的日期。"""
-    workbook = build(tmp_path / "通用.xlsm", {OCT: Sheet([row(A, DAY), jp_row(B, DAY), jp_row(B, EARLIER)])})
-    before = workbook.read_bytes()
+def pasted_sides(tmp_path: Path, tdccs, *, trades=TRADES, order_lines=ORDER_LINES) -> dict:
+    """存下來的貼上內容給的兩邊（`PastedTradeDates.sides`）。"""
+    pasted = read_pasted(*write_pasted(tmp_path / "貼上", trades=trades, order_lines=order_lines))
+    return PastedTradeDates(pasted, load_import_config(PATHS)).sides(tdccs)
+
+
+def test_the_pasted_sides_are_every_trade_row_date_and_the_order_trade_date(tmp_path: Path) -> None:
+    """A 的交易明細有兩天、B 的交易明細是 10/14：兩邊照實給（不同時整份不寫由 `write_back` 判斷）；取消的列不算。"""
     trades = [
         trade(A, "Amy", "北區", 1),
         trade(A, "Amy", "北區", 2, number=2) | {"交易日期": dt.datetime(2026, 10, 14)},
+        trade(A, "Amy", "北區", 3, number=3) | {"交易日期": dt.datetime(2026, 10, 13), "備註": "Cancel"},
         trade(B, "Bob", "南區", 3) | {"交易日期": dt.datetime(2026, 10, 14)},
     ]
 
-    with pytest.raises(GenericBackfillError) as error:
-        run(tmp_path, workbook, batch_folder(tmp_path, trades=trades))
+    sides = pasted_sides(tmp_path, [A, B, A], trades=trades)
 
-    assert str(error.value) == (
-        f"這批有 2 檔交易明細的交易日和起單建檔的 Trade date 不同：{A}（交易明細 2026-10-14、2026-10-15，起單建檔 "
-        f"2026-10-15）、{B}（交易明細 2026-10-14，起單建檔 2026-10-15）。整份不寫，請先更正後再按一次"
-    )
-    assert workbook.read_bytes() == before
-    assert sorted(p.name for p in tmp_path.iterdir() if p.is_file()) == ["參考條件表_備援_核對結果.xlsx", "通用.xlsm"]
+    assert list(sides) == [A, B], "依這批的順序，重複只留一個"
+    assert sides[A][0] == DAY and sorted(sides[A][1]) == [EARLIER, DAY]
+    assert sides[B][0] == DAY and list(sides[B][1]) == [EARLIER]
 
 
-def test_products_missing_one_side_are_listed_and_the_rest_are_filled(tmp_path: Path) -> None:
-    """C 只在交易明細、D 只在起單建檔、A 的交易明細只有一列取消的：這三檔不回填、列在說明；B 照做。"""
-    workbook = build(tmp_path / "通用.xlsm", {OCT: Sheet([row(A, DAY), jp_row(B, DAY), row(C, DAY), row(D, DAY)])})
+def test_the_pasted_sides_say_why_a_product_lacks_a_side(tmp_path: Path) -> None:
+    """A 的交易明細只有一列取消的、B 的 Trade date 空白、C 只在交易明細、D 只在起單建檔、E 兩邊都沒有。"""
+    E = "037199990005"
     trades = [trade(A, "Amy", "北區", 1) | {"備註": "Cancel"}, TRADES[1], trade(C, "Amy", "北區", 1)]
-    batch = batch_folder(tmp_path, (A, B, C, D), trades=trades, order_lines=[*ORDER_LINES, sheet_line(D)])
+    orders = [ORDER_LINES[0], sheet_line(B, {"Trade date": None}), sheet_line(D)]
 
-    receipt = run(tmp_path, workbook, batch)
+    sides = pasted_sides(tmp_path, [A, B, C, D, E], trades=trades, order_lines=orders)
 
-    assert [(line.tdcc, line.filled) for line in receipt.lines] == [(B, 17)]
-    assert receipt.notes[0] == (
-        "這批有 3 檔無法確認交易日（交易明細和起單建檔要都有、而且相同），沒有回填："
-        f"{A}（貼上的「交易明細」這檔的列都已取消）、{C}（貼上的「起單建檔」沒有這檔）、{D}（貼上的「交易明細」沒有這檔）"
-    )
-    assert receipt.unconfirmed == (
-        (A, "貼上的「交易明細」這檔的列都已取消"),
-        (C, "貼上的「起單建檔」沒有這檔"),
-        (D, "貼上的「交易明細」沒有這檔"),
-    ), "結果表另列這三檔、標成問題（#694）"
-    assert [r["ISIN Code"] for r in table(workbook, OCT)] == [None, ISIN, None, None]
-
-
-def test_every_product_missing_a_side_writes_nothing(tmp_path: Path) -> None:
-    workbook = build(tmp_path / "通用.xlsm", {OCT: Sheet([row(C, DAY)])})
-    before = workbook.read_bytes()
-
-    with pytest.raises(GenericBackfillError, match=f"這批 1 檔都無法確認交易日.*{C}（貼上的「起單建檔」沒有這檔；"):
-        run(tmp_path, workbook, batch_folder(tmp_path, (C,)))
-
-    assert workbook.read_bytes() == before
+    assert sides == {
+        A: "貼上的「交易明細」這檔的列都已取消",
+        B: "貼上的「起單建檔」這檔的 Trade date 空白或看不懂",
+        C: "貼上的「起單建檔」沒有這檔",
+        D: "貼上的「交易明細」沒有這檔",
+        E: "貼上的「起單建檔」沒有這檔；貼上的「交易明細」沒有這檔",
+    }
 
 
 def test_a_batch_across_two_months_fills_both_sheets_and_a_missing_sheet_writes_nothing(tmp_path: Path) -> None:
@@ -351,25 +338,6 @@ def test_an_os_error_without_a_reason_says_the_file_cannot_be_opened(tmp_path: P
 
     assert str(raised.value).startswith(f"讀不到準備清單：{LIST_NAME}（檔案打不開）；")
     assert "OSError" not in str(raised.value) and "PermissionError" not in str(raised.value)
-
-
-def test_pasted_trade_dates_ignore_cancelled_rows_and_need_both_sides(tmp_path: Path) -> None:
-    trades = [
-        trade(A, "Amy", "北區", 1),
-        trade(A, "Amy", "北區", 2, number=2) | {"交易日期": dt.datetime(2026, 10, 14), "備註": "Cancel"},
-        TRADES[1],
-    ]
-    folder = tmp_path / "貼上"
-    orders = [ORDER_LINES[0], sheet_line(B, {"Trade date": None})]
-    pasted = read_pasted(*write_pasted(folder, trades=trades, order_lines=orders))
-
-    dates, notes = pasted_trade_dates([A, B, A], pasted, load_import_config(PATHS))
-
-    assert dates == {A: DAY}, "取消的列不算"
-    assert notes == (
-        "這批有 1 檔無法確認交易日（交易明細和起單建檔要都有、而且相同），沒有回填："
-        f"{B}（貼上的「起單建檔」這檔的 Trade date 空白或看不懂）",
-    )
 
 
 def test_the_backup_generic_backfill_does_not_load_psycopg() -> None:

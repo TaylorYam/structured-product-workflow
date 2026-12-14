@@ -7,7 +7,8 @@
   `reference_values` 的 `cell_value`、`sheet_underlying`、`sheet_dates`）。核對結果檔沒有 Strike date：明日開盤價的
   Strike date 由呼叫端從備援檔的起單建檔算好傳進來（`backup_source.later_strikes`）。
 
-直接寫回 ELN 通用工作簿（#691，選分頁、選列與安全寫回）在 `generic_workbook`，每格決策沿用這裡的 `fill_row`、`find_columns`。
+每格要填什麼是純函式 `decide_row`（#724：吃一列的值、回傳結果與要寫的格子，不碰工作簿）；回補格式另存（`fill_row`，
+openpyxl）與直接寫回 ELN 通用工作簿（#691，選分頁、選列與安全寫回在 `generic_workbook`）共用它與 `find_columns`。
 
 ELN 通用回補格式的版面同核對結果檔「回填後」（沒有分公司欄）。表頭依參考條件表格式找（只看第一張工作表、`TDCC Code`
 那一列，`fcn_checker.orders.reference.locate`），欄位依欄名對、不看欄位字母；缺回填要用的欄時整份不處理。
@@ -31,7 +32,7 @@ ELN 通用回補格式的版面同核對結果檔「回填後」（沒有分公�
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -270,13 +271,13 @@ def backfill(values: ValueSource, source: Path, target: Path, fmt: ReferenceForm
         raise GenericBackfillError(f"{where}{problem}，無法確定表頭在哪一列，整份不處理") from exc
     sheet = book[layout.sheet]
     by_header = header_columns(sheet, layout)
-    columns = find_columns(sheet, by_header, fmt)
+    columns = find_columns(sheet.title, by_header, fmt)
     headers = {cols[0]: name for name, cols in by_header.items()}
     key = columns["product_code"]
     rows = [
         (r, tdcc)
         for r in range(layout.first_data_row, sheet.max_row + 1)
-        if (tdcc := _text(sheet.cell(row=r, column=key).value))
+        if (tdcc := cell_text(sheet.cell(row=r, column=key).value))
     ]
     found = values.read(sorted({tdcc for _, tdcc in rows}))
     dates = date_format(sheet, layout.first_data_row)
@@ -288,7 +289,7 @@ def backfill(values: ValueSource, source: Path, target: Path, fmt: ReferenceForm
     return GenericReceipt(target, lines)
 
 
-def find_columns(sheet: Worksheet, by_header: Mapping[str, list[int]], fmt: ReferenceFormat) -> dict[str, int]:
+def find_columns(title: str, by_header: Mapping[str, list[int]], fmt: ReferenceFormat) -> dict[str, int]:
     """標準欄位 → 欄號（同一標準欄位的欄名取表上先出現的）；缺回填要用的欄時丟 `GenericBackfillError`。"""
     found = {
         std: by_header[name][0]
@@ -298,7 +299,7 @@ def find_columns(sheet: Worksheet, by_header: Mapping[str, list[int]], fmt: Refe
     }
     missing = [header_names(fmt)[std][0] for std in REQUIRED_FIELDS if std not in found]
     if missing:
-        raise GenericBackfillError(f"工作表「{sheet.title}」缺少回填要用的欄：{'、'.join(missing)}，整份不處理")
+        raise GenericBackfillError(f"工作表「{title}」缺少回填要用的欄：{'、'.join(missing)}，整份不處理")
     return found
 
 
@@ -312,23 +313,42 @@ class _Fill:
     overwrite_dash: bool = False  # 比價日：表上是空值寫法（`-`）、來源有日期時覆寫並列出（#418）
 
 
-def fill_row(
-    sheet: Worksheet,
-    row: int,
+@dataclass(frozen=True)
+class CellWrite:
+    """要寫的一格：欄號與值（文字、日期、Decimal 價格或空值寫法）。"""
+
+    column: int
+    value: Any
+
+
+@dataclass(frozen=True)
+class RowFill:
+    """一列的決定（`decide_row`）：給作業人員看的結果，以及要寫的格子（依決定的順序；`line.filled` 就是格數）。"""
+
+    line: GenericLine
+    writes: tuple[CellWrite, ...]
+
+
+def decide_row(
+    cells: Mapping[int, Any],
     tdcc: str,
     columns: Mapping[str, int],
     headers: Mapping[int, str],
     found: FillValues | str,
     where: str,
     fmt: ReferenceFormat,
-    dates: str,
-) -> GenericLine:
-    def value(std: str) -> Any:
-        return normalize_cell(sheet.cell(row=row, column=columns[std]).value) if std in columns else None
+    errors: Collection[int] = (),
+) -> RowFill:
+    """一列每格要填什麼（#724：純函式，不碰工作簿）。`cells` 是這一列表上的值（欄號 → 值，沒有的欄算空白），
+    `errors` 是值是 Excel 錯誤值（`#VALUE!` 這類）的欄，要回填時算空白；`found` 是來源這檔的回填值，或整列不填的原因。
+    舊格式另存（`fill_row`）與直接寫回通用工作簿（`generic_workbook`）共用這一份決策。"""
 
-    product = _text(value("product"))
+    def value(std: str) -> Any:
+        return normalize_cell(cells.get(columns[std])) if std in columns else None
+
+    product = cell_text(value("product"))
     if isinstance(found, str):
-        return GenericLine(tdcc, product, 0, (found,))
+        return RowFill(GenericLine(tdcc, product, 0, (found,)), ())
     empty = fmt.empty_value
     fills: list[_Fill] = []
     reasons: list[str] = []
@@ -349,24 +369,54 @@ def fill_row(
         fills += _price_fills(value, columns, found, empty, reasons, where, f"Strike date {later.isoformat()} 的價格")
     else:
         reasons += found.notes
-    filled = 0
+    writes: list[CellWrite] = []
     overwritten: list[str] = []
     for f in fills:
-        cell = sheet.cell(row=row, column=f.column)
-        current = None if cell.data_type == "e" else normalize_cell(cell.value)  # 錯誤值（#VALUE!）算空白
+        current = None if f.column in errors else normalize_cell(cells.get(f.column))  # 錯誤值（#VALUE!）算空白
         if current is not None and current == f.expected:
             continue
         if f.overwrite_dash and current == empty:  # 覆寫：往下寫入
-            overwritten.append(f"{headers[f.column]} 表上是 {empty}，改成{where}的 {_shown(f.expected)}")
+            overwritten.append(f"{headers[f.column]} 表上是 {empty}，改成{where}的 {shown_value(f.expected)}")
         elif current is not None and not f.overwrite:
-            reasons.append(f"{headers[f.column]} 表上是 {_shown(current)}、{where}是 {_shown(f.expected)}，保留原值")
+            reasons.append(
+                f"{headers[f.column]} 表上是 {shown_value(current)}、{where}是 {shown_value(f.expected)}，保留原值"
+            )
             continue
-        cell = _writable(sheet, row, f.column)
-        cell.value = f.expected
-        if isinstance(f.expected, dt.date):
+        writes.append(CellWrite(f.column, f.expected))
+    line = GenericLine(tdcc, product, len(writes), tuple(reasons), tuple(overwritten))
+    return RowFill(line, tuple(writes))
+
+
+def fill_row(
+    sheet: Worksheet,
+    row: int,
+    tdcc: str,
+    columns: Mapping[str, int],
+    headers: Mapping[int, str],
+    found: FillValues | str,
+    where: str,
+    fmt: ReferenceFormat,
+    dates: str,
+) -> GenericLine:
+    """回補格式另存（openpyxl 工作表）：以 `decide_row` 決定這一列，寫進 `sheet`；日期格用表上既有日期格的顯示格式
+    `dates`，要寫的格子在合併儲存格裡時先拆開那一塊。"""
+    present = [sheet.cell(row=row, column=column) for column in sorted(set(columns.values()))]
+    decided = decide_row(
+        {cell.column: cell.value for cell in present},
+        tdcc,
+        columns,
+        headers,
+        found,
+        where,
+        fmt,
+        errors={cell.column for cell in present if cell.data_type == "e"},
+    )
+    for write in decided.writes:
+        cell = _writable(sheet, row, write.column)
+        cell.value = write.value
+        if isinstance(write.value, dt.date):
             cell.number_format = dates
-        filled += 1
-    return GenericLine(tdcc, product, filled, tuple(reasons), tuple(overwritten))
+    return decided.line
 
 
 def _later_strike(stored: Stored) -> dt.date | None:
@@ -414,14 +464,14 @@ def _writable(sheet: Worksheet, row: int, column: int) -> Cell:
     return cell
 
 
-def _text(value: Any) -> str:
+def cell_text(value: Any) -> str:
     """格子 → 文字（TDCC、商品種類）；整數的浮點數不帶小數，空白是空字串。"""
     if isinstance(value, float) and value.is_integer():
         value = int(value)
     return "" if value is None else str(value).strip()
 
 
-def _shown(value: Any) -> str:
+def shown_value(value: Any) -> str:
     """原因裡的值：空值寫「空白」，日期寫 YYYY-MM-DD，數字不帶多餘的 0。"""
     if value is None:
         return "空白"
