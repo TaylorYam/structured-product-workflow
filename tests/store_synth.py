@@ -11,11 +11,11 @@ import datetime as dt
 from collections.abc import Mapping
 from decimal import Decimal
 
+from order_synth import CONFIG
 from sp_workflow.product_record import PRODUCT_COLUMNS, UnderlyingPrice, columns_of
 from sp_workflow.product_store import CheckTermsState, Lifecycle, PricingState, Stored, _locked_reason
 from sp_workflow.status import CheckTerms, ProductSource
 
-DENOMINATIONS = {"USD": Decimal(10000), "JPY": Decimal(1000000)}  # 幣別 → 單位面額（同 order_synth.CONFIG）
 CALCULATED_AT = dt.datetime(2026, 10, 16, 9, 0, tzinfo=dt.UTC)
 DONE = CheckTermsState(CheckTerms.DONE, "", dt.date(2026, 10, 16), CALCULATED_AT)  # 核對條件算到完成
 
@@ -39,7 +39,7 @@ def stored(
     unknown = set(columns) - set(PRODUCT_COLUMNS)
     if unknown:
         raise TypeError(f"不是 workflow.product 的欄：{sorted(unknown)}")
-    values = dict.fromkeys(PRODUCT_COLUMNS) if fields is None else columns_of(fields, None, DENOMINATIONS)
+    values = dict.fromkeys(PRODUCT_COLUMNS) if fields is None else columns_of(fields, None, CONFIG.denominations)
     values.update(columns)
     return Stored(
         tdcc=tdcc,

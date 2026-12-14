@@ -7,7 +7,6 @@ import tkinter as tk
 from decimal import Decimal
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
-from types import SimpleNamespace
 
 import pytest
 
@@ -27,6 +26,7 @@ from sp_workflow.tabs.editor import DIFFERENT_BG, PROBLEM_BG
 from sp_workflow.tabs.manual import AutocallForm, ManualCheckForm, autocall_text, correction_text
 from sp_workflow.trade_rows import CANCEL_NOTE, UNMATCHED_NOTE, TradeRowsDraft
 from sp_workflow.window_actions import AutocallResult, Checked, ManualCheckResult, Observation, Opened
+from store_synth import stored
 from window_synth import HeldBackground, new_window, started, type_into
 
 A_TDCC, B_TDCC, NEW_TDCC = "029199990001", "029199990002", "029199990003"
@@ -709,9 +709,9 @@ JAN, APR = dt.date(2027, 1, 15), dt.date(2027, 4, 15)
 
 
 def opened_locked(window: PanelWindow, autocall: dict[int, dt.date | None]):
-    """打開一檔已鎖住的商品，資料庫的比價日是 `autocall`（更正只用到 `Stored` 的 TDCC 與比價日）。"""
+    """打開一檔已鎖住的商品，資料庫的比價日是 `autocall`（共用 builder 的 `Stored`；更正只用到 TDCC 與比價日）。"""
     editor = opened(window, maintenance_draft(OrderReview.LOCKED))
-    window.manual.stored = SimpleNamespace(tdcc=A_TDCC, autocall=autocall)
+    window.manual.stored = stored(A_TDCC, autocall=autocall)
     return editor
 
 

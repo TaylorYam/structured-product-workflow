@@ -139,7 +139,7 @@ def summary_book(
         _summary_cells(s, trades.get(s.tdcc, ())) | ({"新加坡註記": singapore[s.tdcc]} if s.tdcc in singapore else {})
         for s in products
     ]
-    book = _summary_book(columns, [[cells.get(column) for column in columns] for cells in rows])
+    book = _styled_table(columns, [[cells.get(column) for column in columns] for cells in rows])
     add_analysis_sheets(book, groups)
     return book
 
@@ -181,7 +181,8 @@ def _slash_date(day: dt.date) -> str:
     return f"{day.year}/{day.month}/{day.day}"
 
 
-def _summary_book(columns: Sequence[str], rows: Sequence[Sequence[object]]) -> openpyxl.Workbook:
+def _styled_table(columns: Sequence[str], rows: Sequence[Sequence[object]]) -> openpyxl.Workbook:
+    """總表一張工作表：寫值、欄寬、表頭底色與字型、凍結窗格與 Excel 表格（分析分頁由 `summary_book` 再加）。"""
     values = [[DASH if value is None else excel_value(value) for value in row] for row in rows]
     widths = [_width(name) for name in columns]
     for row in values:

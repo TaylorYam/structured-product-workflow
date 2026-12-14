@@ -138,18 +138,17 @@ def unlocked(
     locked_at: dt.datetime | None = None,
     autocall: dict[int, dt.date | None] | None = None,
 ) -> Stored:
-    """`ready` 之後資料庫裡的這檔（不連資料庫）：起單資料匯入（`changes` 改畫面的值）、核對條件完成、還沒鎖住；
-    VWAP 的標的還沒有價格。`locked_at`、`autocall` 給鎖住之後的樣子。"""
+    """`ready` 之後資料庫裡的這檔（不連資料庫）：起單資料匯入（`changes` 改畫面的值）、核對條件完成、還沒鎖住
+    （期初價格收盤價，VWAP 的檢查在資料庫測試）。`locked_at`、`autocall` 給鎖住之後的樣子。"""
     values = {**VALUES, "Upfront / NotePrice (%)": Decimal("97.85"), **(changes or {})}
-    vwap = values["期初價格"] == "VWAP"
-    prices = tuple(UnderlyingPrice(p.seq, p.code) for p in PRICES) if vwap else PRICES
     return stored(
-        A, fields=values, issuer="Barclays", check=check, prices=prices, locked_at=locked_at, autocall=autocall
+        A, fields=values, issuer="Barclays", check=check, prices=PRICES, locked_at=locked_at, autocall=autocall
     )
 
 
 def written(autocall: tuple[dt.date | None, ...]) -> dict[int, dt.date | None]:
-    """`confirm` 寫進去的比價日：照期別放，沒用到的期別寫空白（資料庫的寫法由 `test_manual_check_writes_...` 確認）。"""
+    """`confirm` 寫進去的比價日：照期別放，沒用到的期別寫空白（資料庫的寫法由 `test_manual_check_writes_…` 與
+    `test_the_window_action_locks_then_prices_everything` 確認，後者含「-」佔住的期別）。"""
     return {slot: day for slot, day in enumerate((*autocall, *([None] * (12 - len(autocall)))), 1)}
 
 
@@ -228,14 +227,18 @@ def test_vwap_products_need_initial_prices_and_derive_the_others(pg, tmp_path) -
 
 @pytest.mark.db
 def test_the_window_action_locks_then_prices_everything(pg, pg_settings, tmp_path) -> None:
+    """比價日照期別放（#648）：「-」佔住的期別寫空白，不會去掉「-」再依序往前放。"""
     ready(pg, tmp_path)
 
-    result = manual_check(pg_settings, entry(), CONFIG)
+    result = manual_check(pg_settings, entry(autocall=(MONTHLY[0], None, None, None, None, FINAL)), CONFIG)
 
     assert result.receipt.tdcc == A and result.observation.receipt is not None
     assert [r.tdcc for r in result.observation.receipt.results] == [A]
     stored = read(pg, A)
     assert stored is not None and stored.locked_at is not None
+    assert autocall_rows(pg) == [(1, MONTHLY[0]), *((n, None) for n in range(2, 6)), (6, FINAL)] + [
+        (n, None) for n in range(7, 13)
+    ], "第 1、6 格有值，其餘空白"
 
 
 @pytest.mark.db
