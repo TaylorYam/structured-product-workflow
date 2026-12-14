@@ -1,5 +1,5 @@
 """備援的寄信草稿（#617、ADR 0035）：不連資料庫，商品資料讀核對結果檔「回填後」，FC 讀核對結果檔同一個批次資料夾
-裡存下來的交易明細（#683），信箱讀備援檔，風險等級的波動率讀價格檔資料夾裡交易日那一份（#682）。
+裡存下來的交易明細（#683），信箱讀備援檔，風險等級的波動率讀價格檔資料夾裡交易日之後第一份（#708，同進場價）。
 
 - 寄信條件、收件人與副本規則、範本填值、結果清單和正式視窗同一份（`mail_drafts.draft_from`），草稿用假的建立器。
 - 信箱分頁沒有固定副本、FC 名字對不到、核對結果檔沒有這檔時，原因寫進結果清單，其他檔照常。
@@ -48,6 +48,8 @@ PEOPLE = [  # 同 db_synth.seed_mailbox：Amy、Ben 是 FC，Pat 是 PM、固定
 ]
 RATINGS = [rating(issuer="BARC"), rating(issuer="SG")]  # 029、037 開頭的上手都有評等，風險等級算得出來
 TRADE_DAY = dt.date(2026, 10, 15)  # db_synth 交易列的交易日
+NEXT_FILE_DAY = dt.date(2026, 10, 16)  # 交易日之後第一份價格檔（昨日價格日期是交易日）
+CODES = ("AAA UW", "BBB UN")  # 合成價格檔裡的代碼
 
 
 class FakeDrafter:
@@ -127,11 +129,13 @@ def out(tmp_path: Path) -> Path:
 
 
 def prices_of(backup: Path) -> Path:
-    """備援檔旁邊的價格檔資料夾；還沒有時寫一份交易日的合成價格檔（AAA UW、BBB UN 的 200日波動率 31.5）。"""
+    """備援檔旁邊的價格檔資料夾；還沒有時寫交易日那份與下一份合成價格檔（AAA UW、BBB UN）。風險等級讀下一份
+    （#708：交易日之後第一份，200日波動率 31.5）；交易日那份的波動率故意不同，讀錯那份時等級會不一樣。"""
     folder = backup.parent / "價格檔"
     if not folder.exists():
-        lines = [price_synth.line(code, last=TRADE_DAY - dt.timedelta(days=1)) for code in ("AAA UW", "BBB UN")]
-        price_synth.write_prices(folder, TRADE_DAY, lines)
+        before = TRADE_DAY - dt.timedelta(days=1)
+        price_synth.write_prices(folder, TRADE_DAY, [price_synth.line(c, last=before, vol=90.0) for c in CODES])
+        price_synth.write_prices(folder, NEXT_FILE_DAY, [price_synth.line(c, last=TRADE_DAY) for c in CODES])
     return folder
 
 
@@ -179,7 +183,8 @@ def test_drafts_read_the_result_file_and_the_backup(tmp_path: Path, root: Path, 
     assert values[(5, 10)] == "Daily Memory" and values[(5, 13)] == 98.5 and values[(5, 15)] == "EKI"
     book, prices = read_backup(backup), PriceFolder(prices_of(backup))
     level = risk_of(A, draft.template_product, TRADE_DAY, prices, book.ratings, load_import_config(PATHS))
-    assert level.level and draft.risk_level == level.level, "風險等級用核對時同一個算法重算（交易日那份價格檔）"
+    assert level.detail is not None and level.detail.average_volatility == Decimal("31.50"), level.reason
+    assert draft.risk_level == level.level, "風險等級用核對時同一個算法重算（交易日之後第一份價格檔，#708）"
     assert receipt.last_import is None
     sources = dict(source_sheet(receipt))
     assert (sources["備援檔"], sources["核對結果檔"]) == ("備援檔.xlsx", "核對結果.xlsx")

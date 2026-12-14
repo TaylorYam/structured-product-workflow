@@ -4,7 +4,8 @@
   核對通過後「5 放回」是「已在」。
 - 備援放回了 `_待確認` 那一檔：正式流程照「重新核對上手修正版」處理（有修正版用修正版、排除舊版；還沒有就沿用同一版）。
 - 備援與正式兩次核對同一批 PDF：核對結果檔「回填後」的值（ISIN、發行日、比價日、明日開盤價與 VWAP 的價格）相同；
-  風險等級的波動率兩邊都取交易日那一份（#682），算出的等級相同（`db` 測試）。
+  風險等級的波動率：備援取交易日之後第一份價格檔（#708，同進場價），正式取交易日那一份，兩邊差一天；
+  落在級距邊界時等級可能不同，以重跑的結果為準（`db` 測試）。
 
 準備與放回不看條件來源，前兩個情況的正式核對沿用備援檔算出的條件（同一組資料在資料庫與備援檔排出的列逐欄相同，
 見 test_backup_source 的 `db` 測試）；第三個情況正式核對讀資料庫。資料全部虛構（barc_synth、backup_synth、price_synth）。
@@ -329,10 +330,10 @@ def volatile(rows: list[tuple], volatility: float) -> list[tuple]:
 
 
 @pytest.mark.db
-def test_backup_and_rerun_take_the_risk_level_from_the_same_trade_date_volatility(pg, tmp_path) -> None:
-    """#682：備援與正式的波動率都取交易日那一份。交易日那天的 200 日波動率低很多（隔天那份照常）時，兩邊都算出 RR3，
-    說明書寫 RR4，兩次核對都顯示同一句「風險等級對不起來」。以前備援用隔天那份算出 RR4、正式算出 RR3（ADR 0035
-    已知差一天），這個差異已經消失。"""
+def test_backup_takes_the_volatility_from_the_entry_price_file_and_the_rerun_from_the_trade_date(pg, tmp_path) -> None:
+    """#708：備援的波動率和進場價同一份（交易日之後第一份），正式取交易日那一份（ADR 0035 已知差一天）。交易日那天的
+    200 日波動率低很多（隔天那份照常）時，正式算出 RR3、說明書寫 RR4，重跑顯示「風險等級對不起來」；備援用隔天
+    那份算出 RR4，沒有這句。以使用者回來重跑的結果為準。"""
     s = spec(underlyings=spec().underlyings[:1])  # 一檔標的：總分 3.26 + 波動度分 / 10，落在 RR3／RR4 邊界附近
     lines, trades, prices = [order_line(s)], [trade_line(s.product_code)], bbg_lines(s)
     root = tmp_path / "FCN"
@@ -353,9 +354,10 @@ def test_backup_and_rerun_take_the_risk_level_from_the_same_trade_date_volatilit
     )
     rerun = run_day(root, tmp_path, "正式", [s.product_code], database_source(pg), now=RERUN_AT)
 
-    for day in (backup, rerun):
+    for day, flagged in ((backup, False), (rerun, True)):
         items = {i.term_sheet.name: i for i in day.outcome.items}
         for kind, document in (("TS", "說明書"), ("IIS", "投資人須知")):
             item = items[f"{s.product_code}_{kind}.pdf"]
-            assert item.category != Category.PASSED
-            assert f"風險等級對不起來：參考條件表 RR3／{document} RR4" in item.problem_messages, item.problem_messages
+            message = f"風險等級對不起來：參考條件表 RR3／{document} RR4"
+            assert (message in item.problem_messages) is flagged, item.problem_messages
+            assert not any("風險等級" in m for m in item.problem_messages) or flagged, item.problem_messages

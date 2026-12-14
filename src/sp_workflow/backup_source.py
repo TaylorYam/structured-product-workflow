@@ -22,9 +22,10 @@
    每一列都核對過日期，所以價格當成「Strike date 的下一天」那份股價檔交給 `calculate`：假日表檢查照舊（Strike date
    要是那個市場的交易日），中間的營業日不用再推。找不到檔、日期不符、缺代碼、值衝突、價格空白時不算、寫出原因
    （點名 UL_n、代碼、哪一份檔）。
-3. 風險等級：`risk_level.assess`，波動率取檔名等於交易日的那一份價格檔的 200日波動率（同資料庫：交易日早上取價那份，
-   #682 起備援與資料庫用同一份），評等取備援檔的評等分頁，ETF 清單只看設定檔（`risk_level.config_etfs`：備用清單＋
-   補充 ETF）。
+3. 風險等級：`risk_level.assess`，波動率和進場價用同一份價格檔（#708，使用者 2026-12-14 定案）：交易日之後第一份
+   存在的價格檔的 200日波動率（裡面是交易日的收盤價與波動率；收盤價、開盤價進場時就是取進場價那一份，明日開盤價
+   就是 Strike date 那一份）。和資料庫的正式算法（取價日＝交易日那一份）差一天，以使用者回來重跑的結果為準。
+   評等取備援檔的評等分頁，ETF 清單只看設定檔（`risk_level.config_etfs`：備用清單＋補充 ETF）。
 4. 排列：同一個 `check_source.condition_row`（評等欄同一個 `RatingColumns`）、同一個 `Table.of`。
    風險等級待算的那幾檔，原因寫進條件來源的補充說明（`ConditionSource.notes`，#615），核對頁與 `fcn-batch` 照原樣顯示：
    備援核對沒有進度、人工維護畫面可以查原因。
@@ -73,7 +74,7 @@ from sp_workflow.generic_workbook import TradeDateSides, agree_trade_dates, back
 from sp_workflow.import_config import ImportConfig, ImportConfigError, load_import_config
 from sp_workflow.order_terms import NEXT_OPEN, NOT_FOUND, OrderRow, describe, is_next_open, orders_from
 from sp_workflow.preparation import LIST_NAME
-from sp_workflow.price_files import LAST_CLOSE, LAST_OPEN, TODAY_OPEN, VOLATILITY, PriceFolder, Unusable, file_name
+from sp_workflow.price_files import LAST_CLOSE, LAST_OPEN, TODAY_OPEN, VOLATILITY, PriceFolder, Unusable
 from sp_workflow.product_record import PRICING_FIELD, STRIKE_FIELD, TRADE_FIELD
 from sp_workflow.product_store import Stored, issuer_code
 from sp_workflow.product_terms import import_columns
@@ -198,6 +199,7 @@ def _pasted_trades(tdcc: str, pasted: Pasted) -> list[dict[str, Any]] | _NoTrade
 
 
 _Prices = tuple[list[dt.date], dict[tuple[dt.date, str], Quote]]
+FILE_AFTER = "波動率要用交易日之後第一份價格檔（同進場價）"  # 找不到那一份時的原因開頭（#708）
 
 
 def _prices(product: ProductTerms, next_open: bool, folder: PriceFolder) -> _Prices | str:
@@ -231,7 +233,7 @@ def _prices(product: ProductTerms, next_open: bool, folder: PriceFolder) -> _Pri
 
 
 def _risk(found: Stored, book: BackupBook, prices: PriceFolder, config: ImportConfig) -> RiskLevel:
-    """風險等級：同一個 `assess`；波動率取交易日那一份價格檔、評等取評等分頁、ETF 只看設定檔（模組說明）。"""
+    """風險等級：同一個 `assess`；波動率取交易日之後第一份價格檔、評等取評等分頁、ETF 只看設定檔（模組說明）。"""
     trade_date = found.columns["trade_date"]
     assert isinstance(trade_date, dt.date)  # import_columns 已擋下空白（必填）
     return risk_of(found.tdcc, found.columns, trade_date, prices, book.ratings, config)
@@ -246,17 +248,18 @@ def risk_of(
     config: ImportConfig,
 ) -> RiskLevel:
     """一檔商品條件的欄（交易日、發行機構、天期、標的）的風險等級（核對與備援的寄信草稿，#617，用同一個）：
-    波動率取檔名等於交易日的那一份價格檔（#682，同資料庫的正式算法），評等取 `ratings`（備援檔的評等分頁）。
+    波動率取交易日之後第一份價格檔（#708：和進場價同一份），評等取 `ratings`（備援檔的評等分頁）。
+    `assess` 把那一份的波動率當成交易日的（取價日只在 `RiskTerms.price_date` 決定，#496）。
     上手代號先看 TDCC 前三碼（`issuer_code`），所以沒有發行機構欄時照樣算得出來。"""
     underlyings = tuple(columns.get(f"underlying_{n}") for n in range(1, 6))
     issuer = issuer_code(tdcc, str(columns.get("issuer") or ""), config)
     terms = RiskTerms(tdcc, issuer, trade_date, columns.get("tenor_months"), underlyings)
     etfs = config_etfs(config)
-    found = prices.file_on(trade_date)
-    if isinstance(found, str):  # 交易日那一份沒有或讀不了：其他缺的照 assess 寫，股價檔那一句換成找不到哪一份
+    found = prices.file_after(trade_date)
+    if isinstance(found, str):  # 交易日之後還沒有或讀不了：其他缺的照 assess 寫，股價檔那一句換成找不到哪一份
         risk = assess(terms, [], {}, ratings, config.index_underlyings, etfs)
         none_before = f"沒有取價日在交易日 {trade_date} 以前（含）的股價檔"
-        return replace(risk, reason=risk.reason.replace(none_before, f"波動率要用交易日那一份價格檔，{found}"))
+        return replace(risk, reason=risk.reason.replace(none_before, f"{FILE_AFTER}，{found}"))
     volatilities: dict[tuple[dt.date, str], Volatility] = {}
     for code in terms.codes:
         if not found.lines.get(code):
@@ -267,13 +270,13 @@ def risk_of(
         else:
             volatilities[(trade_date, code)] = Volatility(value)
     risk = assess(terms, [trade_date], volatilities, ratings, config.index_underlyings, etfs)
-    return replace(risk, reason=_in_file(risk.reason, trade_date))
+    return replace(risk, reason=_in_file(risk.reason, trade_date, found.name))
 
 
-def _in_file(reason: str, day: dt.date) -> str:
-    """`assess` 的原因把「股價檔（取價日 …）」換成那一份價格檔的檔名；備援只看交易日那一份，不往後找。"""
+def _in_file(reason: str, day: dt.date, name: str) -> str:
+    """`assess` 的原因把「股價檔（取價日 交易日）」換成讀的那一份價格檔的檔名；備援只看那一份，不再往後找。"""
     reason = reason.replace("，交易日之後也還沒有一份所有標的都有的股價檔", "")
-    return reason.replace(f"股價檔（取價日 {day}）", f"價格檔 {file_name(day)} ")
+    return reason.replace(f"股價檔（取價日 {day}）", f"價格檔 {name} ")
 
 
 class BackupSource:
