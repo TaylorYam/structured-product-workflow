@@ -5,28 +5,19 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
-from ..investor_sheet import read_iis
-from ..schema import CheckResult, Item
-from . import sg_iis
-from .iis import NO_TERM_SHEET, IisIssuerContext, ts_unavailable
-from .kit import Check
+from ..schema import CheckResult
+from . import iis, sg_iis
+from .iis import IisIssuerContext
 
 
-def vs_term_sheet(ctx: IisIssuerContext, rid: str, field: str, name: str, show=lambda v: v) -> CheckResult:
-    """投資人須知欄位 `field` = 同商品說明書同名欄位（`show` 轉成顯示值）；說明書讀不到時轉人工覆核。"""
-    pf = read_iis(ctx.sheet, field)
-    check = Check(rid, field, Item.term_sheet(name), ctx.document).needs(pf)
-    if (problem := check.blocked) is not None:
-        return problem
-    if ctx.term_sheet is None:
-        return ts_unavailable(rid, field, name, NO_TERM_SHEET, show(pf.value), document=ctx.document)
-    src = ctx.term_sheet.f(field)
-    if not src.ok:
-        why = f"同商品說明書讀不到「{name}」，無法比對"
-        return ts_unavailable(rid, field, name, why, show(pf.value), document=ctx.document)
-    return check.compare(show(src.value), show(pf.value), message="須等於說明書第 8 項")
+def vs_article8(
+    ctx: IisIssuerContext, rid: str, field: str, name: str, show: Callable[[Any], Any] = lambda v: v
+) -> CheckResult:
+    """投資人須知欄位 `field` = 同商品說明書第 8 項同名欄位（`show` 轉成顯示值；SG BEN、Snowball 投資人須知也用）。"""
+    return iis.vs_term_sheet(ctx, rid, field, name, show=show, message="須等於說明書第 8 項")
 
 
 def _ranges(value: Any) -> str:
@@ -36,8 +27,8 @@ def _ranges(value: Any) -> str:
 
 def run_all(ctx: IisIssuerContext) -> list[CheckResult]:
     return [
-        vs_term_sheet(ctx, "iis.coupon_pa_term_sheet", "coupon_pa_pct", "年配息率 %"),
-        vs_term_sheet(ctx, "iis.guaranteed_periods", "guaranteed_periods", "配息公式保證期數"),
-        vs_term_sheet(ctx, "iis.guaranteed_periods", "accrual_ranges", "區間累積配息期別範圍", _ranges),
+        vs_article8(ctx, "iis.coupon_pa_term_sheet", "coupon_pa_pct", "年配息率 %"),
+        vs_article8(ctx, "iis.guaranteed_periods", "guaranteed_periods", "配息公式保證期數"),
+        vs_article8(ctx, "iis.guaranteed_periods", "accrual_ranges", "區間累積配息期別範圍", _ranges),
         *sg_iis.run_all(ctx),
     ]

@@ -179,7 +179,7 @@
 |---|---|
 | 範本辨識與讀出 | `parsers/sg_snowball.py`、`parsers/sg_snowball_iis.py`：沿用 `parsers/sg.py`、`sg_iis.py` 的骨架與 `read`，覆寫第 8 項（公式、紅利、自動提前出場價表）、第 12 項 (8) 日期表、第 14 項、價格表（沒有自動提前出場價欄）、第 15 項四個情境；每期 KO% 與降幅用共用的 `parsers/stepdown.py`；投資人須知改讀第一列、相關機構第 4 點與收益分配事項 |
 | 上手註冊 | `issuers.py` 登記 `SG_SNOWBALL`（`products=frozenset({SNOWBALL})`），順序 `SG_DACN, SG_BEN, SG_SNOWBALL, SG` |
-| 規則 | `rules/sg_snowball.py`（§3.1 型態、§3.3、§3.5、§3.6；其餘沿用 `rules/sg.py` 與 `rules/ben.py` 的固定寫法、紅利出處檢查）、`rules/sg_snowball_iis.py`（§3.7；說明書比對沿用 `rules/sg_dacn_iis.vs_term_sheet`） |
+| 規則 | `rules/sg_snowball.py`（§3.1 型態、§3.3、§3.5、§3.6；其餘沿用 `rules/sg.py` 與 `rules/ben.py` 的固定寫法、紅利出處檢查）、`rules/sg_snowball_iis.py`（§3.7；說明書比對沿用 `rules/sg_dacn_iis.vs_article8`（共用的 `rules/iis.vs_term_sheet`）） |
 | 共用規則 | `rules/reference.py` 的 `field.ko_step_pct`：Snowball 的 KO降幅(%) 空白、`-` 或 0 視為不降（§3.2；CA Snowball 共用同一段，#670 起 Snowball_Stepdown 也一樣，`ProductRule.ko_step_zero_ok`）；`rules/review_standard.py`：固定警語少一個 `*`、保證機構英文名稱重音字母（#670） |
 | 設定 | `[auto_check_products]` 加 `Snowball = ["SG"]`；審查標準 `[issuer.sg.product_names.Snowball]`（版本 +1） |
 | 測試 | 合成 PDF（`tests/checker/sg_synth.py` 的 `SnowballSpec`）；§7 的反例；註冊表測試（家族順序、家族標記）；本機真實樣本辨識與讀取測試（`test_real_sg_snowball.py`，環境變數 `FCN_SNOWBALL_DIR` 指向本機樣本，不進 repo） |

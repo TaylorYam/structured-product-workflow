@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from ..investor_sheet import read_iis
 from ..schema import CheckResult, Item
-from .iis import NO_TERM_SHEET, IisIssuerContext, ts_unavailable
+from .iis import IisIssuerContext, vs_term_sheet
 from .kit import Check
 from .ms_iis import redemption_start
 
@@ -20,18 +20,14 @@ def _yes_no(v: bool) -> str:
 
 def has_autocall(ctx: IisIssuerContext) -> CheckResult:
     """有沒有自動提前出場 = 同商品說明書（第 13 項有無自動提前出場界限）；沒有時 KO 觀察方式、Non-Call 不核對。"""
-    rid, name = "iis.has_autocall", "有無自動提前出場"
-    pf = read_iis(ctx.sheet, "has_autocall")
-    check = Check(rid, "has_autocall", Item.term_sheet(name), ctx.document).needs(pf)
-    if (problem := check.blocked) is not None:
-        return problem
-    if ctx.term_sheet is None:
-        return ts_unavailable(rid, "has_autocall", name, NO_TERM_SHEET, _yes_no(pf.value), document=ctx.document)
-    expected = ctx.term_sheet.f("has_autocall")
-    if not expected.ok:
-        why = f"同商品說明書讀不到「{name}」，無法比對"
-        return ts_unavailable(rid, "has_autocall", name, why, _yes_no(pf.value), document=ctx.document)
-    return check.compare(_yes_no(expected.value), _yes_no(pf.value), message="說明書第 13 項有無「自動提前出場界限」")
+    return vs_term_sheet(
+        ctx,
+        "iis.has_autocall",
+        "has_autocall",
+        "有無自動提前出場",
+        show=_yes_no,
+        message="說明書第 13 項有無「自動提前出場界限」",
+    )
 
 
 def memory_wording(ctx: IisIssuerContext) -> CheckResult:

@@ -7,49 +7,28 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import Any
 
 from ..investor_sheet import read_iis
-from ..schema import CheckResult, Item
+from ..schema import CheckResult
 from ..text import squash
-from .iis import NO_TERM_SHEET, IisIssuerContext, ts_unavailable
-from .kit import Check
+from .iis import IisIssuerContext, vs_term_sheet
 
 
-def vs_term_sheet(
-    ctx: IisIssuerContext,
-    rid: str,
-    field: str,
-    name: str,
-    expected_of: Callable[[Any], Any],
-    ts_field: str,
-    *,
-    normalize: Callable[[Any], Any] = lambda v: v,
-    tolerance: str | None = None,
-    message: str = "",
-) -> CheckResult:
-    """投資人須知欄位 `field` = 同商品說明書 `ts_field` 讀出值經 `expected_of` 取出的值；說明書讀不到時轉人工覆核。"""
-    pf = read_iis(ctx.sheet, field)
-    check = Check(rid, field, Item.term_sheet(name), ctx.document).needs(pf)
-    if (problem := check.blocked) is not None:
-        return problem
-    if ctx.term_sheet is None:
-        return ts_unavailable(rid, field, name, NO_TERM_SHEET, pf.value, document=ctx.document)
-    src = ctx.term_sheet.f(ts_field)
-    expected = expected_of(src.value) if src.ok else None
-    if expected is None:
-        why = f"同商品說明書讀不到「{name}」，無法比對"
-        return ts_unavailable(rid, field, name, why, pf.value, document=ctx.document)
-    return check.compare(
-        expected, pf.value, ok=normalize(expected) == normalize(pf.value), tolerance=tolerance, message=message
-    )
+def as_is(value: Any) -> Any:
+    """說明書讀出的值照用（`vs_term_sheet` 的 `expect`）：讀到但值是 None 也算讀不到，轉人工覆核。"""
+    return value
 
 
 def coupon(ctx: IisIssuerContext) -> CheckResult:
     """收益分配事項每期配息率 = 說明書第 7 項（B16；= 年利率 ÷ 12 另由共用規則核對）。"""
     return vs_term_sheet(
-        ctx, "iis.coupon_per_period", "coupon_per_period_pct", "每期配息率 %", lambda v: v, "coupon_period_pct"
+        ctx,
+        "iis.coupon_per_period",
+        "coupon_per_period_pct",
+        "每期配息率 %",
+        source="coupon_period_pct",
+        expect=as_is,
     )
 
 
@@ -64,8 +43,8 @@ def ko_start(ctx: IisIssuerContext) -> list[CheckResult]:
             "iis.ko_observation_dates",
             "ko_observation_start",
             "KO 觀察起日",
-            lambda v: v[1] if v[0] == "D" else None,
-            "ko_wording",
+            source="ko_wording",
+            expect=lambda v: v[1] if v[0] == "D" else None,
             message="須等於說明書第 7 項自動提前出場決定日的起日",
         )
     ]
@@ -78,9 +57,9 @@ def underlying_names(ctx: IisIssuerContext) -> CheckResult:
         "iis.underlying_names",
         "underlying_names_en",
         "標的英文名稱",
-        lambda v: list(v[1]),
-        "art8_names",
-        normalize=lambda v: [squash(x) for x in v],
+        source="art8_names",
+        expect=lambda v: list(v[1]),
+        same=lambda v: [squash(x) for x in v],
         tolerance="忽略空白，依標的順序",
     )
 
@@ -93,9 +72,8 @@ def redemption_dates(ctx: IisIssuerContext) -> list[CheckResult]:
             "iis.redemption_start",
             field,
             name,
-            lambda v: v,
-            field,
-            normalize=lambda v: squash(v) if isinstance(v, str) else v,
+            expect=as_is,
+            same=lambda v: squash(v) if isinstance(v, str) else v,
             tolerance="忽略空白後逐字相等",
         )
         for field, name in (

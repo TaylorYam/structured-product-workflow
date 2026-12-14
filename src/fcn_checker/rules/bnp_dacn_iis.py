@@ -8,26 +8,29 @@ from __future__ import annotations
 from ..schema import CheckResult, Item
 from ..schema import CheckStatus as S
 from . import dacn
-from .iis import NO_TERM_SHEET, IisIssuerContext, ts_unavailable
+from .iis import NO_TERM_SHEET, IisIssuerContext, ts_unavailable, vs_term_sheet
 from .kit import Check
 
 
 def coupon_barrier(ctx: IisIssuerContext) -> list[CheckResult]:
-    """標的表定界價格列：% = 說明書配息門檻 %；每檔定界價格 = 說明書第 11 項標的表同檔（同一列順序）。"""
+    """標的表定界價格列：% = 說明書配息門檻 %；每檔定界價格 = 說明書第 11 項標的表同檔（同一列順序）。
+
+    % 走共用的 `iis.vs_term_sheet`；每檔價格是說明書表格同一列的一格，列數與欄位逐列對（讀不到的是那一列），不是單一欄位，
+    所以另寫。"""
     rid = "iis.coupon_barrier"
     pct, rows = ctx.sheet.f("coupon_barrier_pct"), ctx.sheet.f("underlying_prices")
     ts = ctx.term_sheet
-    name = "標的表定界價格 %"
-    out = []
-    check = Check(rid, "coupon_barrier_pct", Item.term_sheet(name), ctx.document).needs(pct)
-    ts_pct = ts.f("coupon_barrier_pct") if ts is not None else None
-    if (problem := check.blocked) is not None:
-        out.append(problem)
-    elif ts_pct is None or not ts_pct.ok:
-        why = NO_TERM_SHEET if ts_pct is None else "同商品說明書讀不到配息門檻，無法比對"
-        out.append(ts_unavailable(rid, "coupon_barrier_pct", name, why, pct.value, document=ctx.document))
-    else:
-        out.append(check.compare(ts_pct.value, pct.value, message="須等於同商品說明書標的表的定界價格 %"))
+    out = [
+        vs_term_sheet(
+            ctx,
+            rid,
+            "coupon_barrier_pct",
+            "標的表定界價格 %",
+            pf=pct,
+            unreadable="同商品說明書讀不到配息門檻，無法比對",
+            message="須等於同商品說明書標的表的定界價格 %",
+        )
+    ]
     whole = Check(rid, "coupon_barrier_prices", Item.term_sheet("標的表定界價格"), ctx.document).needs(rows)
     if (problem := whole.blocked) is not None:
         return [*out, problem]

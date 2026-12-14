@@ -9,7 +9,7 @@ from __future__ import annotations
 from ..investor_sheet import read_iis
 from ..schema import CheckResult, Item
 from ..text import squash
-from .iis import NO_TERM_SHEET, IisIssuerContext, ts_unavailable
+from .iis import IisIssuerContext, vs_term_sheet
 from .kit import Check
 from .ms import product_type_for
 
@@ -17,19 +17,7 @@ from .ms import product_type_for
 def redemption_start(ctx: IisIssuerContext) -> CheckResult:
     """開始受理贖回日期 = 同商品說明書第四章開始受理贖回日期（說明書另由共用規則核對 = 發行日的次一臺北營業日，
     rules/redemption.py）。"""
-    rid, name = "iis.redemption_start", "開始受理贖回日期"
-    pf = read_iis(ctx.sheet, "redemption_start")
-    check = Check(rid, "redemption_start", Item.term_sheet(name), ctx.document).needs(pf)
-    if (problem := check.blocked) is not None:
-        return problem
-    if ctx.term_sheet is None:
-        return ts_unavailable(rid, "redemption_start", name, NO_TERM_SHEET, pf.value, document=ctx.document)
-    expected = ctx.term_sheet.f("redemption_start")
-    if not expected.ok:
-        return ts_unavailable(
-            rid, "redemption_start", name, f"同商品說明書讀不到「{name}」，無法比對", pf.value, document=ctx.document
-        )
-    return check.compare(expected.value, pf.value)
+    return vs_term_sheet(ctx, "iis.redemption_start", "redemption_start", "開始受理贖回日期")
 
 
 def product_type(ctx: IisIssuerContext) -> CheckResult:

@@ -9,7 +9,7 @@ from ..parsers import dbs_dacn
 from ..schema import CheckResult, Item
 from ..schema import CheckStatus as S
 from . import dacn, dbs_iis
-from .iis import NO_TERM_SHEET, IisIssuerContext, ts_unavailable
+from .iis import IisIssuerContext, vs_term_sheet
 from .kit import Check
 
 
@@ -17,17 +17,17 @@ def coupon_barrier(ctx: IisIssuerContext) -> list[CheckResult]:
     """價格表區間下限價格：表頭 % = 說明書配息門檻；每列 = 期初價格 × %（half-up 4 位）；區間上限每列 `不適用`。"""
     rid = "iis.coupon_barrier"
     pct, rows, upper = (ctx.sheet.f(x) for x in ("coupon_barrier_pct", "underlying_prices", "range_upper"))
-    out = []
-    name = "價格表區間下限價格 %（配息門檻）"
-    check = Check(rid, "coupon_barrier_pct", Item.term_sheet(name), ctx.document).needs(pct)
-    ts = ctx.term_sheet.f("coupon_barrier_pct") if ctx.term_sheet is not None else None
-    if (problem := check.blocked) is not None:
-        out.append(problem)
-    elif ts is None or not ts.ok:
-        why = NO_TERM_SHEET if ts is None else "同商品說明書讀不到配息門檻，無法比對"
-        out.append(ts_unavailable(rid, "coupon_barrier_pct", name, why, pct.value, document=ctx.document))
-    else:
-        out.append(check.compare(ts.value, pct.value, message="須等於說明書表1 區間下限價格的 %"))
+    out = [
+        vs_term_sheet(
+            ctx,
+            rid,
+            "coupon_barrier_pct",
+            "價格表區間下限價格 %（配息門檻）",
+            pf=pct,
+            unreadable="同商品說明書讀不到配息門檻，無法比對",
+            message="須等於說明書表1 區間下限價格的 %",
+        )
+    ]
     if pct.ok:
         whole = Check(rid, "coupon_barrier_prices", Item.expected("價格表區間下限價格"), ctx.document).needs(rows)
         if (problem := whole.blocked) is not None:

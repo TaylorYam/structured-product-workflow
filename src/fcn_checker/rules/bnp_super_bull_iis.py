@@ -17,7 +17,9 @@ def exit_bonus(ctx: IisIssuerContext) -> CheckResult:
 
 
 def observation_interval(ctx: IisIssuerContext) -> CheckResult:
-    """「每N 個月一次」的 N = 說明書日期表的每個間隔（發行日 → 第 1 個評價日、相鄰評價日）；不符轉人工覆核（#309 決策）。"""
+    """「每N 個月一次」的 N = 說明書日期表的每個間隔（發行日 → 第 1 個評價日、相鄰評價日）；不符轉人工覆核（#309 決策）。
+
+    不符是轉人工覆核而不是不一致、訊息要列出說明書的月數，所以不走 `iis.vs_term_sheet`。"""
     rid, name = "iis.observation_interval", "評價日間隔"
     pf = ctx.sheet.f("observation_interval")
     check = Check(rid, "observation_interval", Item.term_sheet(name), ctx.document).needs(pf)
