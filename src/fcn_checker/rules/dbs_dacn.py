@@ -16,25 +16,6 @@ from .kit import IssuerContext
 
 ISSUER = dbs.ISSUER
 REFERENCE_FIELDS = dbs.REFERENCE_FIELDS
-NOT_COVERED = [
-    *(x for x in dbs.NOT_COVERED if x["rule_id"] not in ("doc.template_variants", "doc.scenario_calculations")),
-    {
-        "rule_id": "doc.accrual_calculations",
-        "description": "區間累計配息的累積日數、總日數、各期利率與利息金額不核對（只核對定義的固定寫法；干擾日的計數方式"
-        "不解讀；ADR 0030）；到期贖回「區間下限價格」「區間上限價格」定義句不核對（表1 已核對）",
-    },
-    {
-        "rule_id": "doc.scenario_calculations",
-        "description": "情境分析只核對基本假設、情境價格表（含區間下限欄）、情境一出場期、情境二年化報酬率、情境種類與"
-        "「於第a~b個觀察期間」範圍，以及重複寫出的最大利率值、k、情境三（較差情況）期初價格與表現最差標的價格、金額旁的"
-        "幣別；利息金額、股數、零股金額、報酬率（含於到期較佳情況的年化報酬率）、假設匯率、「20」「10」的假設日數不核對",
-    },
-    {
-        "rule_id": "doc.template_variants",
-        "description": "依規則推得、待樣本驗證（轉人工覆核）：非美元或 Quanto、單一標的、保證期數或 Non-Call 不是 1、區間上限"
-        "價格適用；寫法和現行版不同的範本不支援（不看交易日早晚）",
-    },
-]
 TITLES = {  # KI 型態 → 情境二～四應有的標題（依序，範本規格 §4.3）
     "none": (dbs_dacn.BEST, dbs_dacn.WORSE),
     "AM": (dbs_dacn.BEST, dbs_dacn.BETTER, dbs_dacn.WORSE),
@@ -51,16 +32,35 @@ def range_upper(ctx: IssuerContext) -> list[str]:
     )
 
 
-SAMPLED = dacn.Sampled(
-    "DBS DACN 樣本只有美元計價、多標的、保證 1 期、Non-Call 1、無區間上限",
-    (
-        dacn.currency(("USD",), quanto=True),
-        dacn.baskets,
-        dacn.guaranteed((1,)),
-        dacn.non_call((1,)),
+SAMPLED = kit.Sampled(
+    item="DACN 型態",
+    summary="DBS DACN 樣本只有美元計價、多標的、保證 1 期、Non-Call 1、無區間上限",
+    checks=(
+        kit.currency(("USD",), quanto=True),
+        kit.baskets,
+        kit.guaranteed((1,)),
+        kit.non_call((1,)),
         range_upper,
     ),
+    not_covered="依規則推得、待樣本驗證（轉人工覆核）：非美元或 Quanto、單一標的、保證期數或 Non-Call 不是 1、區間上限"
+    "價格適用；寫法和現行版不同的範本不支援（不看交易日早晚）",
 )
+
+NOT_COVERED = [
+    *(x for x in dbs.NOT_COVERED if x["rule_id"] not in ("doc.template_variants", "doc.scenario_calculations")),
+    {
+        "rule_id": "doc.accrual_calculations",
+        "description": "區間累計配息的累積日數、總日數、各期利率與利息金額不核對（只核對定義的固定寫法；干擾日的計數方式"
+        "不解讀；ADR 0030）；到期贖回「區間下限價格」「區間上限價格」定義句不核對（表1 已核對）",
+    },
+    {
+        "rule_id": "doc.scenario_calculations",
+        "description": "情境分析只核對基本假設、情境價格表（含區間下限欄）、情境一出場期、情境二年化報酬率、情境種類與"
+        "「於第a~b個觀察期間」範圍，以及重複寫出的最大利率值、k、情境三（較差情況）期初價格與表現最差標的價格、金額旁的"
+        "幣別；利息金額、股數、零股金額、報酬率（含於到期較佳情況的年化報酬率）、假設匯率、「20」「10」的假設日數不核對",
+    },
+    SAMPLED.entry,
+]
 
 
 def coupon_barrier(ctx: IssuerContext) -> list[CheckResult]:
@@ -133,7 +133,7 @@ def scenario_periods(ctx: IssuerContext) -> list[CheckResult]:
 def run_all(ctx: IssuerContext) -> list[CheckResult]:
     """說明書內部規則：只用讀出結果與審查標準。"""
     return [
-        dacn.template_variant(ctx, SAMPLED),
+        kit.template_variant(ctx, SAMPLED),
         *coupon_barrier(ctx),
         *scenario_periods(ctx),
         *dbs.run_all(ctx),

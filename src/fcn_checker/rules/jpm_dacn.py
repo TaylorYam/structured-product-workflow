@@ -20,26 +20,6 @@ from .kit import Check, IssuerContext
 
 ISSUER = jpm.ISSUER
 REFERENCE_FIELDS = jpm.REFERENCE_FIELDS
-NOT_COVERED = [
-    *(x for x in jpm.NOT_COVERED if x["rule_id"] not in ("doc.scenario_calculations", "doc.template_variants")),
-    {
-        "rule_id": "doc.accrual_calculations",
-        "description": "區間配息的 N1、N2、n 與各期實際配息金額不核對（只核對第 8 項的固定寫法、年利率、配息門檻 = 執行價、"
-        "保證期數與區間配息期別；ADR 0030）",
-    },
-    {
-        "rule_id": "doc.scenario_calculations",
-        "description": "第 15 項情境核對假設價格表 = 第 9 項價格表、假設本金與各情境重複寫出的本金 = 面額、配息算式的年利率、"
-        "情境 (iii) 交割股數算式的執行價 = 第 9 項、金額旁的幣別，並用文件寫的 n/N 驗算各情境配息算式（固定列、區間配息列，"
-        "同 #575）；情境假設的天數 n/N 本身、平均年化報酬率、假設收盤價、適用匯率、交割股數與剩餘金額不核對",
-    },
-    {
-        "rule_id": "doc.template_variants",
-        "description": "依規則推得、待樣本驗證（轉人工覆核）：美元、日圓以外的計價幣別、Quanto、KO 每期觀察、多標的非記憶式、"
-        "KI 每日觀察、5 檔標的、保證期數或 Non-Call 不是 1、日期表不是 D-4 排法；KI 每期觀察（MKI）維持人工（#386）；"
-        "寫法和現行版不同的範本不支援（不看交易日早晚）",
-    },
-]
 GUARANTEED = "coupon_guaranteed_periods"
 PERIODS_RID = "doc.coupon_periods"
 CALC_RID = "doc.scenario_calculations"
@@ -64,22 +44,42 @@ def _date_table(ctx: IssuerContext) -> list[str]:
     return [f"日期表 {table.value['kind']} 排法"] if table.ok and table.value["kind"] != "D-4" else []
 
 
-SAMPLED = dacn.Sampled(
-    "JPM DACN 樣本只有美元、日圓計價、標的報價幣別同計價幣別、KO 每日觀察、多標的記憶式或單一標的、1～4 檔標的、KI 無或到期"
+SAMPLED = kit.Sampled(
+    item="DACN 型態",
+    summary="JPM DACN 樣本只有美元、日圓計價、標的報價幣別同計價幣別、KO 每日觀察、多標的記憶式或單一標的、1～4 檔標的、KI 無或到期"
     "觀察、保證 1 期 = Non-Call 1、日期表 D-4 排法",
-    (
-        dacn.currency(("USD", "JPY"), quanto=True),
-        dacn.ko("ko_observation", memory_only=False),
+    checks=(
+        kit.currency(("USD", "JPY"), quanto=True),
+        kit.ko("ko_observation", memory_only=False),
         _basket_memory,
         _count,
-        # 每期觀察（MKI）沒有樣本，另由 dacn.monthly_ki 維持人工（#386），不寫「待樣本驗證」
-        dacn.ki(("none", "AM", "P")),
-        dacn.guaranteed((1,), field=GUARANTEED),
-        dacn.non_call((1,)),
+        # 每期觀察（MKI）沒有樣本，另由 kit.monthly_ki 維持人工（#386），不寫「待樣本驗證」
+        kit.ki(("none", "AM", "P")),
+        kit.guaranteed((1,), field=GUARANTEED),
+        kit.non_call((1,)),
         _date_table,
     ),
-    manual=(dacn.monthly_ki,),
+    manual=(kit.monthly_ki,),
+    not_covered="依規則推得、待樣本驗證（轉人工覆核）：美元、日圓以外的計價幣別、Quanto、KO 每期觀察、多標的非記憶式、"
+    "KI 每日觀察、5 檔標的、保證期數或 Non-Call 不是 1、日期表不是 D-4 排法；KI 每期觀察（MKI）維持人工（#386）；"
+    "寫法和現行版不同的範本不支援（不看交易日早晚）",
 )
+
+NOT_COVERED = [
+    *(x for x in jpm.NOT_COVERED if x["rule_id"] not in ("doc.scenario_calculations", "doc.template_variants")),
+    {
+        "rule_id": "doc.accrual_calculations",
+        "description": "區間配息的 N1、N2、n 與各期實際配息金額不核對（只核對第 8 項的固定寫法、年利率、配息門檻 = 執行價、"
+        "保證期數與區間配息期別；ADR 0030）",
+    },
+    {
+        "rule_id": "doc.scenario_calculations",
+        "description": "第 15 項情境核對假設價格表 = 第 9 項價格表、假設本金與各情境重複寫出的本金 = 面額、配息算式的年利率、"
+        "情境 (iii) 交割股數算式的執行價 = 第 9 項、金額旁的幣別，並用文件寫的 n/N 驗算各情境配息算式（固定列、區間配息列，"
+        "同 #575）；情境假設的天數 n/N 本身、平均年化報酬率、假設收盤價、適用匯率、交割股數與剩餘金額不核對",
+    },
+    SAMPLED.entry,
+]
 
 
 def _ev(lines: Iterable[Line]) -> list[Evidence]:
@@ -232,7 +232,7 @@ def run_all(ctx: IssuerContext) -> list[CheckResult]:
     """JPM FCN 的說明書內部規則，加上 DACN 專屬規則。"""
     return [
         *jpm.run_all(ctx),
-        dacn.template_variant(ctx, SAMPLED),
+        kit.template_variant(ctx, SAMPLED),
         dacn.guaranteed_periods(ctx, 8, source="配息公式「第1個（第1~g個）配息金額」", field=GUARANTEED),
         *accrual_range(ctx),
         *scenario_periods(ctx),

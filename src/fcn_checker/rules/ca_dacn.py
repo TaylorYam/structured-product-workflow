@@ -23,6 +23,21 @@ ISSUER = ca.ISSUER
 # 本上手規則可讀的參考條件表欄位（ADR 0009）：說明書沒有年利率，月配息率依表上年利率核對（同 MS；CA FCN 規則不讀）
 REFERENCE_FIELDS = ("coupon_pa_pct",)
 Q2 = Decimal("0.01")
+SAMPLED = kit.Sampled(
+    item="DACN 型態",
+    summary="CA DACN 樣本只有美元計價、多標的、KO 每日觀察＋記憶式、KI 無或到期觀察、保證 1 期、Non-Call 1",
+    checks=(
+        kit.currency(("USD",)),
+        kit.baskets,
+        kit.ko("ko_observation"),
+        kit.ki(("none", "AM")),
+        kit.guaranteed((1,), field="coupon_guaranteed_periods"),
+        kit.non_call((1,)),
+    ),
+    not_covered="依規則推得、待樣本驗證（轉人工覆核）：美元以外的幣別、單一標的、KO 每期觀察或非記憶式、KI 每日觀察、"
+    "保證期數或 Non-Call 不是 1；KI 每期觀察（MKI）是 CA 的不支援樣態；寫法和現行版不同的範本不支援（不看交易日早晚）",
+)
+
 NOT_COVERED = [
     *(x for x in ca.NOT_COVERED if x["rule_id"] not in ("doc.scenario_calculations", "doc.template_variants")),
     {
@@ -35,23 +50,8 @@ NOT_COVERED = [
         "description": "第 16 項情境二、三寫的 n、M 本身不核對（固定配息、區間累積配息與累積配息用文件寫的 n/M 驗算）；情境二、三的"
         "平均年化報酬率（依天期換算，不是年利率）、總報酬率、股數、剩餘金額、情境三的執行價與收盤價不核對",
     },
-    {
-        "rule_id": "doc.template_variants",
-        "description": "依規則推得、待樣本驗證（轉人工覆核）：美元以外的幣別、單一標的、KO 每期觀察或非記憶式、KI 每日觀察、"
-        "保證期數或 Non-Call 不是 1；KI 每期觀察（MKI）是 CA 的不支援樣態；寫法和現行版不同的範本不支援（不看交易日早晚）",
-    },
+    SAMPLED.entry,
 ]
-SAMPLED = dacn.Sampled(
-    "CA DACN 樣本只有美元計價、多標的、KO 每日觀察＋記憶式、KI 無或到期觀察、保證 1 期、Non-Call 1",
-    (
-        dacn.currency(("USD",)),
-        dacn.baskets,
-        dacn.ko("ko_observation"),
-        dacn.ki(("none", "AM")),
-        dacn.guaranteed((1,), field="coupon_guaranteed_periods"),
-        dacn.non_call((1,)),
-    ),
-)
 CALC_RID = "doc.scenario_calculations"
 
 
@@ -187,7 +187,7 @@ def scenario_calculations(ctx: IssuerContext) -> list[CheckResult]:
 
 def run_all(ctx: IssuerContext) -> list[CheckResult]:
     return [
-        dacn.template_variant(ctx, SAMPLED),
+        kit.template_variant(ctx, SAMPLED),
         dacn.guaranteed_periods(
             ctx,
             9,

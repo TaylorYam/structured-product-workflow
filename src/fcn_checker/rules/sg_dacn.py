@@ -15,6 +15,20 @@ from .kit import IssuerContext
 
 ISSUER = sg.ISSUER
 REFERENCE_FIELDS = sg.REFERENCE_FIELDS
+SAMPLED = kit.Sampled(
+    item="DACN 型態",
+    summary="SG DACN 樣本只有 KO 每日觀察＋記憶式、多標的、無 KI 或到期觀察、美元或日圓、保證 1 或 2 期",
+    checks=(
+        kit.ko(kind=lambda v: v["type"]),
+        kit.baskets,
+        kit.ki(("none", "AM")),
+        kit.currency(("USD", "JPY")),  # 日圓：OOS 回報包第一份樣本（2026-11-02 使用者決定開放，workflow #426）
+        kit.guaranteed((1, 2)),
+    ),
+    not_covered="依規則推得、待樣本驗證（轉人工覆核）：KO 每期觀察、非記憶式、無自動提前出場、單一標的、KI 每日／每期觀察、"
+    "美元與日圓以外的計價、保證期數不是 1 或 2；寫法和現行版不同的範本不支援（不看交易日早晚）",
+)
+
 NOT_COVERED = [
     *(x for x in sg.NOT_COVERED if x["rule_id"] not in ("doc.template_variants", "doc.scenario_worse_details")),
     {
@@ -26,22 +40,8 @@ NOT_COVERED = [
         "description": "第 15 項各情境的 n(i)／N(i) 假設表、配息金額、計息期中間百分比、累積總配息、贖回金額、總報酬率、"
         "情境三～五的平均年化報酬率與情境四、五的實體交付算式不核對；情境金額旁的幣別仍要核對（Issue #170）",
     },
-    {
-        "rule_id": "doc.template_variants",
-        "description": "依規則推得、待樣本驗證（轉人工覆核）：KO 每期觀察、非記憶式、無自動提前出場、單一標的、KI 每日／每期觀察、"
-        "美元與日圓以外的計價、保證期數不是 1 或 2；寫法和現行版不同的範本不支援（不看交易日早晚）",
-    },
+    SAMPLED.entry,
 ]
-SAMPLED = dacn.Sampled(
-    "SG DACN 樣本只有 KO 每日觀察＋記憶式、多標的、無 KI 或到期觀察、美元或日圓、保證 1 或 2 期",
-    (
-        dacn.ko(kind=lambda v: v["type"]),
-        dacn.baskets,
-        dacn.ki(("none", "AM")),
-        dacn.currency(("USD", "JPY")),  # 日圓：OOS 回報包第一份樣本（2026-11-02 使用者決定開放，workflow #426）
-        dacn.guaranteed((1, 2)),
-    ),
-)
 # 第 15 項情境（範本規格 §4.3）：編號、標題，以及計息期算式（none：沒有；next：第 g+1 期；rest：第 g+1～天期）
 SCENARIOS = (
     ("一", "較佳情況(A)", "none"),
@@ -143,7 +143,7 @@ def scenario_terms(ctx: IssuerContext) -> list[CheckResult]:
 def run_all(ctx: IssuerContext) -> list[CheckResult]:
     """說明書內部規則：只用讀出結果、審查標準與宣告的參考條件表欄位（年利率）。"""
     return [
-        dacn.template_variant(ctx, SAMPLED),
+        kit.template_variant(ctx, SAMPLED),
         dacn.guaranteed_periods(ctx, 8),
         accrual_range(ctx),
         *scenario_terms(ctx),

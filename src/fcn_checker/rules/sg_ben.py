@@ -29,13 +29,32 @@ BARRIER_EQUALS_STRIKE = True
 # 第 15 項情境（範本規格 §3.4）：剛好這三個，依序
 SCENARIOS = (("一", "較佳情況"), ("二", "較差情況"), ("三", "最差情況"))
 
+
+def _barrier(ctx: IssuerContext) -> list[str]:
+    """門檻價 % = 執行價 %（`BARRIER_EQUALS_STRIKE`）。"""
+    barrier, strike = ctx.ts.f("coupon_barrier_pct"), ctx.ts.f("strike_pct")
+    if BARRIER_EQUALS_STRIKE and barrier.value != strike.value:
+        return [f"門檻價 {barrier.value}% 不等於執行價 {strike.value}%"]
+    return []
+
+
+SAMPLED = kit.Sampled(  # 型態（核對規則 §3.1）
+    item="BEN 型態",
+    needs=("underlyings", "currency_zh", "coupon_barrier_pct", "strike_pct"),
+    checks=(
+        kit.underlyings(SAMPLED_UNDERLYINGS),
+        kit.currency(SAMPLED_CURRENCIES, say="計價幣別是{}", squashed=True),
+        _barrier,
+    ),
+    passed="單一標的、門檻價 = 執行價",
+    wording=kit.NO_SAMPLE,
+    not_covered="只支援現行版範本（樣本都是 Digital：最差標的 ≥ 門檻價領面額 ×(100% + 紅利)；寫法不同轉人工覆核、不能放行，"
+    "不看訂價日）；2 檔以上標的、美元與境外人民幣以外的計價、門檻價 % ≠ 執行價 % 轉人工覆核（待樣本驗證）",
+)
+
 NOT_COVERED = [
     *(x for x in sg.NOT_COVERED if x["rule_id"] not in ("doc.template_variants", "doc.scenario_worse_details")),
-    {
-        "rule_id": "doc.template_variants",
-        "description": "只支援現行版範本（樣本都是 Digital：最差標的 ≥ 門檻價領面額 ×(100% + 紅利)；寫法不同轉人工覆核、不能放行，"
-        "不看訂價日）；2 檔以上標的、美元與境外人民幣以外的計價、門檻價 % ≠ 執行價 % 轉人工覆核（待樣本驗證）",
-    },
+    SAMPLED.entry,
     {
         "rule_id": "doc.scenario_calculations",
         "description": "第 15 項情境一的到期贖回金額、總報酬率與平均年化報酬率，情境二、三的數額、應實際交付數、現金交割、持有單位、"
@@ -54,35 +73,6 @@ def _ts(ctx: IssuerContext) -> SgBenTermSheet:
     if not isinstance(ts, SgBenTermSheet):  # 註冊表只把 BEN 讀出結果交給這組規則
         raise TypeError("SG BEN 規則需要 BEN 說明書的讀出結果")
     return ts
-
-
-# ---------------------------------------------------------------- 型態（核對規則 §3.1）
-
-
-def scope(ctx: IssuerContext) -> CheckResult:
-    """沒有樣本的型態轉人工覆核（待樣本驗證）：標的數不在 `SAMPLED_UNDERLYINGS`、承作幣別不在 `SAMPLED_CURRENCIES`、
-    門檻價 % ≠ 執行價 %（`BARRIER_EQUALS_STRIKE`）。"""
-    f = ctx.ts.f
-    uls, cz, barrier, strike = f("underlyings"), f("currency_zh"), f("coupon_barrier_pct"), f("strike_pct")
-    check = kit.doc_check(ctx, "doc.template_variant", "template_variant", "BEN 型態", uls, cz, barrier, strike)
-    if (problem := check.blocked) is not None:
-        return problem
-    issues = []
-    if len(uls.value) not in SAMPLED_UNDERLYINGS:
-        issues.append(f"有 {len(uls.value)} 檔標的")
-    if ctx.std.currency_zh_to_iso.get(squash(cz.value)) not in SAMPLED_CURRENCIES:
-        issues.append(f"計價幣別是{cz.value}")
-    if BARRIER_EQUALS_STRIKE and barrier.value != strike.value:
-        issues.append(f"門檻價 {barrier.value}% 不等於執行價 {strike.value}%")
-    return check.compare(
-        None,
-        None,
-        ok=not issues,
-        fail=S.REVIEW_REQUIRED,
-        reason="template_variant_unverified",
-        message="；".join(issues) or "單一標的、門檻價 = 執行價",
-        fail_message="：沒有樣本，待樣本驗證，請人工核對",
-    )
 
 
 # ---------------------------------------------------------------- 沒有 KO、無 KI、到期公式、紅利（§3.2～§3.3）
@@ -149,7 +139,7 @@ def scenario_terms(ctx: IssuerContext) -> CheckResult:
 def run_all(ctx: IssuerContext) -> list[CheckResult]:
     """說明書內部規則：只用讀出結果與審查標準（不讀參考條件表）。"""
     return [
-        scope(ctx),
+        kit.template_variant(ctx, SAMPLED),
         *sg.document_info(ctx),
         *sg.periods(ctx),
         no_autocall(ctx),

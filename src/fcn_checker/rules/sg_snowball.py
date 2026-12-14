@@ -36,14 +36,38 @@ MONTHS_PER_YEAR = 12
 SCENARIOS = (("一", "較佳情況"), ("二", "中間情況"), ("三", "較差情況"), ("四", "最差情況"))
 Q4 = kit.Q4
 
+
+def _first_ko(ctx: IssuerContext) -> list[str]:
+    ko = ctx.ts.f("ko_pct")
+    return [f"第 1 期 KO% 是 {ko.value}%"] if ko.value != SAMPLED_FIRST_KO else []
+
+
+def _ki(ctx: IssuerContext) -> list[str]:
+    ki = ctx.ts.f("ki_type")
+    return [f"KI 型態是 {ki.value}"] if ki.value != SAMPLED_KI else []
+
+
+SAMPLED = kit.Sampled(  # 型態（核對規則 §3.1）
+    item="Snowball 型態",
+    needs=("underlyings", "currency_zh", "tenor_months", "first_callable_period", "ko_pct", "ki_type"),
+    checks=(
+        kit.underlyings(SAMPLED_UNDERLYINGS),
+        kit.currency(SAMPLED_CURRENCIES, say="計價幣別是{}", squashed=True),
+        kit.tenor(SAMPLED_TENORS),
+        kit.non_call((SAMPLED_FIRST_CALLABLE,), say="第一個可提前出場期是第 {} 期"),
+        _first_ko,
+        _ki,
+    ),
+    passed="美元、12 個月、3 檔、Non-Call 1、第 1 期 KO 100%、KI 到期觀察",
+    wording=kit.NO_SAMPLE,
+    not_covered="只支援現行版範本（樣本 2 份：記憶式、每期觀察、KO% 每期固定往下降、KI 到期觀察；寫法不同或 KO% 不是每期"
+    "固定往下降轉人工覆核、不能放行）；美元以外的計價、12 個月以外的天期、3 檔以外的標的數、Non-Call ≠ 1、第 1 期 KO% ≠ 100%"
+    "轉人工覆核（待樣本驗證）",
+)
+
 NOT_COVERED = [
     *(x for x in sg.NOT_COVERED if x["rule_id"] not in ("doc.template_variants",)),
-    {
-        "rule_id": "doc.template_variants",
-        "description": "只支援現行版範本（樣本 2 份：記憶式、每期觀察、KO% 每期固定往下降、KI 到期觀察；寫法不同或 KO% 不是每期"
-        "固定往下降轉人工覆核、不能放行）；美元以外的計價、12 個月以外的天期、3 檔以外的標的數、Non-Call ≠ 1、第 1 期 KO% ≠ 100%"
-        "轉人工覆核（待樣本驗證）",
-    },
+    SAMPLED.entry,
     {
         "rule_id": "doc.snowball_bonus_amounts",
         "description": "每期累積紅利金額不另外計算（Yam 2026-12-03 決定：紅利只比第 8 項的紅利率文字）；情境的剩餘金額（現金交割）"
@@ -62,41 +86,6 @@ def _ts(ctx: IssuerContext) -> SgSnowballTermSheet:
     if not isinstance(ts, SgSnowballTermSheet):  # 註冊表只把 Snowball 讀出結果交給這組規則
         raise TypeError("SG Snowball 規則需要 Snowball 說明書的讀出結果")
     return ts
-
-
-# ---------------------------------------------------------------- 型態（核對規則 §3.1）
-
-
-def scope(ctx: IssuerContext) -> CheckResult:
-    """沒有樣本的型態轉人工覆核（待樣本驗證）。"""
-    f = ctx.ts.f
-    deps = [f(x) for x in ("underlyings", "currency_zh", "tenor_months", "first_callable_period", "ko_pct", "ki_type")]
-    uls, cz, tenor, k, ko, ki = deps
-    check = kit.doc_check(ctx, "doc.template_variant", "template_variant", "Snowball 型態", *deps)
-    if (problem := check.blocked) is not None:
-        return problem
-    issues = []
-    if len(uls.value) not in SAMPLED_UNDERLYINGS:
-        issues.append(f"有 {len(uls.value)} 檔標的")
-    if ctx.std.currency_zh_to_iso.get(squash(cz.value)) not in SAMPLED_CURRENCIES:
-        issues.append(f"計價幣別是{cz.value}")
-    if tenor.value not in SAMPLED_TENORS:
-        issues.append(f"天期 {tenor.value} 個月")
-    if k.value != SAMPLED_FIRST_CALLABLE:
-        issues.append(f"第一個可提前出場期是第 {k.value} 期")
-    if ko.value != SAMPLED_FIRST_KO:
-        issues.append(f"第 1 期 KO% 是 {ko.value}%")
-    if ki.value != SAMPLED_KI:
-        issues.append(f"KI 型態是 {ki.value}")
-    return check.compare(
-        None,
-        None,
-        ok=not issues,
-        fail=S.REVIEW_REQUIRED,
-        reason="template_variant_unverified",
-        message="；".join(issues) or "美元、12 個月、3 檔、Non-Call 1、第 1 期 KO 100%、KI 到期觀察",
-        fail_message="：沒有樣本，待樣本驗證，請人工核對",
-    )
 
 
 # ---------------------------------------------------------------- 名稱、KI（照 SG FCN，去掉 Snowball 沒有的項目）
@@ -142,7 +131,7 @@ def bonus_formula(ctx: IssuerContext) -> CheckResult:
             f"i/{n}",
             ok=False,
             fail=S.REVIEW_REQUIRED,
-            reason="template_variant_unverified",
+            reason=kit.UNVERIFIED,
             fail_message="：分母不是 12，寫法沒有樣本，請人工核對",
         )
     expected = f"i={k.value}~{periods}"
@@ -523,7 +512,7 @@ def _worse(rid, tag, s, denom, units, total, tenor) -> list[CheckResult]:
 def run_all(ctx: IssuerContext) -> list[CheckResult]:
     """說明書內部規則：只用讀出結果與審查標準（不讀參考條件表）。"""
     return [
-        scope(ctx),
+        kit.template_variant(ctx, SAMPLED),
         *sg.document_info(ctx),
         *sg.periods(ctx),
         *autocall_terms(ctx),

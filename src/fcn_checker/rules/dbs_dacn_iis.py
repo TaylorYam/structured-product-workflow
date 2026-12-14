@@ -8,7 +8,7 @@ from __future__ import annotations
 from ..parsers import dbs_dacn
 from ..schema import CheckResult, Item
 from ..schema import CheckStatus as S
-from . import dacn, dbs_iis
+from . import dacn, dbs_iis, kit
 from .iis import IisIssuerContext, vs_term_sheet
 from .kit import Check
 
@@ -44,7 +44,7 @@ def coupon_barrier(ctx: IisIssuerContext) -> list[CheckResult]:
             "、".join(upper.value),
             ok=all(x == dbs_dacn.NOT_APPLICABLE for x in upper.value),
             fail=S.REVIEW_REQUIRED,
-            reason="template_variant_unverified",
+            reason=kit.UNVERIFIED,
             fail_message="區間上限價格適用的 DACN 沒有樣本，待樣本驗證，請人工核對",
         )
     )

@@ -29,7 +29,7 @@
 | 開放 | `[auto_check_products]` 的 `DACN` 加 `JPM`；沒開放的上手照不支援樣態轉人工 |
 | 範本版本 | 寫法和現行版不同 → 不支援的範本版本（`template.detect`，原因 `template_unsupported`），錯訊列出缺的特徵；不看交易日 |
 | 商品種類一致 | 辨識到的範本商品家族 ≠ Product → 轉人工覆核（共用 `template.product_family`）；Product 空白視為 FCN |
-| 沒有樣本的型態 | 說明書讀出的型態不是「美元或日圓計價、標的報價幣別同計價幣別、KO 每日觀察、多標的記憶式或單一標的、1～4 檔標的、KI 無或到期觀察、保證期數 g = Non-Call = 1、日期表 D-4 排法」→ 轉人工覆核（`doc.template_variant`，DACN 共用 `dacn.template_variant`），錯訊寫出哪一項待樣本驗證；KI 每期觀察另寫「維持人工處理（#386）」 |
+| 沒有樣本的型態 | 說明書讀出的型態不是「美元或日圓計價、標的報價幣別同計價幣別、KO 每日觀察、多標的記憶式或單一標的、1～4 檔標的、KI 無或到期觀察、保證期數 g = Non-Call = 1、日期表 D-4 排法」→ 轉人工覆核（`doc.template_variant`，共用 `kit.template_variant`），錯訊寫出哪一項待樣本驗證；KI 每期觀察另寫「維持人工處理（#386）」 |
 
 標的數：樣本有 1、3、4 檔；2 檔標的的版面和 JPM FCN 相同（有 FCN 樣本），所以開放 1～4 檔，5 檔待樣本驗證。
 

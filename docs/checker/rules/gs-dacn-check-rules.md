@@ -29,7 +29,7 @@
 | 開放 | `[auto_check_products]` 的 `DACN` 加 `GS`；沒開放的上手照不支援樣態轉人工 |
 | 範本版本 | 寫法和現行版不同 → 不支援的範本版本（`template.detect`，原因 `template_unsupported`），錯訊列出缺的特徵；不看交易日 |
 | 商品種類一致 | 辨識到的範本商品家族 ≠ Product → 轉人工覆核（共用 `template.product_family`）；Product 空白視為 FCN |
-| 沒有樣本的型態 | 說明書讀出的型態不是「美元計價、多標的（2 檔以上）、KO 每日＋記憶式、KI 無或到期觀察」→ 轉人工覆核（`doc.template_variant`，DACN 共用 `dacn.template_variant`），錯訊寫出哪一項「待樣本驗證」。保證期數不限 1（2 份樣本 g = 1、2，寫法相同，範本規格 §4.2），但須 = Non-Call（§3.5） |
+| 沒有樣本的型態 | 說明書讀出的型態不是「美元計價、多標的（2 檔以上）、KO 每日＋記憶式、KI 無或到期觀察」→ 轉人工覆核（`doc.template_variant`，共用 `kit.template_variant`），錯訊寫出哪一項「待樣本驗證」。保證期數不限 1（2 份樣本 g = 1、2，寫法相同，範本規格 §4.2），但須 = Non-Call（§3.5） |
 
 多標的：2 份樣本都是 4 檔，標的數不影響 DACN 特有的寫法（n 數的是「各連結標的」），照 Barclays、BNP、Natixis、CA DACN 的前例只把單一標的列為待樣本驗證。
 

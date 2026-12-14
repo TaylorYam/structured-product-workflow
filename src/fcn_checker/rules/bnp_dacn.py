@@ -15,6 +15,23 @@ from .kit import IssuerContext
 
 ISSUER = bnp.ISSUER
 REFERENCE_FIELDS = bnp.REFERENCE_FIELDS
+SAMPLED = kit.Sampled(
+    item="DACN 型態",
+    summary="BNP DACN 樣本只有美元計價、多標的、KO 每日觀察＋記憶式、KI 每日或到期觀察、配息公式保證 1 期、Non-Call 1",
+    checks=(
+        kit.currency(("USD",)),
+        kit.baskets,
+        kit.ko("ko_observation"),
+        kit.ki(("D", "AM", "P")),  # 每期觀察（MKI）另由 `kit.monthly_ki` 維持人工
+        kit.guaranteed((1,), field="coupon_guaranteed_periods"),
+        kit.non_call((1,)),
+    ),
+    manual=(kit.monthly_ki,),
+    not_covered="依規則推得、待樣本驗證（轉人工覆核）：美元以外的幣別、單一標的、KO 每期觀察或非記憶式、無 KI、"
+    "配息公式保證期數或 Non-Call 不是 1；KI 每期觀察（MKI）維持人工（workflow #386）；寫法和現行版不同的範本不支援"
+    "（不看交易日早晚）",
+)
+
 NOT_COVERED = [
     *(x for x in bnp.NOT_COVERED if x["rule_id"] != "doc.template_variants"),
     {
@@ -28,25 +45,8 @@ NOT_COVERED = [
         "累積總月配息金額、總報酬率用文件寫的 n、M 驗算）；較差、最差情況的年化報酬率照 FCN 不核對；最佳情況寫的 n ≠ M 時"
         "年化報酬率依假設算出、不等於年利率，不核對",
     },
-    {
-        "rule_id": "doc.template_variants",
-        "description": "依規則推得、待樣本驗證（轉人工覆核）：美元以外的幣別、單一標的、KO 每期觀察或非記憶式、無 KI、"
-        "配息公式保證期數或 Non-Call 不是 1；KI 每期觀察（MKI）維持人工（workflow #386）；寫法和現行版不同的範本不支援"
-        "（不看交易日早晚）",
-    },
+    SAMPLED.entry,
 ]
-SAMPLED = dacn.Sampled(
-    "BNP DACN 樣本只有美元計價、多標的、KO 每日觀察＋記憶式、KI 每日或到期觀察、配息公式保證 1 期、Non-Call 1",
-    (
-        dacn.currency(("USD",)),
-        dacn.baskets,
-        dacn.ko("ko_observation"),
-        dacn.ki(("D", "AM", "P")),  # 每期觀察（MKI）另由 `dacn.monthly_ki` 維持人工
-        dacn.guaranteed((1,), field="coupon_guaranteed_periods"),
-        dacn.non_call((1,)),
-    ),
-    manual=(dacn.monthly_ki,),
-)
 
 
 def coupon_barrier(ctx: IssuerContext) -> list[CheckResult]:
@@ -69,7 +69,7 @@ def coupon_barrier(ctx: IssuerContext) -> list[CheckResult]:
 def run_all(ctx: IssuerContext) -> list[CheckResult]:
     """月配息率推算（參考條件表年利率），再加上說明書內部規則。"""
     return [
-        dacn.template_variant(ctx, SAMPLED),
+        kit.template_variant(ctx, SAMPLED),
         dacn.guaranteed_periods(
             ctx,
             ctx.ts.chapter1.numbers["coupon"],

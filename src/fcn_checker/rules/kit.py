@@ -1,4 +1,5 @@
-"""核對規則的共用工具：規則的輸入（Context）、產生核對結果、缺值轉人工覆核、讀參考條件表的值、轉型與比對。
+"""核對規則的共用工具：規則的輸入（Context）、產生核對結果、缺值轉人工覆核、讀參考條件表的值、轉型與比對，以及沒有樣本的
+型態轉人工（`Sampled`：每個規則 module 宣告一次）。
 
 規則只接收標準化後的說明書欄位、參考條件表欄位與審查標準；不讀檔、不改來源值。
 說明書欄位一律經 `read_standard` 以標準欄位名稱讀取（例如 `trade_date`、`strike_pct`）。
@@ -9,7 +10,7 @@
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Container, Mapping, Sequence
 from dataclasses import dataclass, replace
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, NamedTuple, Protocol
@@ -21,6 +22,7 @@ from ..orders.reference import OrderRecord
 from ..schema import CheckResult, DocKind, Evidence, FieldStatus, Item, OrderValue, ParsedField
 from ..schema import CheckStatus as S
 from ..standard_fields import Occurrence, TermSheet, is_standard, not_provided
+from ..text import squash
 from ..trading_calendar import TradingCalendar
 
 
@@ -580,3 +582,172 @@ def rate_mentions(
             )
         )
     return out
+
+
+# ---------------------------------------------------------------- 沒有樣本的型態轉人工覆核（核對規則 §3.1，workflow #725）
+
+UNVERIFIED = "template_variant_unverified"  # 原因碼：寫法或型態沒有樣本（待樣本驗證）、或維持人工的型態
+
+# 型態的一項（Aspect）：讀出結果 → 不在樣本內的描述（依序；讀不到的欄位由各自的規則轉人工，這裡不報）
+Aspect = Callable[[IssuerContext], list[str]]
+
+
+@dataclass(frozen=True)
+class Wording:
+    """型態檢查錯訊的組法：沒有樣本的描述以 `join` 相接、後接 `unverified`（`{summary}` 換成 `Sampled.summary`）成一段；
+    維持人工的描述各自一段（`manual_first` 時排在前面）；各段以「；」相接，結尾接 `close`。"""
+
+    join: str
+    unverified: str
+    close: str
+    manual_first: bool = False
+
+
+# DACN：「日圓計價、單一標的待樣本驗證（…樣本只有…）」
+PENDING = Wording("、", "待樣本驗證（{summary}）", "，請人工核對")
+# HSBC、MS、SG 的 BEN／Super Bull／Snowball：「有 3 檔標的；計價幣別是日圓：沒有樣本，待樣本驗證，請人工核對」
+NO_SAMPLE = Wording("；", "：沒有樣本，待樣本驗證", "，請人工核對")
+
+
+@dataclass(frozen=True, kw_only=True)
+class Sampled:
+    """一個規則 module 有樣本的型態，只在這裡宣告一次：`checks` 依序檢查、沒有樣本的描述依 `wording` 併成錯訊；`manual` 是
+    有樣本、但使用者決定維持人工的型態，描述本身就是錯訊、不寫「待樣本驗證」（例：BNP DACN 的 MKI，`monthly_ki`）。
+
+    `item` 是項目名稱（例「DACN 型態」）；`needs` 是型態檢查依賴的欄位，第一個讀不到的轉人工覆核、不看型態——aspect 靠它保證
+    這些欄位讀得到，可直接取值（DACN 不設：aspect 自己略過讀不到的欄位，由各自的規則轉人工）；`passed` 是通過時的訊息（文字或依讀出結果組）；`summary` 是錯訊括號裡的說明
+    （`PENDING` 用，例「Nomura DACN 樣本只有…」）；`not_covered` 是核對紀錄 `NOT_COVERED` 的型態說明（`entry`）。"""
+
+    item: str
+    checks: Sequence[Aspect] = ()
+    manual: Sequence[Aspect] = ()
+    needs: tuple[str, ...] = ()
+    passed: str | Callable[[IssuerContext], str] = ""
+    summary: str = ""
+    wording: Wording = PENDING
+    not_covered: str = ""
+
+    @property
+    def entry(self) -> dict[str, str]:
+        """核對紀錄 `NOT_COVERED` 的型態條目（`doc.template_variants`）。"""
+        return {"rule_id": "doc.template_variants", "description": self.not_covered}
+
+
+def template_variant(ctx: IssuerContext, sampled: Sampled) -> CheckResult:
+    """沒有樣本的型態（待樣本驗證）與維持人工的型態轉人工覆核（核對規則 §3.1）；`needs` 的欄位讀不到時轉人工覆核。"""
+    check = doc_check(ctx, "doc.template_variant", "template_variant", sampled.item, *map(ctx.ts.f, sampled.needs))
+    if (problem := check.blocked) is not None:
+        return problem
+    w = sampled.wording
+    issues = [x for aspect in sampled.checks for x in aspect(ctx)]
+    group = [w.join.join(issues) + w.unverified.format(summary=sampled.summary)] if issues else []
+    manual = [x for aspect in sampled.manual for x in aspect(ctx)]
+    parts = [*manual, *group] if w.manual_first else [*group, *manual]
+    passed = sampled.passed(ctx) if callable(sampled.passed) else sampled.passed
+    return check.compare(
+        None,
+        None,
+        ok=not parts,
+        fail=S.REVIEW_REQUIRED,
+        reason=UNVERIFIED,
+        message="；".join(parts) + w.close if parts else passed,
+    )
+
+
+def ko(field: str = "ko_wording", kind: Callable[[Any], str] = lambda v: v, *, memory_only: bool = True) -> Aspect:
+    """KO 每日觀察＋記憶式：`kind` 把 `field` 的值轉成 `D`／`P`／`none`（無自動提前出場時不看記憶式）；`memory_only` 為
+    False 時非記憶式也有樣本（UBS、JPM、HSBC DACN）。"""
+
+    def check(ctx: IssuerContext) -> list[str]:
+        f = ctx.ts.f
+        wording, memory = f(field), f("ko_memory")
+        t = kind(wording.value) if wording.ok else None
+        out = []
+        if t is not None and t != "D":
+            out.append("KO 每期觀察" if t == "P" else "無自動提前出場")
+        if memory_only and memory.ok and not memory.value and t != "none":
+            out.append("非記憶式")
+        return out
+
+    return check
+
+
+def baskets(ctx: IssuerContext) -> list[str]:
+    """多標的。"""
+    uls = ctx.ts.f("underlyings")
+    return ["單一標的"] if uls.ok and len(uls.value) < 2 else []
+
+
+def underlyings(supported: Container[int], *, say: str = "有 {} 檔標的") -> Aspect:
+    """標的數（`say` 的 `{}` 換成標的數）。"""
+
+    def check(ctx: IssuerContext) -> list[str]:
+        uls = ctx.ts.f("underlyings")
+        return [say.format(len(uls.value))] if uls.ok and len(uls.value) not in supported else []
+
+    return check
+
+
+def ki(supported: tuple[str, ...]) -> Aspect:
+    """KI 型態（`KI_LABEL` 的代碼）。"""
+
+    def check(ctx: IssuerContext) -> list[str]:
+        k = doc_ki(ctx.ts.f("ki_type"))
+        return [f"KI {KI_LABEL[k]}"] if k is not None and k not in supported else []
+
+    return check
+
+
+def monthly_ki(ctx: IssuerContext) -> list[str]:
+    """KI 每期觀察（MKI）維持人工（workflow #386／#403；有樣本也不開放，所以不寫「待樣本驗證」）。"""
+    return ["每期觀察 KI 維持人工處理（#386）"] if doc_ki(ctx.ts.f("ki_type")) == "P" else []
+
+
+def currency(supported: Container[str], *, quanto: bool = False, say: str = "{}計價", squashed: bool = False) -> Aspect:
+    """計價幣別（ISO；`say` 的 `{}` 換成文件寫的幣別）；`quanto` 另看標的報價幣別和計價幣別相同（表1 每列的幣別）；
+    `squashed` 時先去掉幣別字裡的空白再換 ISO（SG）。"""
+
+    def check(ctx: IssuerContext) -> list[str]:
+        f = ctx.ts.f
+        cz = f("currency_zh")
+        out = []
+        if cz.ok and ctx.std.currency_zh_to_iso.get(squash(cz.value) if squashed else cz.value) not in supported:
+            out.append(say.format(cz.value))
+        if quanto:
+            rows = f("underlying_prices")
+            if cz.ok and rows.ok and any(r.currency and r.currency != cz.value for r in rows.value):
+                out.append("Quanto（標的報價幣別和計價幣別不同）")
+        return out
+
+    return check
+
+
+def tenor(supported: Container[int]) -> Aspect:
+    """天期（月）。"""
+
+    def check(ctx: IssuerContext) -> list[str]:
+        t = ctx.ts.f("tenor_months")
+        return [f"天期 {t.value} 個月"] if t.ok and t.value not in supported else []
+
+    return check
+
+
+def guaranteed(supported: tuple[int, ...], field: str = "guaranteed_periods") -> Aspect:
+    """配息公式保證全額配息的期數（讀出欄位 `field`；BARC 的 `guaranteed_periods` 是提前出場表的保證配息期，配息公式的
+    另叫 `coupon_guaranteed_periods`）。"""
+
+    def check(ctx: IssuerContext) -> list[str]:
+        g = ctx.ts.f(field)
+        return [f"保證 {g.value} 期"] if g.ok and g.value not in supported else []
+
+    return check
+
+
+def non_call(supported: Container[int], *, say: str = "Non-Call {}") -> Aspect:
+    """第一個可提前出場期（`say` 的 `{}` 換成期數）。"""
+
+    def check(ctx: IssuerContext) -> list[str]:
+        k = ctx.ts.f("first_callable_period")
+        return [say.format(k.value)] if k.ok and k.value not in supported else []
+
+    return check

@@ -19,6 +19,19 @@ from .kit import Check, IssuerContext
 
 ISSUER = gs.ISSUER
 REFERENCE_FIELDS = gs.REFERENCE_FIELDS
+SAMPLED = kit.Sampled(
+    item="DACN 型態",
+    summary="GS DACN 樣本只有美元計價、多標的、KO 每日觀察＋記憶式、KI 無或到期觀察",
+    checks=(
+        kit.currency(("USD",)),
+        kit.baskets,
+        kit.ko("ko_observation"),
+        kit.ki(("none", "AM")),
+    ),
+    not_covered="依規則推得、待樣本驗證（轉人工覆核）：美元以外的幣別、單一標的、KO 非記憶式、KI 每日觀察；KO 每期觀察、"
+    "KI 每期觀察（MKI）、Non-Call = 天期在 GS 的不支援樣態清單；寫法和現行版不同的範本不支援（不看交易日早晚）",
+)
+
 NOT_COVERED = [
     *(x for x in gs.NOT_COVERED if x["rule_id"] not in ("doc.scenario_calculations", "doc.template_variants")),
     {
@@ -31,21 +44,8 @@ NOT_COVERED = [
         "description": "第 17 項情境假設的天數 n、N 本身不核對（只拿來驗算配息表的固定列、區間累計列與配息總額，同 #575）；"
         "情境 3、4 的平均年化報酬率、總報酬率、股數與畸零金額不核對；其他照 GS FCN",
     },
-    {
-        "rule_id": "doc.template_variants",
-        "description": "依規則推得、待樣本驗證（轉人工覆核）：美元以外的幣別、單一標的、KO 非記憶式、KI 每日觀察；KO 每期觀察、"
-        "KI 每期觀察（MKI）、Non-Call = 天期在 GS 的不支援樣態清單；寫法和現行版不同的範本不支援（不看交易日早晚）",
-    },
+    SAMPLED.entry,
 ]
-SAMPLED = dacn.Sampled(
-    "GS DACN 樣本只有美元計價、多標的、KO 每日觀察＋記憶式、KI 無或到期觀察",
-    (
-        dacn.currency(("USD",)),
-        dacn.baskets,
-        dacn.ko("ko_observation"),
-        dacn.ki(("none", "AM")),
-    ),
-)
 BARRIER = dacn.BarrierColumn(
     rid="doc.accrual_strike",
     table="第 15 項價格表",
@@ -228,7 +228,7 @@ def run_all(ctx: IssuerContext) -> list[CheckResult]:
     """GS FCN 的說明書內部規則，加上 DACN 專屬規則。"""
     return [
         *gs.run_all(ctx),
-        dacn.template_variant(ctx, SAMPLED),
+        kit.template_variant(ctx, SAMPLED),
         *dacn.barrier_column(ctx, BARRIER),
         dacn.guaranteed_periods(ctx, "第一章第 9 項 (1)(a)", source="「就t <= g」", field=GUARANTEED),
         *guaranteed_places(ctx),

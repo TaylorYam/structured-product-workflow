@@ -271,7 +271,7 @@ def _schedule(fields: dict[str, ParsedField]) -> None:
     """KO 表只列觀察日（範本規格 §2.2）：觀察日和「發行日 + m 個月」前後差 7 個日曆天內，比價日_m = 觀察日、比價日_{天期} =
     期末訂價日。每期 KO% 的第 n 期 = KO 表第 n 列（ADR 0033）：觀察月要從 Non-Call 那個月（第 1 列的月數）起每個月連續到
     天期前一個月（例：12 個月、Non-Call 3 = 第 3～11 個月；Yam 2026-12-03 決定，workflow #670），否則每期 KO% 對不到比價日
-    （三個 KO 欄位都不合法，轉人工覆核）。沒有樣本的 Non-Call 由規則另外轉人工（`rules/ca_snowball.scope`）。"""
+    （三個 KO 欄位都不合法，轉人工覆核）。沒有樣本的 Non-Call 由規則另外轉人工（`rules/ca_snowball.SAMPLED`）。"""
     table = fields["ko_table"]
     fill_schedule(
         fields,

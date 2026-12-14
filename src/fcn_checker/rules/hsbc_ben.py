@@ -25,19 +25,37 @@ from .super_bull import annualized_of_pnl, cents, pnl_check, within_tolerance
 # BEN-375-03：有樣本的標的數與幣別；其他型態轉人工覆核（待樣本驗證）
 SAMPLED_UNDERLYINGS: dict[Kind, range] = {"maxi": range(2, 4), "digital": range(1, 2)}
 SAMPLED_CURRENCIES = frozenset({"USD"})
+
 # BEN-375-04：第 12 條 (1) 表後的方括號殘留註記 → 不一致（作業人員確認後人工放行）；Digital 的註3 是範本固定寫法，
 # 由 parser 的 `DIGITAL_NOTE` 認得、不算殘留
 RESIDUE_STATUS = S.MISMATCH
 # BEN-375-06：封面（投資人須知標題）沒有「(最終版)」的 Word 排版 → 視為正常（通過）
 FINAL_EDITION_STATUS = S.PASS
 
+
+def _count(ctx: IssuerContext) -> list[str]:
+    """標的數依種類（`SAMPLED_UNDERLYINGS`）。"""
+    kind, uls = ctx.ts.f("ben_kind"), ctx.ts.f("underlyings")
+    return (
+        [f"{KIND_LABEL[kind.value]}有 {len(uls.value)} 檔標的"]
+        if len(uls.value) not in SAMPLED_UNDERLYINGS[kind.value]
+        else []
+    )
+
+
+SAMPLED = kit.Sampled(  # HSBC 限定的型態（核對規則 §3.1）
+    item="BEN 型態",
+    needs=("ben_kind", "underlyings", "currency_zh"),
+    checks=(_count, kit.currency(SAMPLED_CURRENCIES, say="計價幣別是{}")),
+    passed=lambda ctx: KIND_LABEL[ctx.ts.f("ben_kind").value],
+    wording=kit.NO_SAMPLE,
+    not_covered="只支援現行版範本（Maxi、Digital；寫法不同轉人工覆核、不能放行）；Maxi 1 檔或 4 檔以上標的、Digital 2 檔以上"
+    "標的、非美元轉人工覆核（待樣本驗證）",
+)
+
 NOT_COVERED = [
     *(x for x in hsbc.NOT_COVERED if x["rule_id"] not in ("doc.scenario_complex", "doc.scenario_other_annualized")),
-    {
-        "rule_id": "doc.template_variants",
-        "description": "只支援現行版範本（Maxi、Digital；寫法不同轉人工覆核、不能放行）；Maxi 1 檔或 4 檔以上標的、Digital 2 檔以上"
-        "標的、非美元轉人工覆核（待樣本驗證）",
-    },
+    SAMPLED.entry,
     {
         "rule_id": "doc.ben_skipped",
         "description": "第 11 條定義段（K% 與 Maxi 紅利的定義句除外）、第 15 條 (4)(7)～(12)、最後評價日到到期日的天數、情境的示意"
@@ -66,33 +84,6 @@ def flagged_result(check: Check, pf, status: S) -> CheckResult:
     if status == S.PASS:
         return check.result(S.PASS, evidence=pf.evidence, message=f"{pf.note}（視為正常）")
     return check.result(status, evidence=pf.evidence, reason="value_mismatch", message=pf.note)
-
-
-# ---------------------------------------------------------------- HSBC 限定的型態（核對規則 §3.1）
-
-
-def scope(ctx: IssuerContext) -> CheckResult:
-    """沒有樣本的型態轉人工覆核（待樣本驗證）：標的數不在 `SAMPLED_UNDERLYINGS`、承作幣別不在 `SAMPLED_CURRENCIES`。"""
-    ts = _ts(ctx)
-    f = ts.f
-    kind, uls, cz = f("ben_kind"), f("underlyings"), f("currency_zh")
-    check = kit.doc_check(ctx, "doc.template_variant", "template_variant", "BEN 型態", kind, uls, cz)
-    if (problem := check.blocked) is not None:
-        return problem
-    issues = []
-    if len(uls.value) not in SAMPLED_UNDERLYINGS[kind.value]:
-        issues.append(f"{KIND_LABEL[kind.value]}有 {len(uls.value)} 檔標的")
-    if ctx.std.currency_zh_to_iso.get(cz.value) not in SAMPLED_CURRENCIES:
-        issues.append(f"計價幣別是{cz.value}")
-    return check.compare(
-        None,
-        None,
-        ok=not issues,
-        fail=S.REVIEW_REQUIRED,
-        reason="template_variant_unverified",
-        message="；".join(issues) or KIND_LABEL[kind.value],
-        fail_message="：沒有樣本，待樣本驗證，請人工核對",
-    )
 
 
 # ---------------------------------------------------------------- 價格表表頭（核對規則 §3.5）
@@ -288,7 +279,7 @@ def _digital(c: super_bull.Scenario, sc, n: Decimal, bonus_pct: Decimal, tenor: 
 def run_all(ctx: IssuerContext) -> list[CheckResult]:
     """說明書內部規則：只用讀出結果與審查標準（不讀參考條件表）。"""
     return [
-        scope(ctx),
+        kit.template_variant(ctx, SAMPLED),
         price_headers(ctx),
         *hsbc.document_info(ctx),
         no_autocall(ctx),
