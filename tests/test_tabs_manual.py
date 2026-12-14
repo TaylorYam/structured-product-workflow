@@ -21,12 +21,12 @@ from sp_workflow.observation import EventChange, ObservationReceipt
 from sp_workflow.product_export import ExportReceipt
 from sp_workflow.product_record import FIELDS, LISTED, REQUIRED
 from sp_workflow.product_store import PricingState
-from sp_workflow.product_terms import _MISSING_NOTE, Draft, MissingProduct, Receipt, TermsError, draft_from
+from sp_workflow.product_terms import _MISSING_NOTE, Draft, MissingProduct, Opened, Receipt, TermsError, draft_from
 from sp_workflow.status import OrderReview, Pricing
 from sp_workflow.tabs.editor import DIFFERENT_BG, PROBLEM_BG
 from sp_workflow.tabs.manual import AutocallForm, ManualCheckForm, autocall_text, correction_text
 from sp_workflow.trade_rows import CANCEL_NOTE, UNMATCHED_NOTE, TradeRowsDraft
-from sp_workflow.window_actions import Checked, Opened
+from sp_workflow.window_actions import Checked
 from store_synth import stored
 from window_synth import HeldBackground, new_window, started, type_into
 
@@ -405,10 +405,11 @@ def test_saving_sends_the_trade_rows_with_the_terms(master, tmp_path: Path, monk
     tab = window.manual
     saved = []
 
-    def save(settings, draft, config, *, trades, reason):
+    def save(settings, opened, *, reason):
+        trades = opened.trades
         saved.append(trades)
         trades.reopen({row.seq: row.values for row in trades.rows})
-        return Receipt(draft.tdcc, None, locked=False, trade_correction_id=4, trade_changes=((1, "募集", "N", "Y"),))
+        return Receipt(opened.tdcc, None, locked=False, trade_correction_id=4, trade_changes=((1, "募集", "N", "Y"),))
 
     monkeypatch.setattr(sp_workflow.tabs.manual, "save_product", save)
     editor = opened_with(window, maintenance_draft(), opened_trades({}))
@@ -631,8 +632,8 @@ def test_manual_check_writes_locks_and_reopens_the_product(master, tmp_path: Pat
         form.destroy()
         return entry
 
-    def check(settings, found, config):
-        sent.append(found)
+    def check(settings, opened, found):
+        sent.append((opened.tdcc, found))
         return AfterWrite(ManualCheckReceipt(A_TDCC, 3))
 
     monkeypatch.setattr(sp_workflow.tabs.manual, "ask_form", ask)
@@ -648,7 +649,7 @@ def test_manual_check_writes_locks_and_reopens_the_product(master, tmp_path: Pat
     tab.manual_check()
 
     assert asked == [("", {})], "收盤價的商品不用輸入進場價"
-    assert sent == [entry]
+    assert sent == [(A_TDCC, entry)], "交給打開的這檔"
     assert "會寫入 ISIN XS1234567890、2 個比價日，然後鎖住（跳過自動核對），接著比價。" in questions[0]
     assert "比價日照期別放：比價日_1 2027-01-15、比價日_2 2027-04-15（其他期別空白）。" in questions[0]
     assert tab.status_var.get() == "已人工核對並鎖住 029199990001（寫入 3 個值）。比價：這次沒有跑。"
@@ -700,7 +701,6 @@ def test_the_manual_check_form_reads_dates_one_per_line_and_vwap_prices(master) 
         final=dt.date(2027, 4, 15),
         vwap=[(1, "AAA UW"), (2, "BBB UN")],
         reason="不支援",
-        seen={"Coupon p.a. (%)": Decimal("12.5")},
         lookback=True,
     )
     form.dates.mark_set(tk.INSERT, "end-1c")
@@ -717,7 +717,6 @@ def test_the_manual_check_form_reads_dates_one_per_line_and_vwap_prices(master) 
         (dt.date(2027, 1, 15), None, dt.date(2027, 4, 15)),
         {1: Decimal(50), 2: Decimal("20.1")},
         "不支援",
-        {"Coupon p.a. (%)": Decimal("12.5")},
     )
     form.prices[2].set("abc")
     form.confirm()
@@ -732,9 +731,10 @@ JAN, APR = dt.date(2027, 1, 15), dt.date(2027, 4, 15)
 
 def opened_locked(window: PanelWindow, autocall: dict[int, dt.date | None]):
     """打開一檔已鎖住的商品，資料庫的比價日是 `autocall`（共用 builder 的 `Stored`；更正只用到 TDCC 與比價日）。"""
-    editor = opened(window, maintenance_draft(OrderReview.LOCKED))
-    window.manual.stored = stored(A_TDCC, autocall=autocall)
-    return editor
+    found = Opened(maintenance_draft(OrderReview.LOCKED), CONFIG, stored=stored(A_TDCC, autocall=autocall))
+    window.manual._opened(found)
+    window.manual._busy(False)
+    return window.manual.editor
 
 
 def test_correcting_autocall_dates_is_only_offered_for_locked_products(master, tmp_path: Path) -> None:
@@ -771,12 +771,12 @@ def test_correcting_autocall_dates_lists_the_changed_slots_writes_and_reopens(
     shown, sent, questions, reopened = [], [], [], []
 
     def ask(form):
-        shown.append((form.dates.get("1.0", "end-1c"), form.opened))
+        shown.append(form.dates.get("1.0", "end-1c"))
         form.destroy()
         return entry
 
-    def correct(settings, found, config):
-        sent.append(found)
+    def correct(settings, opened, found):
+        sent.append((opened.autocall, found))
         changes = (("比價日_2", APR, None), ("比價日_4", None, APR))
         return AfterWrite(AutocallReceipt(A_TDCC, changes, 7), observation=Observation())
 
@@ -792,8 +792,8 @@ def test_correcting_autocall_dates_lists_the_changed_slots_writes_and_reopens(
 
     tab.correct_autocall()
 
-    assert shown == [("2027-01-15\n2027-04-15", (JAN, APR))], "帶出資料庫目前的比價日"
-    assert sent == [entry]
+    assert shown == ["2027-01-15\n2027-04-15"], "帶出資料庫目前的比價日"
+    assert sent == [((JAN, APR), entry)], "交給打開的這檔（打開時的比價日由它比對）"
     assert "比價日_2 2027-04-15 → 空白\n比價日_4 空白 → 2027-04-15" in questions[0]
     assert reopened == [A_TDCC], "重新打開，帶出更正後的比價日"
     assert tab.status_var.get() == (
@@ -818,11 +818,11 @@ def test_unchanged_autocall_dates_are_not_sent(master, tmp_path: Path, monkeypat
 
 
 def test_the_autocall_form_shows_blank_periods_as_dashes_and_reads_them_back(master) -> None:
-    form = AutocallForm(master, A_TDCC, autocall=[JAN, None], final=APR, reason="放錯格", seen={"x": 1})
+    form = AutocallForm(master, A_TDCC, autocall=[JAN, None], final=APR, reason="放錯格")
     assert form.dates.get("1.0", "end-1c") == "2027-01-15\n-"
     form.dates.insert("end-1c", "\n-\n2027-04-15")
 
-    assert form.read() == AutocallCorrection(A_TDCC, (JAN, None, None, APR), "放錯格", {"x": 1}, (JAN, None))
+    assert form.read() == AutocallCorrection(A_TDCC, (JAN, None, None, APR), "放錯格")
     form.dates.insert("end-1c", "\n明天")
     form.confirm()
     assert "看不懂" in form.error_var.get() and form.winfo_exists(), "看不懂時視窗不關"

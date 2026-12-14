@@ -20,7 +20,7 @@ import test_manual_check as manual
 import test_product_backfill as other
 from db_synth import csv_price, price, seed_mailbox, trade, write_daily, write_price_csv
 from fcn_checker.check_config import ConfigPaths
-from order_synth import CONFIG, A, order_row
+from order_synth import CONFIG, A, open_terms, order_row
 from sp_workflow import after_write, window_actions
 from sp_workflow.after_write import NO_CALENDAR, Observation, Outcome, observe, recalc_from, recalc_with
 from sp_workflow.check_terms import CheckTermsError
@@ -163,13 +163,14 @@ def other_products(pg, tmp_path: Path) -> Run:
 
 def manual_check(pg, tmp_path: Path) -> Run:
     manual.ready(pg, tmp_path)
-    return lambda settings, paths: window_actions.manual_check(settings, manual.entry(), CONFIG)
+    opened = open_terms(pg, A)
+    return lambda settings, paths: window_actions.manual_check(settings, opened, manual.entry())
 
 
 def autocall(pg, tmp_path: Path) -> Run:
     manual.old_layout(pg, tmp_path)
-    found = manual.correction(pg)
-    return lambda settings, paths: window_actions.correct_autocall_dates(settings, found, CONFIG)
+    opened = open_terms(pg, A)
+    return lambda settings, paths: window_actions.correct_autocall_dates(settings, opened, manual.correction())
 
 
 def stock_split(pg, tmp_path: Path) -> Run:

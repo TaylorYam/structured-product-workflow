@@ -119,16 +119,17 @@ from sp_workflow.order_terms import OrderRow, collect_orders
 from sp_workflow.preparation import PrepareReceipt, prepare_batch
 from sp_workflow.product_backfill import ProductBackfillError, ProductBackfillReceipt, backfill_products
 from sp_workflow.product_export import ExportReceipt, export_summary
-from sp_workflow.product_store import Difference, Stored, StoredEvent, read
+from sp_workflow.product_store import Difference, StoredEvent, read
 from sp_workflow.product_terms import (
     BatchReceipt,
     Draft,
     MissingProduct,
+    Opened,
     Receipt,
     TermsError,
-    draft_from,
     drafts_from,
     missing_products,
+    open_stored,
     write,
     write_batch,
 )
@@ -151,7 +152,7 @@ from sp_workflow.step_records import (
     write_records,
 )
 from sp_workflow.stock_splits import Split, add_split, adjusted_count, affected_exits, delete_split, load_splits
-from sp_workflow.trade_rows import TradeRowsDraft, load_trade_rows, trade_product
+from sp_workflow.trade_rows import load_trade_rows, trade_product
 
 if TYPE_CHECKING:
     import psycopg
@@ -216,16 +217,6 @@ class Checked:
 
     products: tuple[MissingProduct, ...]
     config: ImportConfig
-
-
-@dataclass(frozen=True)
-class Opened:
-    """人工維護打開的一檔（#115）與它的交易明細（#116）。"""
-
-    draft: Draft
-    config: ImportConfig
-    trades: TradeRowsDraft | None = None
-    stored: Stored | None = None  # 打開時資料庫存的這檔（比價寫入、只能看的值由畫面取）；還沒有商品條件時 None
 
 
 # ---------- 1 每日匯入 ----------
@@ -467,7 +458,8 @@ def check_missing(settings: ConnectionSettings, paths: ConfigPaths) -> Checked:
 
 
 def open_product(settings: ConnectionSettings, tdcc: str, paths: ConfigPaths) -> Opened:
-    """讀一檔目前的商品條件與交易明細；兩邊都沒有這檔時丟 `TermsError`。"""
+    """讀一檔目前的商品條件與交易明細（`product_terms.open_stored`）：三種寫入共用的憑證（#727）；
+    兩邊都沒有這檔時丟 `TermsError`。"""
     config = load_import_config(paths)
     with connect(settings) as conn:
         stored = read(conn, tdcc)
@@ -475,48 +467,40 @@ def open_product(settings: ConnectionSettings, tdcc: str, paths: ConfigPaths) ->
         product = trade_product(conn, tdcc)
     if stored is None and not trades.rows:
         raise TermsError(f"{tdcc}：交易明細和商品條件都沒有這檔，不能在這裡新增")
-    return Opened(draft_from(tdcc, stored, config, trade_product=product), config, trades, stored)
+    return open_stored(tdcc, stored, config, trades=trades, trade_product=product)
 
 
-def save_product(
-    settings: ConnectionSettings,
-    draft: Draft,
-    config: ImportConfig,
-    *,
-    trades: TradeRowsDraft | None,
-    reason: str,
-) -> Receipt:
-    """人工維護存檔（已鎖住的照更正的規則），商品條件與交易明細一起；已出場的提醒見 `Receipt.exited`。
+def save_product(settings: ConnectionSettings, opened: Opened, *, reason: str) -> Receipt:
+    """人工維護存檔（已鎖住的照更正的規則），打開的這檔的商品條件與交易明細一起；已出場的提醒見 `Receipt.exited`。
 
     刻意不比價（使用者 2026-12-14 決定，#723）：存檔後比價狀態等下一次每日匯入才更新。不要改成和「人工核對完成」
     （`manual_check`）、「更正比價日」（`correct_autocall_dates`）一樣接 `after_write.observe`。
     """
     with connect(settings) as conn:
-        return write(conn, draft, config, trades=trades, reason=reason)  # 不比價：見上面
+        return write(conn, opened, reason=reason)  # 不比價：見上面
 
 
-def manual_check(
-    settings: ConnectionSettings, entry: ManualCheck, config: ImportConfig
-) -> AfterWrite[ManualCheckReceipt]:
-    """人工核對完成（#527）：檢查、寫入回填值並鎖住（一個 transaction；檢查不過丟 `ManualCheckError`），再比價全部。"""
+def manual_check(settings: ConnectionSettings, opened: Opened, entry: ManualCheck) -> AfterWrite[ManualCheckReceipt]:
+    """人工核對完成（#527）打開的這檔：檢查、寫入回填值並鎖住（一個 transaction；檢查不過丟 `ManualCheckError`），
+    再比價全部（交易所假日表用打開時讀的設定）。"""
     with connect(settings) as conn:
         with conn.transaction():
-            receipt = confirm(conn, entry)
-        return AfterWrite(receipt, observation=observe(conn, config.calendar))
+            receipt = confirm(conn, opened, entry)
+        return AfterWrite(receipt, observation=observe(conn, opened.config.calendar))
 
 
 def correct_autocall_dates(
-    settings: ConnectionSettings, entry: AutocallCorrection, config: ImportConfig
+    settings: ConnectionSettings, opened: Opened, entry: AutocallCorrection
 ) -> AfterWrite[AutocallReceipt]:
-    """已鎖住商品更正比價日（#650）：檢查、寫入並留紀錄（一個 transaction；檢查不過丟 `ManualCheckError`），
-    有改格子時再比價全部；已出場、事件全部來自比價的這檔重新比（#660）。"""
+    """已鎖住商品（打開的這檔）更正比價日（#650）：檢查、寫入並留紀錄（一個 transaction；檢查不過丟
+    `ManualCheckError`），有改格子時再比價全部；已出場、事件全部來自比價的這檔重新比（#660）。"""
     with connect(settings) as conn:
         with conn.transaction():
-            receipt = correct_autocall(conn, entry)
+            receipt = correct_autocall(conn, opened, entry)
         if not receipt.saved:
             return AfterWrite(receipt)
         revisit = (receipt.tdcc,) if receipt.revisit else ()
-        return AfterWrite(receipt, observation=observe(conn, config.calendar, revisit))
+        return AfterWrite(receipt, observation=observe(conn, opened.config.calendar, revisit))
 
 
 def export_product_summary(settings: ConnectionSettings, path: Path) -> ExportReceipt:
