@@ -41,6 +41,7 @@ from generic_workbook_synth import Sheet, build, row
 from order_synth import A as ORDER_A
 from order_synth import B as ORDER_B
 from sp_workflow import app, backup_app, backup_batch, backup_paste, database, mail_drafts
+from sp_workflow.after_write import AfterWrite
 from sp_workflow.backup_app import (
     BACKUP_KEY,
     BACKUP_TITLE,
@@ -72,7 +73,6 @@ from sp_workflow.step_records import Recorded
 from sp_workflow.tabs import base as tabs_base
 from sp_workflow.tabs import returning as tabs_returning
 from sp_workflow.tabs.base import set_if_chosen
-from sp_workflow.window_actions import ReturnResult
 from test_backup_source import OTHER, THIRD, backup_of, order_line, pdfs_of, prices_of, spec, trade_line
 from test_generic_backfill import read_back as read_format
 from test_generic_backfill import sheet_row as format_row
@@ -559,7 +559,7 @@ def test_mail_drafts_get_the_result_file_the_return_started_with(
         assert result == used
         window.returning.result_var.set(str(tmp_path / "別的.xlsx"))  # 放回途中被改
         outcome = ReturnOutcome(tdcc, RETURNED, RETURNED)
-        return ReturnResult(ReturnReceipt(tmp_path / "放回清單.xlsx", (outcome,)), Recorded(skipped=True))
+        return AfterWrite(ReturnReceipt(tmp_path / "放回清單.xlsx", (outcome,)), recorded=Recorded(skipped=True))
 
     monkeypatch.setattr(tabs_returning, "run_return", fake_return)
     window.returning.batch_var.set(str(tmp_path))

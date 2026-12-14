@@ -26,7 +26,6 @@ from sp_workflow.legacy_backfill import (
     backfill_legacy,
 )
 from sp_workflow.lifecycle import KO, LEGACY, MATURITY, LifecycleError, current_events, record_legacy, record_redemption
-from sp_workflow.window_actions import import_legacy_products
 
 CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
 FMT = load_reference_format(CONFIG_DIR / "reference_sheet.toml")
@@ -250,17 +249,6 @@ def test_a_sheet_missing_required_columns_is_refused(pg, tmp_path: Path) -> None
     with pytest.raises(LegacyBackfillError, match="缺少必要欄：比價日_5.*整份不匯入"):
         backfill_legacy(pg, source, FMT, user="tester")
     assert prices(pg, A) == []
-
-
-@pytest.mark.db
-def test_the_window_action_observes_afterwards(pg, pg_settings, tmp_path: Path) -> None:
-    locked(pg, A)
-    source = write_sheet(tmp_path / "庫存總表.xlsx", [sheet_row(A)])
-
-    result = import_legacy_products(pg_settings, source, PATHS)
-
-    assert result.receipt.count(FILLED) == 1
-    assert result.observation.receipt is not None and result.observation.error == ""
 
 
 @pytest.mark.parametrize(

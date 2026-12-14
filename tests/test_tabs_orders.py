@@ -13,7 +13,8 @@ import pytest
 
 import sp_workflow.tabs.orders
 from fcn_checker.ui import Background
-from order_synth import missing_row, order_row
+from order_synth import CONFIG, missing_row, order_row
+from sp_workflow.after_write import Recalc
 from sp_workflow.app import PanelWindow
 from sp_workflow.check_terms import DONE, TO_CONFIRM, WAIT_PRICES, CalcLine, CalcReceipt
 from sp_workflow.credit_ratings import ISSUER, SP
@@ -331,7 +332,7 @@ def test_order_import_shows_the_check_terms_of_the_batch(master, tmp_path: Path,
     window = order_window(master, tmp_path, *rows, background=immediate, logged_in=True)
     lines = (ImportLine("029199990001", ImportResult.NEW), ImportLine("029199990002", ImportResult.NEW))
     calcs = (NEEDS_RELEASE, CalcLine("029199990002", DONE, "", True), CalcLine("029199990009", WAIT_PRICES, "", True))
-    window.orders._saved(OrderImportResult(BatchReceipt(7, lines), CalcReceipt(calcs)))
+    window.orders._saved(OrderImportResult(BatchReceipt(7, lines), Recalc(CalcReceipt(calcs), CONFIG)))
 
     values = {
         window.orders.table.set(iid, "tdcc"): window.orders.table.item(iid, "values") for iid in window.orders.items
@@ -366,7 +367,7 @@ def test_order_import_shows_the_risk_level_and_its_detail(master, tmp_path: Path
         CalcLine("029199990003", DONE, "", True, risk=pending),
     )
 
-    window.orders._saved(OrderImportResult(BatchReceipt(7, lines), CalcReceipt(calcs)))
+    window.orders._saved(OrderImportResult(BatchReceipt(7, lines), Recalc(CalcReceipt(calcs), CONFIG)))
 
     table = window.orders.table
     by_tdcc = {table.set(iid, "tdcc"): iid for iid in window.orders.items}
@@ -425,7 +426,7 @@ def test_import_shows_the_reloaded_risk_level_of_every_product(master, tmp_path:
     calcs = CalcReceipt((CalcLine("029199990001", DONE, "", True, risk=COMPUTED),))
     reloaded = {"029199990001": COMPUTED, "029199990002": RiskLevel(Risk.DONE, "RR4", "", None, Decimal("3.9"))}
 
-    window.orders._saved(OrderImportResult(BatchReceipt(7, lines), calcs, risks=reloaded))
+    window.orders._saved(OrderImportResult(BatchReceipt(7, lines), Recalc(calcs, CONFIG), risks=reloaded))
 
     table = window.orders.table
     assert {table.set(iid, "tdcc"): table.set(iid, "risk") for iid in window.orders.items} == {
@@ -442,7 +443,9 @@ def test_the_risk_detail_button_needs_a_product_with_a_risk_level(master, tmp_pa
 
     lines = (ImportLine("029199990001", ImportResult.NEW),)
     window.orders._saved(
-        OrderImportResult(BatchReceipt(7, lines), CalcReceipt((CalcLine("029199990001", DONE, "", True),)))
+        OrderImportResult(
+            BatchReceipt(7, lines), Recalc(CalcReceipt((CalcLine("029199990001", DONE, "", True),)), CONFIG)
+        )
     )
     window.orders.table.selection_set("0")
     master.update()

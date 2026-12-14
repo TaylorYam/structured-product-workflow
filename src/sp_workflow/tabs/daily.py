@@ -17,14 +17,15 @@ from tkinter import messagebox, ttk
 from fcn_checker.check_config import ConfigPaths
 from fcn_checker.ui import Background, NextButton
 from sp_workflow import split_calendar
+from sp_workflow.after_write import AfterWrite, Observation, Recalc
 from sp_workflow.check_terms import TO_CONFIRM, CalcLine
-from sp_workflow.close_prices import CloseSummary
+from sp_workflow.close_prices import CloseSummary, HistoryReceipt
 from sp_workflow.daily_import import ImportReceipt, PriceCsvReceipt, PriceSummary
-from sp_workflow.eln_whitelist import WhitelistImport
-from sp_workflow.legacy_backfill import EXISTING, FILLED, SKIPPED
+from sp_workflow.eln_whitelist import WhitelistImport, WhitelistReceipt
+from sp_workflow.legacy_backfill import EXISTING, FILLED, SKIPPED, BackfillReceipt
 from sp_workflow.local_settings import FolderMemory
 from sp_workflow.observation import UNLOCKED, ObservationReceipt
-from sp_workflow.product_backfill import IMPORTED
+from sp_workflow.product_backfill import IMPORTED, ProductBackfillReceipt
 from sp_workflow.product_store import PricingState
 from sp_workflow.tabs.base import (
     TITLE,
@@ -38,15 +39,6 @@ from sp_workflow.tabs.base import (
 )
 from sp_workflow.tabs.recalc import Releaser, recalc_text
 from sp_workflow.window_actions import (
-    DailyResult,
-    HistoryResult,
-    LegacyResult,
-    Observation,
-    OtherProductsResult,
-    PriceCsvResult,
-    Recalc,
-    SplitCalendarResult,
-    WhitelistResult,
     import_close_history,
     import_eln_whitelist,
     import_legacy_products,
@@ -172,22 +164,22 @@ class DailyImportTab(Tab):
             before=lambda: self._starting(price_csv=str(source)),
         )
 
-    def _csv_done(self, result: PriceCsvResult) -> None:
+    def _csv_done(self, result: AfterWrite[PriceCsvReceipt]) -> None:
         receipt, recalc = result.receipt, result.recalc
         for line in receipt.lines:
             self.add_row((line.tdcc, line.kind, line.detail), problem=line.problem)
         self._show_recalc(recalc)
-        self._show_observation(result.observation.receipt)
+        observed_kpis, observed = self._observed(result.observation, hand_off=True)
         problems = len(receipt.lines)
         kpis = [("要注意（項）", problems, problems > 0), ("股價（筆）", receipt.prices.count, False)]
         if receipt.closes is not None:
             kpis.append(("收盤價（筆）", receipt.closes.stored, False))
         self.finish(
-            kpis + self._recalc_kpis(recalc) + _observation_kpis(result.observation),
+            kpis + self._recalc_kpis(recalc) + observed_kpis,
             f"完成（第 {receipt.run_id} 次匯入，回補股價）：{receipt.close_date:%Y-%m-%d} 收盤，"
             f"存成取價日 {receipt.prices.price_date:%Y-%m-%d}（等同隔天早上取價）。\n"
             f"{_price_text(receipt.prices)}\n{_close_text(receipt)}\n{recalc_text(recalc)}"
-            f"\n{observation_text(result.observation)}{self._hand_off_exits(result.observation)}"
+            f"\n{observed}"
             f"\n錯誤清單：{receipt.error_book_path}",
         )
         self.releaser.show(recalc)
@@ -202,24 +194,25 @@ class DailyImportTab(Tab):
             before=self._starting,
         )
 
-    def _splits_done(self, result: SplitCalendarResult) -> None:
-        receipt, observation = result.receipt, result.observation
+    def _splits_done(self, result: AfterWrite[split_calendar.CalendarReceipt]) -> None:
+        receipt = result.receipt
         for split in receipt.registered:
             self.add_row(("", "自動拆股登記", split_calendar.registered_text(split)), problem=False)
         for moved in receipt.moved:
             self.add_row(("", "改了生效日", split_calendar.moved_text(moved)), problem=False)
         for skipped in receipt.skipped:
             self.add_row(("", "沒有登記", f"{skipped.code}：{skipped.reason}"), problem=True)
-        self._show_observation(observation.receipt)
+        changed = bool(receipt.registered or receipt.moved)  # 沒有改到時沒有比價（`observation` 是空的）
+        observed_kpis, observed_text = self._observed(result.observation, "登記", hand_off=changed)
         kpis = [
             ("新登記（筆）", len(receipt.registered), False),
             ("改生效日（筆）", len(receipt.moved), False),
             ("要人工確認（筆）", len(receipt.skipped), bool(receipt.skipped)),
         ]
         observed = "沒有新的拆股，沒有重新比價。"
-        if receipt.registered or receipt.moved:
-            kpis += _observation_kpis(observation)
-            observed = f"{observation_text(observation, '登記')}{self._hand_off_exits(observation)}"
+        if changed:
+            kpis += observed_kpis
+            observed = observed_text
         self.finish(kpis, f"完成（匯入自動拆股登記）。\n{split_calendar.summary(receipt)}\n{observed}")
 
     def can_import_history(self) -> bool:
@@ -246,8 +239,8 @@ class DailyImportTab(Tab):
             before=starting,
         )
 
-    def _history_done(self, result: HistoryResult) -> None:
-        observation, result = result.observation, result.receipt
+    def _history_done(self, done: AfterWrite[HistoryReceipt]) -> None:
+        result = done.receipt
         for p in result.problems:
             if p.first is None or p.last is None:
                 when = "整列"
@@ -256,7 +249,7 @@ class DailyImportTab(Tab):
             else:
                 when = f"{p.first:%Y-%m-%d}～{p.last:%Y-%m-%d}"
             self.add_row((p.code, p.reason, f"{when}，{p.cells} 格"), problem=True)
-        self._show_observation(observation.receipt)
+        observed_kpis, observed = self._observed(done.observation, hand_off=True)
         listed = sum(p.cells for p in result.problems)
         kpis = [
             ("收盤價（筆）", result.summary.stored, False),
@@ -265,13 +258,12 @@ class DailyImportTab(Tab):
         ]
         book = f"錯誤清單：{result.error_book_path}" if result.error_book_path else "沒有問題，沒有寫錯誤清單。"
         self.finish(
-            kpis + _observation_kpis(observation),
+            kpis + observed_kpis,
             f"完成（歷史收盤價）：{result.first_date:%Y-%m-%d}～{result.last_date:%Y-%m-%d}，"
             f"代碼 {result.codes} 個，沒有價格 {result.missing} 格（休市日不算）。\n"
             f"{_summary_text(result.summary)}休市日有值、沒有存 {result.closed} 格；"
             f"超出交易所假日表涵蓋範圍、沒有存 {result.uncovered} 格；"
-            f"錯誤清單列了 {len(result.problems)} 項、{listed} 格。\n{book}\n{observation_text(observation)}"
-            f"{self._hand_off_exits(observation)}",
+            f"錯誤清單列了 {len(result.problems)} 項、{listed} 格。\n{book}\n{observed}",
         )
 
     def import_legacy(self) -> None:
@@ -293,12 +285,12 @@ class DailyImportTab(Tab):
             before=starting,
         )
 
-    def _legacy_done(self, result: LegacyResult) -> None:
-        observation, receipt = result.observation, result.receipt
+    def _legacy_done(self, result: AfterWrite[BackfillReceipt]) -> None:
+        receipt = result.receipt
         for line in receipt.lines:
             if line.result != EXISTING:  # 已存在的不列，數字在上面
                 self.add_row((line.tdcc, f"舊商品{line.result}", line.detail), problem=line.result == SKIPPED)
-        self._show_observation(observation.receipt)
+        observed_kpis, observed = self._observed(result.observation, hand_off=False)
         filled, existing, skipped = (receipt.count(r) for r in (FILLED, EXISTING, SKIPPED))
         kpis = [
             ("已補（檔）", filled, False),
@@ -310,9 +302,9 @@ class DailyImportTab(Tab):
             f"寫了舊清單事件 {receipt.events} 筆。" if receipt.has_status else "表上沒有「庫存狀態」欄，沒有寫事件。"
         )
         self.finish(
-            kpis + _observation_kpis(observation),
+            kpis + observed_kpis,
             f"完成（舊商品的價格與比價日）：已補 {filled} 檔、已存在 {existing} 檔、不匯入 {skipped} 檔；{events}\n"
-            f"{book}\n{observation_text(observation)}",
+            f"{book}\n{observed}",
         )
 
     def import_other_products(self) -> None:
@@ -334,12 +326,12 @@ class DailyImportTab(Tab):
             before=starting,
         )
 
-    def _other_products_done(self, result: OtherProductsResult) -> None:
-        observation, receipt = result.observation, result.receipt
+    def _other_products_done(self, result: AfterWrite[ProductBackfillReceipt]) -> None:
+        receipt = result.receipt
         for line in receipt.lines:
             if line.result != EXISTING:  # 已存在的不列，數字在上面
                 self.add_row((line.tdcc, f"其他商品{line.result}", line.detail), problem=line.result == SKIPPED)
-        self._show_observation(observation.receipt)
+        observed_kpis, observed = self._observed(result.observation, hand_off=False)
         imported, existing, skipped = (receipt.count(r) for r in (IMPORTED, EXISTING, SKIPPED))
         kpis = [
             ("已匯入（檔）", imported, False),
@@ -348,10 +340,10 @@ class DailyImportTab(Tab):
         ]
         book = f"錯誤清單：{receipt.error_book_path}" if receipt.error_book_path else "沒有問題，沒有寫錯誤清單。"
         self.finish(
-            kpis + _observation_kpis(observation),
+            kpis + observed_kpis,
             f"完成（既有的 FCN 以外商品）：已匯入 {imported} 檔、已存在 {existing} 檔、不匯入 {skipped} 檔；"
             f"FCN 與不支援的商品 {receipt.ignored} 列沒有匯入。\n交易明細（含 FC）請用「只匯交易明細」重匯交易清單補上。\n"
-            f"{book}\n{observation_text(observation)}",
+            f"{book}\n{observed}",
         )
 
     def import_whitelist(self) -> None:
@@ -387,7 +379,7 @@ class DailyImportTab(Tab):
 
         self.runner.run_action(read_whitelist_import, "讀取目前的白名單…", confirm)
 
-    def _whitelist_done(self, result: WhitelistResult) -> None:
+    def _whitelist_done(self, result: AfterWrite[WhitelistReceipt]) -> None:
         receipt, recalc = result.receipt, result.recalc
         if receipt.previous is not None:  # 第一次匯入全部都是新增，不逐檔列
             for kind, rows in (("白名單新增", receipt.added), ("白名單移除", receipt.removed)):
@@ -423,9 +415,19 @@ class DailyImportTab(Tab):
         )
 
     def _reobserved(self, result: ObservationReceipt) -> None:
-        observation = Observation(result)
-        self._show_observation(result)
-        self.finish(_observation_kpis(observation), f"完成（重新比價全部）。\n{observation_text(observation)}")
+        kpis, observed = self._observed(Observation(result), hand_off=False)
+        self.finish(kpis, f"完成（重新比價全部）。\n{observed}")
+
+    def _observed(
+        self, observation: Observation, saved: str = "匯入", *, hand_off: bool
+    ) -> tuple[list[tuple[str, int, bool]], str]:
+        """比價結果的呈現，這一頁的完成訊息都用它（#723）：結果表列出有變的（`_show_observation`），回傳重點數字與
+        完成訊息裡的比價一句；`hand_off` 時比到某一天就帶到出場清單（#171），那一句接在後面。"""
+        self._show_observation(observation.receipt)
+        text = observation_text(observation, saved)
+        if hand_off:
+            text += self._hand_off_exits(observation)
+        return _observation_kpis(observation), text
 
     def _show_observation(self, receipt: ObservationReceipt | None) -> None:
         """結果表列出這次有變的存續事件、寫不進去的與還沒完成的比價狀態（#155）。"""
@@ -461,12 +463,13 @@ class DailyImportTab(Tab):
         to_confirm = recalc.receipt.count(TO_CONFIRM)
         return [("核對條件待確認（檔）", to_confirm, to_confirm > 0)]
 
-    def _done(self, result: DailyResult) -> None:
+    def _done(self, result: AfterWrite[ImportReceipt]) -> None:
         receipt, recalc = result.receipt, result.recalc
         for line in receipt.lines:
             self.add_row((line.tdcc, line.kind, line.detail), problem=line.problem)
         self._show_recalc(recalc)
-        self._show_observation(result.observation.receipt)
+        stored = receipt.closes is not None  # 寫了收盤價才比價（#280；沒有寫時 `observation` 是空的）
+        observed_kpis, observed_text = self._observed(result.observation, hand_off=stored)
         problems = sum(line.problem for line in receipt.lines)
         normal = len(receipt.lines) - problems
         prices = receipt.prices
@@ -480,9 +483,9 @@ class DailyImportTab(Tab):
         else:
             price_text = f"{_price_text(prices)}\n{_daily_close_text(receipt)}"
         observed = ""
-        if receipt.closes is not None:  # 寫了收盤價才比價（#280）
-            kpis += _observation_kpis(result.observation)
-            observed = f"\n{observation_text(result.observation)}{self._hand_off_exits(result.observation)}"
+        if stored:
+            kpis += observed_kpis
+            observed = f"\n{observed_text}"
         self.finish(
             kpis + self._recalc_kpis(recalc),
             f"完成（第 {receipt.run_id} 次匯入）：{normal} 項正常、{problems} 項要注意；"

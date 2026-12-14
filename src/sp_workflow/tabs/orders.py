@@ -11,6 +11,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from fcn_checker.check_config import ConfigPaths
 from fcn_checker.ui import Background, NextButton
+from sp_workflow.after_write import Recalc
 from sp_workflow.check_terms import CalcLine
 from sp_workflow.import_config import ImportConfig
 from sp_workflow.local_settings import FolderMemory
@@ -21,7 +22,7 @@ from sp_workflow.status import ImportResult, OrderReview, Risk
 from sp_workflow.tabs.base import TITLE, BackgroundFactory, DatabaseLogin, Tab
 from sp_workflow.tabs.editor import OrderEditor
 from sp_workflow.tabs.recalc import Releaser, recalc_text, status_counts
-from sp_workflow.window_actions import OrderImportResult, ReadResult, Recalc, import_order_sheet, read_order_sheet
+from sp_workflow.window_actions import OrderImportResult, ReadResult, import_order_sheet, read_order_sheet
 
 IMPORTABLE = frozenset((OrderReview.TO_CHECK, OrderReview.READY))  # 讀取時有提醒但可以匯入、可以匯入
 
@@ -309,9 +310,8 @@ class OrderTermsTab(Tab):
 
     def _saved(self, result: OrderImportResult) -> None:
         self.unsaved = False
-        receipt, calcs = result.receipt, result.recalc
-        config = None if self.read is None else self.read.config  # 放行後重算要用
-        recalc = Recalc(calcs, config, result.recalc_error)
+        receipt, recalc = result.receipt, result.recalc  # `recalc.config` 是匯入用的設定，放行後重算要用
+        calcs = recalc.receipt
         self.imported = {line.tdcc: line for line in receipt.lines}
         for line in () if calcs is None else calcs.lines:
             if line.risk is not None:

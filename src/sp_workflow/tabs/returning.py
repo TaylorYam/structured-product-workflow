@@ -14,12 +14,13 @@ from tkinter import filedialog, messagebox, ttk
 
 from fcn_checker.check_config import ConfigPaths
 from fcn_checker.ui import Background, HintBar, NextButton
+from sp_workflow.after_write import AfterWrite
 from sp_workflow.generic_backfill import DATABASE, GenericReceipt
 from sp_workflow.generic_workbook import has_month_sheets
 from sp_workflow.local_settings import FolderMemory
 from sp_workflow.returning import PENDING_SUFFIX, ReturnReceipt
 from sp_workflow.tabs.base import TITLE, BackgroundFactory, DatabaseLogin, Tab, ask_dir, record_note
-from sp_workflow.window_actions import ReturnResult, fill_generic, fill_generic_workbook, run_return
+from sp_workflow.window_actions import fill_generic, fill_generic_workbook, run_return
 
 RETURN_COLUMNS = (("tdcc", "TDCC", 130), ("ts", "TS", 70), ("iis", "IIS", 70), ("reason", "原因", 450))
 GENERIC_COLUMNS = (
@@ -230,7 +231,7 @@ class ReturnTab(Tab):
             )
         self.finish(kpis, "\n".join((status, *receipt.notes)))
 
-    def _done(self, result: ReturnResult) -> None:
+    def _done(self, result: AfterWrite[ReturnReceipt]) -> None:
         recorded, receipt = result.recorded, result.receipt
         for o in receipt.outcomes:
             self.add_row((o.tdcc, o.ts, o.iis, o.reason), problem=o.blocked or o.pending or bool(o.reason))

@@ -11,6 +11,7 @@ import pytest
 
 import sp_workflow.tabs.returning
 from generic_workbook_synth import Sheet, build, row
+from sp_workflow.after_write import AfterWrite
 from sp_workflow.generic_backfill import NOT_FOUND, GenericLine, GenericReceipt
 from sp_workflow.mail_drafts import DRAFTED, DraftOutcome, DraftReceipt
 from sp_workflow.returning import (
@@ -23,7 +24,6 @@ from sp_workflow.returning import (
     ReturnReceipt,
 )
 from sp_workflow.step_records import Recorded
-from sp_workflow.window_actions import DraftResult, ReturnResult
 from window_synth import new_window
 
 MONTH, DAY = "ELN待建檔_202612", dt.date(2026, 12, 11)
@@ -36,7 +36,7 @@ def test_return_page_shows_key_figures_when_done(master, tmp_path: Path) -> None
         ReturnOutcome("147000000002", NOT_RETURNED, NOT_RETURNED, "核對結果檔沒有這個商品"),
     )
 
-    window.returning._done(ReturnResult(ReturnReceipt(tmp_path / "放回清單.xlsx", outcomes)))
+    window.returning._done(AfterWrite(ReturnReceipt(tmp_path / "放回清單.xlsx", outcomes)))
 
     assert window.returning.kpis.values == (
         ("已放回或已在（檔）", 1, False),
@@ -49,7 +49,7 @@ def test_return_page_shows_key_figures_when_done(master, tmp_path: Path) -> None
 def test_a_new_check_result_clears_the_last_return(master, tmp_path: Path) -> None:
     window = new_window(master, tmp_path)
     window.returning._done(
-        ReturnResult(ReturnReceipt(tmp_path / "放回清單.xlsx", (ReturnOutcome("147000000001", RETURNED, RETURNED),)))
+        AfterWrite(ReturnReceipt(tmp_path / "放回清單.xlsx", (ReturnOutcome("147000000001", RETURNED, RETURNED),)))
     )
 
     window.returning.receive(tmp_path / "核對結果.xlsx", None)
@@ -61,7 +61,7 @@ def test_return_page_says_when_step_records_were_not_written(master, tmp_path: P
     window = new_window(master, tmp_path)
     receipt = ReturnReceipt(tmp_path / "放回清單.xlsx", (ReturnOutcome("147000000001", RETURNED, RETURNED),))
 
-    window.returning._done(ReturnResult(receipt, Recorded(error="資料表還沒建立")))
+    window.returning._done(AfterWrite(receipt, recorded=Recorded(error="資料表還沒建立")))
 
     assert "步驟紀錄沒有寫進資料庫：資料表還沒建立（清單照常產出）" in window.returning.status_var.get()
 
@@ -73,8 +73,8 @@ def pasted(tab) -> str:
     return tab.tdcc_text.get("1.0", tk.END).strip()
 
 
-def returned(*outcomes: ReturnOutcome) -> ReturnResult:
-    return ReturnResult(ReturnReceipt(Path("D:/out/放回清單.xlsx"), outcomes))
+def returned(*outcomes: ReturnOutcome) -> AfterWrite:
+    return AfterWrite(ReturnReceipt(Path("D:/out/放回清單.xlsx"), outcomes))
 
 
 PASSED = ReturnOutcome("147000000001", RETURNED, RETURNED, "商品資料夾還有舊的待確認檔")  # 只提醒，仍算通過
@@ -182,7 +182,7 @@ def test_returning_again_withdraws_the_next_step_to_mail(master, tmp_path: Path,
 def test_handing_over_clears_the_last_mail_results(master, tmp_path: Path) -> None:
     window = new_window(master, tmp_path)
     receipt = DraftReceipt(tmp_path / "寄信草稿清單.xlsx", (DraftOutcome("147000000001", DRAFTED),), last_import=None)
-    window.mail._done(DraftResult(receipt))
+    window.mail._done(AfterWrite(receipt))
 
     window.returning._done(returned(PASSED))
 

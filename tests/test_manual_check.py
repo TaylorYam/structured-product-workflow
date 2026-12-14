@@ -14,6 +14,7 @@ from fcn_checker.backfill import expected_slots
 from fcn_checker.orders.reference import autocall_date_key
 from fcn_checker.standard_fields import AutocallSchedule
 from order_synth import CONFIG, VALUES, A, order_row
+from sp_workflow.after_write import Observation
 from sp_workflow.check_terms import DONE, recalculate
 from sp_workflow.daily_import import import_daily
 from sp_workflow.database import OperatorError
@@ -226,14 +227,13 @@ def test_vwap_products_need_initial_prices_and_derive_the_others(pg, tmp_path) -
 
 
 @pytest.mark.db
-def test_the_window_action_locks_then_prices_everything(pg, pg_settings, tmp_path) -> None:
+def test_the_window_action_locks_with_the_dates_by_period(pg, pg_settings, tmp_path) -> None:
     """比價日照期別放（#648）：「-」佔住的期別寫空白，不會去掉「-」再依序往前放。"""
     ready(pg, tmp_path)
 
     result = manual_check(pg_settings, entry(autocall=(MONTHLY[0], None, None, None, None, FINAL)), CONFIG)
 
-    assert result.receipt.tdcc == A and result.observation.receipt is not None
-    assert [r.tdcc for r in result.observation.receipt.results] == [A]
+    assert result.receipt.tdcc == A  # 之後的比價見 test_after_write
     stored = read(pg, A)
     assert stored is not None and stored.locked_at is not None
     assert autocall_rows(pg) == [(1, MONTHLY[0]), *((n, None) for n in range(2, 6)), (6, FINAL)] + [
@@ -443,7 +443,7 @@ def test_correcting_a_locked_products_dates_lets_observation_run_again(pg, pg_se
     stored = read(pg, A)
     assert stored is not None and stored.locked_at == locked_at, "商品維持鎖住"
     assert autocall_rows(pg) == [*enumerate(MONTHLY, 1), *((n, None) for n in range(7, 13))]
-    assert result.observation is not None and result.observation.receipt is not None
+    assert result.observation.receipt is not None
     (after,) = [r for r in result.observation.receipt.results if r.tdcc == A]
     assert (after.status, after.reason) == (Pricing.ON_BOOK, "第 3 期 KO 96%"), "照更正後的期數算 KO%"
     logs = pg.execute(
@@ -507,7 +507,7 @@ def test_unchanged_dates_write_nothing_and_skip_observation(pg, pg_settings, tmp
 
     result = correct_autocall_dates(pg_settings, correction(pg), CONFIG)
 
-    assert not result.receipt.saved and result.receipt.changes == () and result.observation is None
+    assert not result.receipt.saved and result.receipt.changes == () and result.observation == Observation(), "沒有比價"
     assert pg.execute("SELECT count(*) FROM workflow.term_correction").fetchone() == (1,), "只有第一次的更正"
 
 
@@ -554,7 +554,7 @@ def test_an_exit_wrongly_observed_under_the_old_layout_is_cleared_after_correcti
     assert result.receipt.saved and result.receipt.exited == "KO 2026-11-18" and result.receipt.revisit
     assert current(pg) == [], "出場事件清掉"
     assert lifecycle_status(pg, [A])[A].status == Lifecycle.IN_STOCK
-    assert result.observation is not None and result.observation.receipt is not None
+    assert result.observation.receipt is not None
     found = result.observation.receipt
     (after,) = [r for r in found.results if r.tdcc == A]
     assert (after.status, after.reason) == (Pricing.ON_BOOK, "第 3 期 KO 96%")
@@ -573,7 +573,7 @@ def test_a_different_exit_after_correction_replaces_the_event(pg, pg_settings, t
 
     assert current(pg) == [("KO", KO_DAY, OBSERVATION)]
     assert lifecycle_status(pg, [A])[A].status == Lifecycle.KO
-    assert result.observation is not None and result.observation.receipt is not None
+    assert result.observation.receipt is not None
     (change,) = result.observation.receipt.changes
     assert (change.previous, change.current) == ((("KO", str(WRONG_KO), None),), (("KO", str(KO_DAY), None),))
 
@@ -587,7 +587,7 @@ def test_an_exited_product_with_unchanged_dates_is_not_observed_again(pg, pg_set
 
     result = correct_autocall_dates(pg_settings, correction(pg), CONFIG)
 
-    assert not result.receipt.saved and not result.receipt.revisit and result.observation is None
+    assert not result.receipt.saved and not result.receipt.revisit and result.observation == Observation(), "沒有比價"
     assert current(pg) == [("KO", WRONG_KO, OBSERVATION)]
 
 
@@ -604,6 +604,6 @@ def test_exits_with_other_sources_are_not_observed_again(pg, pg_settings, tmp_pa
     assert result.receipt.saved and result.receipt.exited == "顧客贖回 2026-11-20"
     assert not result.receipt.revisit
     assert current(pg) == before == [("顧客贖回", dt.date(2026, 11, 20), MANUAL)]
-    assert result.observation is not None and result.observation.receipt is not None
+    assert result.observation.receipt is not None
     (after,) = [r for r in result.observation.receipt.results if r.tdcc == A]
     assert after.status == Pricing.EXITED and result.observation.receipt.changes == ()

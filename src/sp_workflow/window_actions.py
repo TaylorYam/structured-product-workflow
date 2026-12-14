@@ -1,7 +1,8 @@
 """視窗按鈕背後的動作（#125）：每個作業員動作一個 function，吃連線設定與輸入、回傳結果。
 
 連資料庫、transaction 的邊界與容錯都在這裡；視窗（`app.py`）只收輸入、在背景呼叫一個動作、顯示結果。
-匯入成功、之後的重算失敗時匯入保留（ADR 0012）：重算的錯誤不丟出，原因放在結果裡；起單資料匯入之後還重讀每檔資料庫的值。
+寫入之後接著做的事（重算核對條件、比價、步驟紀錄）由動作本體挑，政策與結果形狀 `AfterWrite` 在 `after_write`（#723）：
+各自一個 transaction，後續失敗時寫入保留（ADR 0012），錯誤不丟出，原因放在結果裡；起單資料匯入之後還重讀每檔資料庫的值。
 寄信草稿分兩個動作（讀最近一次匯入 → 建草稿），中間的確認對話框留在視窗。
 準備、放回、建草稿的步驟紀錄（#151）在清單產出之後另寫；寫入失敗不丟出（清單已經產出），原因放在結果裡。
 收盤價（#153）要用交易所假日表判斷休市日：回補股價讀不到假日表時照樣匯股價、收盤價不存；
@@ -11,7 +12,9 @@
 拆股登記（#270）存檔後同樣重讀，並比價全部（受影響、由比價判定出場的商品重新比）；比價失敗時登記保留，原因放在結果裡。
 匯入自動拆股登記（#509，`split_calendar`）是每日匯入頁另一個按鈕，不碰每日匯入：連資料庫前抓行事曆，登記與對齊整段一個
 transaction（出錯整段不寫、原因放在結果裡），有改到才比價全部。
-比價程式出錯、自動拆股登記出了非預期的錯時只把一行原因放在結果裡，完整 traceback 用 `fcn_checker.error_log.report` 記在本機（#720）。
+人工維護存檔（`save_product`）刻意不比價：比價狀態等下一次每日匯入才更新（使用者 2026-12-14 決定，#723）。
+比價程式出錯（`after_write.observe`）、自動拆股登記出了非預期的錯時只把一行原因放在結果裡，完整 traceback 用
+`fcn_checker.error_log.report` 記在本機（#720）。
 可連結標的白名單（#273）分兩個動作（讀目前這一份 → 匯入），中間的確認與選檔留在視窗；匯入整份一個 transaction，
 之後的重算失敗時匯入保留。
 transaction 的範圍（#205）：每日匯入、回補股價、歷史收盤價、起單資料匯入、舊商品補資料、其他商品回補（#303）與準備、
@@ -24,7 +27,7 @@ transaction 的範圍（#205）：每日匯入、回補股價、歷史收盤價�
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
@@ -36,14 +39,19 @@ from fcn_checker.config import load_reference_format
 from fcn_checker.ingestion import IngestionError
 from fcn_checker.trading_calendar import TradingCalendar
 from sp_workflow import split_calendar
-from sp_workflow.check_terms import (
-    CalcLine,
-    CalcReceipt,
-    CheckTermsError,
-    load_calendar,
-    recalculate,
-    release_differences,
+from sp_workflow.after_write import (
+    AfterWrite,
+    Observation,
+    Recalc,
+    calendar_or_none,
+    first_line,
+    observe,
+    recalc_from,
+    recalc_with,
+    record_steps,
+    record_with,
 )
+from sp_workflow.check_terms import CalcLine, load_calendar, release_differences
 from sp_workflow.close_prices import HistoryReceipt, import_history
 from sp_workflow.credit_ratings import Entity, Rating, RatingRows, add_entity, add_rating, delete_latest, edit_latest
 from sp_workflow.credit_ratings import load_rows as load_ratings
@@ -135,7 +143,6 @@ from sp_workflow.returning import ReturnError, ReturnReceipt, batch_tdccs, retur
 from sp_workflow.risk_level import RiskLevel, risk_levels
 from sp_workflow.step_records import (
     SENT_STEP,
-    Recorded,
     StepRecord,
     already_sent,
     drafted_records,
@@ -155,115 +162,12 @@ _Rows = TypeVar("_Rows")  # 寫完重讀的全部列（`_write_then_reload`）
 
 
 @dataclass(frozen=True)
-class Recalc:
-    """匯入後重算核對條件（#88）與風險等級（#238）的結果；重算失敗時只有 error（匯入已經寫進資料庫）。"""
-
-    receipt: CalcReceipt | None = None
-    config: ImportConfig | None = None  # 放行後重算要用
-    error: str = ""
-
-
-@dataclass(frozen=True)
-class Observation:
-    """匯入收盤價後的比價（#155）結果；比價失敗時只有 error（匯入已經寫進資料庫）。"""
-
-    receipt: ObservationReceipt | None = None
-    error: str = ""
-
-
-@dataclass(frozen=True)
-class DailyResult:
-    receipt: ImportReceipt
-    recalc: Recalc = Recalc()
-    observation: Observation = Observation()  # 沒有寫收盤價（只匯交易明細、讀不到假日表）時沒有跑
-
-
-@dataclass(frozen=True)
-class SplitCalendarResult:
-    """匯入自動拆股登記（#509）與之後的比價；沒有新登記、沒有改生效日時不比價。"""
-
-    receipt: split_calendar.CalendarReceipt
-    observation: Observation = Observation()
-
-
-@dataclass(frozen=True)
-class PriceCsvResult:
-    receipt: PriceCsvReceipt
-    recalc: Recalc = Recalc()
-    observation: Observation = Observation()
-
-
-@dataclass(frozen=True)
-class HistoryResult:
-    receipt: HistoryReceipt
-    observation: Observation = Observation()
-
-
-@dataclass(frozen=True)
-class LegacyResult:
-    """匯入舊商品的價格與比價日（#154）與之後的比價。"""
-
-    receipt: BackfillReceipt
-    observation: Observation = Observation()
-
-
-@dataclass(frozen=True)
-class OtherProductsResult:
-    """回補既有的 FCN 以外商品（#303）與之後的比價。"""
-
-    receipt: ProductBackfillReceipt
-    observation: Observation = Observation()
-
-
-@dataclass(frozen=True)
-class ManualCheckResult:
-    """人工核對完成（#527）：寫入並鎖住的結果與之後的比價。"""
-
-    receipt: ManualCheckReceipt
-    observation: Observation = Observation()
-
-
-@dataclass(frozen=True)
-class AutocallResult:
-    """已鎖住商品更正比價日（#650）：寫入的結果與之後的比價（沒有改任何格子時沒有比價）。"""
-
-    receipt: AutocallReceipt
-    observation: Observation | None = None
-
-
-@dataclass(frozen=True)
 class SplitResult:
     """拆股登記存檔（#270）後的全部登記與比價結果。"""
 
     splits: tuple[Split, ...]
     observation: Observation = Observation()
     adjusted: int = 0  # 這個代碼的價格已經含這次拆股的標的數（#275；比價跑了才算出）
-
-
-@dataclass(frozen=True)
-class WhitelistResult:
-    """匯入可連結標的白名單（#273）與之後的重算。"""
-
-    receipt: WhitelistReceipt
-    recalc: Recalc = Recalc()
-
-
-@dataclass(frozen=True)
-class PrepareResult:
-    receipt: PrepareReceipt
-    recorded: Recorded = Recorded()
-
-
-@dataclass(frozen=True)
-class ReturnResult:
-    receipt: ReturnReceipt
-    recorded: Recorded = Recorded()
-
-
-@dataclass(frozen=True)
-class DraftResult:
-    receipt: DraftReceipt
-    recorded: Recorded = Recorded()
 
 
 @dataclass(frozen=True)
@@ -280,12 +184,11 @@ class ReadResult:
 class OrderImportResult:
     """按一次「匯入資料庫」的結果：匯入、重算核對條件（#88）、重讀資料庫的值。
 
-    重算和匯入分開兩個 transaction（ADR 0012）：重算失敗時匯入照樣保留，`recalc` 是 None、`recalc_error` 寫原因。
+    重算和匯入分開兩個 transaction（ADR 0012，`after_write.recalc_with`）：重算失敗時匯入照樣保留，`recalc` 只有原因。
     """
 
     receipt: BatchReceipt
-    recalc: CalcReceipt | None = None
-    recalc_error: str = ""
+    recalc: Recalc = Recalc()
     reload_error: str = ""  # 匯入成功但重讀資料庫狀態失敗
     risks: Mapping[str, RiskLevel] = field(default_factory=dict)  # 重讀的風險等級（#238；重讀失敗時空的）
 
@@ -325,106 +228,66 @@ class Opened:
     stored: Stored | None = None  # 打開時資料庫存的這檔（比價寫入、只能看的值由畫面取）；還沒有商品條件時 None
 
 
-def _recalculate_after_import(conn: psycopg.Connection, paths: ConfigPaths) -> Recalc:
-    """匯入之後重算；讀不到設定檔（假日表、上手編號對照、風險等級設定等）或重算失敗時不丟錯誤（匯入已經完成），
-    說明放在結果裡。"""
-    try:
-        config = load_import_config(paths)
-    except ImportConfigError as exc:
-        return Recalc(error=_first_line(exc))
-    return _recalculate(conn, config)
-
-
-def _recalculate(conn: psycopg.Connection, config: ImportConfig) -> Recalc:
-    import psycopg
-
-    try:
-        return Recalc(recalculate(conn, config), config)
-    except (CheckTermsError, psycopg.Error) as exc:
-        return Recalc(error=_first_line(exc))
-
-
-def _observe_after_write(
-    conn: psycopg.Connection, calendar: TradingCalendar | None, revisit: Collection[str] = ()
-) -> Observation:
-    """寫好收盤價、舊商品、拆股登記或更正比價日之後比價全部（`revisit` 的已出場商品重新比）；
-    讀不到假日表或比價失敗時不丟錯誤（寫入已經完成），說明放在結果裡。"""
-    import psycopg
-
-    if calendar is None:
-        return Observation(error="讀不到交易所假日表，這次沒有比價")
-    try:
-        return Observation(observe_all(conn, calendar, revisit=revisit))
-    except (LifecycleError, psycopg.Error) as exc:
-        return Observation(error=_first_line(exc))
-    except Exception as exc:  # 程式錯誤也不能讓已經寫好的資料跟著失敗；traceback 記在本機（#720）
-        error_log.report("比價", exc)
-        return Observation(error=f"比價程式出錯（{type(exc).__name__}：{_first_line(exc)}）")
-
-
 # ---------- 1 每日匯入 ----------
 
 
-def run_daily_import(settings: ConnectionSettings, daily: Path, paths: ConfigPaths, *, prices: bool) -> DailyResult:
+def run_daily_import(
+    settings: ConnectionSettings, daily: Path, paths: ConfigPaths, *, prices: bool
+) -> AfterWrite[ImportReceipt]:
     """匯入每日更新（`prices` 為 False 時只匯交易明細；有股價時同時寫收盤價，#280），再重算核對條件；
     寫了收盤價就再比價（#155）。"""
-    try:
-        calendar = load_calendar(paths.exchange_holidays) if prices else None
-    except CheckTermsError:
-        calendar = None  # 收盤價這次不存；讀不到的原因由重算寫在結果裡
+    calendar = calendar_or_none(paths) if prices else None  # 讀不到時收盤價這次不存；原因由重算寫在結果裡
     with connect(settings) as conn:
         receipt = import_daily(daily, conn, prices=prices, calendar=calendar)
-        recalc = _recalculate_after_import(conn, paths)
+        recalc = recalc_from(conn, paths)
         if receipt.closes is None:
-            return DailyResult(receipt, recalc)
-        return DailyResult(receipt, recalc, _observe_after_write(conn, calendar))
+            return AfterWrite(receipt, recalc)
+        return AfterWrite(receipt, recalc, observe(conn, calendar))
 
 
-def run_price_csv(settings: ConnectionSettings, source: Path, paths: ConfigPaths) -> PriceCsvResult:
+def run_price_csv(settings: ConnectionSettings, source: Path, paths: ConfigPaths) -> AfterWrite[PriceCsvReceipt]:
     """回補股價（#112）：匯入一個 MarketData CSV（同時寫收盤價，#153），再重算核對條件、比價（#155）；交易明細不動。"""
-    try:
-        calendar = load_calendar(paths.exchange_holidays)
-    except CheckTermsError:
-        calendar = None  # 收盤價這次不存；讀不到的原因由重算寫在結果裡
+    calendar = calendar_or_none(paths)  # 讀不到時收盤價這次不存；原因由重算寫在結果裡
     with connect(settings) as conn:
         receipt = import_price_csv(source, conn, calendar)
-        recalc = _recalculate_after_import(conn, paths)
-        return PriceCsvResult(receipt, recalc, _observe_after_write(conn, calendar))
+        recalc = recalc_from(conn, paths)
+        return AfterWrite(receipt, recalc, observe(conn, calendar))
 
 
-def import_close_history(settings: ConnectionSettings, source: Path, paths: ConfigPaths) -> HistoryResult:
+def import_close_history(settings: ConnectionSettings, source: Path, paths: ConfigPaths) -> AfterWrite[HistoryReceipt]:
     """匯入歷史收盤價（#153，維護選單），再比價（#155）：讀不到假日表、檔案格式不對或寫不出錯誤清單就整份不匯入。"""
     calendar = load_calendar(paths.exchange_holidays)
     with connect(settings) as conn:
         receipt = import_history(source, conn, calendar)
-        return HistoryResult(receipt, _observe_after_write(conn, calendar))
+        return AfterWrite(receipt, observation=observe(conn, calendar))
 
 
-def import_legacy_products(settings: ConnectionSettings, source: Path, paths: ConfigPaths) -> LegacyResult:
+def import_legacy_products(
+    settings: ConnectionSettings, source: Path, paths: ConfigPaths
+) -> AfterWrite[BackfillReceipt]:
     """匯入舊商品的價格與比價日（#154，維護選單），再比價（#155）：讀不到參考條件表格式、檔案不對就整份不匯入。"""
     try:
         fmt = load_reference_format(paths.reference_format)
     except IngestionError as exc:
         raise LegacyBackfillError(f"{exc}，整份不匯入") from exc
-    try:
-        calendar = load_calendar(paths.exchange_holidays)
-    except CheckTermsError:
-        calendar = None  # 照樣匯入；比價寫「讀不到交易所假日表」
+    calendar = calendar_or_none(paths)  # 讀不到時照樣匯入；比價寫「讀不到交易所假日表」
     with connect(settings) as conn:
         receipt = backfill_legacy(conn, source, fmt)
-        return LegacyResult(receipt, _observe_after_write(conn, calendar))
+        return AfterWrite(receipt, observation=observe(conn, calendar))
 
 
-def import_other_products(settings: ConnectionSettings, source: Path, paths: ConfigPaths) -> OtherProductsResult:
+def import_other_products(
+    settings: ConnectionSettings, source: Path, paths: ConfigPaths
+) -> AfterWrite[ProductBackfillReceipt]:
     """回補既有的 FCN 以外商品（#303，維護選單），再比價：讀不到設定檔、檔案不對就整份不匯入。"""
     try:
         fmt = load_reference_format(paths.reference_format)
         config = load_import_config(paths)
     except (IngestionError, ImportConfigError) as exc:
-        raise ProductBackfillError(f"{_first_line(exc)}，整份不匯入") from exc
+        raise ProductBackfillError(f"{first_line(exc)}，整份不匯入") from exc
     with connect(settings) as conn:
         receipt = backfill_products(conn, source, fmt, config)
-        return OtherProductsResult(receipt, _observe_after_write(conn, config.calendar))
+        return AfterWrite(receipt, observation=observe(conn, config.calendar))
 
 
 def read_whitelist_import(settings: ConnectionSettings) -> WhitelistImport | None:
@@ -433,16 +296,20 @@ def read_whitelist_import(settings: ConnectionSettings) -> WhitelistImport | Non
         return current_import(conn)
 
 
-def import_eln_whitelist(settings: ConnectionSettings, source: Path, paths: ConfigPaths) -> WhitelistResult:
+def import_eln_whitelist(
+    settings: ConnectionSettings, source: Path, paths: ConfigPaths
+) -> AfterWrite[WhitelistReceipt]:
     """匯入可連結標的白名單（#273，維護選單）：整份檢查完才取代資料庫的白名單（格式不對丟 `WhitelistError`、不寫入），
     再重算還沒鎖住的商品（風險等級的 ETF 清單跟著換）。"""
     whitelist = read_whitelist(source)
     with connect(settings) as conn:
         receipt = import_whitelist(conn, whitelist, source)
-        return WhitelistResult(receipt, _recalculate_after_import(conn, paths))
+        return AfterWrite(receipt, recalc_from(conn, paths))
 
 
-def import_split_calendar(settings: ConnectionSettings, paths: ConfigPaths) -> SplitCalendarResult:
+def import_split_calendar(
+    settings: ConnectionSettings, paths: ConfigPaths
+) -> AfterWrite[split_calendar.CalendarReceipt]:
     """匯入自動拆股登記（#509）：抓 Yahoo、Nasdaq 拆股行事曆 → 登記、對齊收盤價斷層 → 有改到就比價全部
     （受影響、由比價判定出場的重新比）。讀不到假日表時丟 `CheckTermsError`（對不到標的的交易所）。"""
     calendar = load_calendar(paths.exchange_holidays)
@@ -450,8 +317,8 @@ def import_split_calendar(settings: ConnectionSettings, paths: ConfigPaths) -> S
     with connect(settings) as conn:
         receipt = _register_from_calendar(conn, fetched, calendar)
         if not receipt.registered and not receipt.moved:
-            return SplitCalendarResult(receipt)
-        return SplitCalendarResult(receipt, _observe_after_write(conn, calendar, receipt.revisit))
+            return AfterWrite(receipt)
+        return AfterWrite(receipt, observation=observe(conn, calendar, receipt.revisit))
 
 
 def _register_from_calendar(
@@ -465,7 +332,7 @@ def _register_from_calendar(
         if not isinstance(exc, OperatorError):
             error_log.report("匯入自動拆股登記", exc)
         return split_calendar.CalendarReceipt(
-            errors=(*fetched.errors, f"自動登記沒有完成，這次沒有登記（{type(exc).__name__}：{_first_line(exc)}）")
+            errors=(*fetched.errors, f"自動登記沒有完成，這次沒有登記（{type(exc).__name__}：{first_line(exc)}）")
         )
 
 
@@ -482,34 +349,6 @@ def release_line(
     """放行差異（#88）：記下放行人與時間，再重算那一檔（核對條件與風險等級）。"""
     with connect(settings) as conn:
         return release_differences(conn, tdcc, differences, config)
-
-
-def _record_steps(settings: ConnectionSettings | None, records: Sequence[StepRecord]) -> Recorded:
-    """清單產出之後寫步驟紀錄；沒有連線設定（只用 Excel 跑）時不寫，連不上或寫入失敗時原因放在結果裡。
-
-    沒有要寫的（例如整批跳過）不連資料庫。
-    """
-    if settings is None:
-        return Recorded(skipped=True)
-    if not records:
-        return Recorded()
-    try:
-        conn = connect(settings)
-    except SchemaOutdatedError as exc:  # 不是登入問題，不用重問密碼
-        return Recorded(error=_first_line(exc))
-    except DatabaseError as exc:
-        return Recorded(error=_first_line(exc), database_error=exc)
-    with conn:
-        return _record_with(conn, records)
-
-
-def _record_with(conn: psycopg.Connection, records: Sequence[StepRecord]) -> Recorded:
-    import psycopg
-
-    try:
-        return Recorded(write_records(conn, records))
-    except psycopg.Error as exc:
-        return Recorded(error=_first_line(exc))
 
 
 # ---------- 2 起單資料 ----------
@@ -543,29 +382,29 @@ def import_order_sheet(
 
     with connect(settings) as conn:
         receipt = write_batch(conn, drafts, config)
-        recalc = _recalculate(conn, config)
+        calc = recalc_with(conn, config)
         try:
             for draft in drafts:
                 draft.reload(read(conn, draft.tdcc))
             risks = risk_levels(conn, [draft.tdcc for draft in drafts])
         except psycopg.Error as exc:
-            return OrderImportResult(receipt, recalc.receipt, recalc.error, _first_line(exc))
-        return OrderImportResult(receipt, recalc.receipt, recalc.error, risks=risks)
+            return OrderImportResult(receipt, calc, first_line(exc))
+        return OrderImportResult(receipt, calc, risks=risks)
 
 
 # ---------- 3 準備、5 放回 ----------
 
 
-def run_prepare(settings: ConnectionSettings | None, text: str, root: Path, out: Path) -> PrepareResult:
+def run_prepare(settings: ConnectionSettings | None, text: str, root: Path, out: Path) -> AfterWrite[PrepareReceipt]:
     """準備批次（產生批次資料夾與準備清單），再為已準備的每檔留步驟紀錄。"""
     receipt = prepare_batch(text, root, out)
-    return PrepareResult(receipt, _record_steps(settings, prepared_records(receipt)))
+    return AfterWrite(receipt, recorded=record_steps(settings, prepared_records(receipt)))
 
 
-def run_return(settings: ConnectionSettings | None, batch: Path, result: Path) -> ReturnResult:
+def run_return(settings: ConnectionSettings | None, batch: Path, result: Path) -> AfterWrite[ReturnReceipt]:
     """放回商品資料夾（產生放回清單），再為放回的每檔留步驟紀錄。"""
     receipt = return_to_folders(batch, result)
-    return ReturnResult(receipt, _record_steps(settings, returned_records(receipt)))
+    return AfterWrite(receipt, recorded=record_steps(settings, returned_records(receipt)))
 
 
 def fill_generic(settings: ConnectionSettings, source: Path, target: Path, paths: ConfigPaths) -> GenericReceipt:
@@ -596,7 +435,7 @@ def _generic_format(paths: ConfigPaths) -> ReferenceFormat:
     try:
         return load_reference_format(paths.reference_format)
     except IngestionError as exc:
-        raise GenericBackfillError(f"{_first_line(exc)}，整份不處理") from exc
+        raise GenericBackfillError(f"{first_line(exc)}，整份不處理") from exc
 
 
 # ---------- 6 寄信草稿 ----------
@@ -610,11 +449,11 @@ def read_latest_import(settings: ConnectionSettings) -> ImportInfo | None:
 
 def make_mail_drafts(
     settings: ConnectionSettings, text: str, root: Path, out: Path, *, template_path: Path | None
-) -> DraftResult:
+) -> AfterWrite[DraftReceipt]:
     """在 Outlook 建 TS／IIS 草稿（#29），結果清單存在 `out` 底下；再為建了草稿的每檔留步驟紀錄。"""
     with connect(settings) as conn:
         receipt = create_drafts(text, root, out, conn, template_path=template_path)
-        return DraftResult(receipt, _record_with(conn, drafted_records(receipt)))
+        return AfterWrite(receipt, recorded=record_with(conn, drafted_records(receipt)))
 
 
 # ---------- 7 人工維護 ----------
@@ -647,31 +486,37 @@ def save_product(
     trades: TradeRowsDraft | None,
     reason: str,
 ) -> Receipt:
-    """人工維護存檔（已鎖住的照更正的規則），商品條件與交易明細一起；已出場的提醒見 `Receipt.exited`。"""
+    """人工維護存檔（已鎖住的照更正的規則），商品條件與交易明細一起；已出場的提醒見 `Receipt.exited`。
+
+    刻意不比價（使用者 2026-12-14 決定，#723）：存檔後比價狀態等下一次每日匯入才更新。不要改成和「人工核對完成」
+    （`manual_check`）、「更正比價日」（`correct_autocall_dates`）一樣接 `after_write.observe`。
+    """
     with connect(settings) as conn:
-        return write(conn, draft, config, trades=trades, reason=reason)
+        return write(conn, draft, config, trades=trades, reason=reason)  # 不比價：見上面
 
 
-def manual_check(settings: ConnectionSettings, entry: ManualCheck, config: ImportConfig) -> ManualCheckResult:
+def manual_check(
+    settings: ConnectionSettings, entry: ManualCheck, config: ImportConfig
+) -> AfterWrite[ManualCheckReceipt]:
     """人工核對完成（#527）：檢查、寫入回填值並鎖住（一個 transaction；檢查不過丟 `ManualCheckError`），再比價全部。"""
     with connect(settings) as conn:
         with conn.transaction():
             receipt = confirm(conn, entry)
-        return ManualCheckResult(receipt, _observe_after_write(conn, config.calendar))
+        return AfterWrite(receipt, observation=observe(conn, config.calendar))
 
 
 def correct_autocall_dates(
     settings: ConnectionSettings, entry: AutocallCorrection, config: ImportConfig
-) -> AutocallResult:
+) -> AfterWrite[AutocallReceipt]:
     """已鎖住商品更正比價日（#650）：檢查、寫入並留紀錄（一個 transaction；檢查不過丟 `ManualCheckError`），
     有改格子時再比價全部；已出場、事件全部來自比價的這檔重新比（#660）。"""
     with connect(settings) as conn:
         with conn.transaction():
             receipt = correct_autocall(conn, entry)
         if not receipt.saved:
-            return AutocallResult(receipt)
+            return AfterWrite(receipt)
         revisit = (receipt.tdcc,) if receipt.revisit else ()
-        return AutocallResult(receipt, _observe_after_write(conn, config.calendar, revisit))
+        return AfterWrite(receipt, observation=observe(conn, config.calendar, revisit))
 
 
 def export_product_summary(settings: ConnectionSettings, path: Path) -> ExportReceipt:
@@ -882,13 +727,10 @@ def _split_change(
     write: Callable[[psycopg.Connection, Split], object],
 ) -> SplitResult:
     """寫一筆（自己一個 transaction），比價全部（受影響、由比價判定出場的重新比），再重讀全部登記。"""
-    try:
-        calendar = load_calendar(paths.exchange_holidays)
-    except CheckTermsError:
-        calendar = None  # 登記照存；比價寫「讀不到交易所假日表」
+    calendar = calendar_or_none(paths)  # 讀不到時登記照存；比價寫「讀不到交易所假日表」
     with connect(settings) as conn:
         write(conn, split)
-        observation = _observe_after_write(conn, calendar, affected_exits(conn, split))
+        observation = observe(conn, calendar, affected_exits(conn, split))
         adjusted = 0 if observation.receipt is None else adjusted_count(conn, split)  # 比價沒跑時基準日沒重算
         return SplitResult(load_splits(conn), observation, adjusted)
 
@@ -910,13 +752,9 @@ def _each(conn: psycopg.Connection, tdccs: Sequence[str], write: Callable[[str],
             with conn.transaction():
                 write(tdcc)
         except LifecycleError as exc:
-            failed.append((tdcc, _first_line(exc)))
+            failed.append((tdcc, first_line(exc)))
         except psycopg.Error as exc:
-            failed.append((tdcc, f"資料庫錯誤：{_first_line(exc)}"))
+            failed.append((tdcc, f"資料庫錯誤：{first_line(exc)}"))
         else:
             done.append(tdcc)
     return Registered(tuple(done), tuple(failed))
-
-
-def _first_line(exc: Exception) -> str:
-    return str(exc).splitlines()[0] if str(exc) else type(exc).__name__

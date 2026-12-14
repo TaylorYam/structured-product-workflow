@@ -63,6 +63,7 @@ from fcn_checker.ui import (
     set_windows_app_id,
 )
 from sp_workflow import backup_paste, usage_log
+from sp_workflow.after_write import AfterWrite
 from sp_workflow.app import StepSidebar, WindowSize, _style_shell, batch_folder, parse_args
 from sp_workflow.backup_batch import GenericInputs, NotReady, check_inputs, generic_inputs, mail_inputs, prepare_pasted
 from sp_workflow.backup_mail import create_backup_drafts
@@ -75,7 +76,6 @@ from sp_workflow.tabs.base import BackgroundFactory, DatabaseLogin, RootFolder
 from sp_workflow.tabs.mail import MailDraftTab
 from sp_workflow.tabs.prepare import PrepareTab
 from sp_workflow.tabs.returning import ReturnTab
-from sp_workflow.window_actions import PrepareResult
 
 if TYPE_CHECKING:
     from fcn_checker.batch import BatchOutcome
@@ -380,7 +380,7 @@ class BackupPrepareTab(PrepareTab):
             self.next_button.withdraw()
 
         self.runner.run_local(
-            lambda: PrepareResult(prepare_pasted(trades, orders, root, out)),
+            lambda: AfterWrite(prepare_pasted(trades, orders, root, out)),
             "處理中…（交叉比對交易明細與起單建檔，在根目錄底下搜尋商品資料夾，公槽上可能要一點時間）",
             self._done,
             before=starting,

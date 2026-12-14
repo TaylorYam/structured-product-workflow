@@ -50,7 +50,7 @@ from sp_workflow.status import Pricing
 from sp_workflow.step_records import Recorded
 
 if TYPE_CHECKING:
-    from sp_workflow.window_actions import Observation
+    from sp_workflow.after_write import Observation
 
 TITLE = "FCN Workflow"
 R = TypeVar("R")

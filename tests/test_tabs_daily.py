@@ -13,6 +13,7 @@ import pytest
 import sp_workflow.tabs.daily
 import sp_workflow.tabs.orders
 from order_synth import CONFIG, order_row
+from sp_workflow.after_write import AfterWrite, Observation, Recalc
 from sp_workflow.check_terms import DONE, WAIT_PRICES, CalcLine, CalcReceipt
 from sp_workflow.close_prices import CloseSummary, HistoryProblem, HistoryReceipt
 from sp_workflow.daily_import import (
@@ -34,23 +35,12 @@ from sp_workflow.product_backfill import IMPORTED, ProductBackfillReceipt
 from sp_workflow.product_store import Difference, PricingState
 from sp_workflow.split_calendar import CalendarReceipt, Moved, Skipped
 from sp_workflow.stock_splits import Split
-from sp_workflow.window_actions import (
-    DailyResult,
-    HistoryResult,
-    LegacyResult,
-    Observation,
-    OtherProductsResult,
-    PriceCsvResult,
-    Recalc,
-    SplitCalendarResult,
-    WhitelistResult,
-)
 from window_synth import NEEDS_RELEASE, UF_DIFF, new_window, read_result, release_without_database
 
 
 def daily_receipt(
     tmp_path: Path, tdccs: tuple[str, ...] = (), fcn_rows: int | None = None, *, lines=(), prices=None, calcs=None
-) -> DailyResult:
+) -> AfterWrite:
     """每日匯入的結果；`calcs` 是重算核對條件的結果（CalcLine），沒給時是空的重算。"""
     receipt = ImportReceipt(
         run_id=7,
@@ -63,7 +53,7 @@ def daily_receipt(
         fcn_trade_rows=len(tdccs) if fcn_rows is None else fcn_rows,
         fcn_tdccs=tdccs,
     )
-    return DailyResult(receipt, Recalc(CalcReceipt(tuple(calcs or ())), CONFIG))
+    return AfterWrite(receipt, Recalc(CalcReceipt(tuple(calcs or ())), CONFIG))
 
 
 def test_daily_import_page_shows_key_figures_and_restarts_clean(master, tmp_path: Path) -> None:
@@ -102,7 +92,7 @@ def test_trades_only_import_says_prices_were_left_alone(master, tmp_path: Path) 
     window = new_window(master, tmp_path)
     result = daily_receipt(tmp_path)
 
-    window.daily._done(DailyResult(replace(result.receipt, prices=None), result.recalc))
+    window.daily._done(AfterWrite(replace(result.receipt, prices=None), result.recalc))
 
     assert "股價：只匯交易明細，股價沒有變動。" in window.daily.status_var.get()
     assert "收盤價" not in window.daily.status_var.get()
@@ -140,7 +130,7 @@ def test_price_csv_import_shows_the_stored_price_date(master, tmp_path: Path, mo
         lines=(ImportLine("", PRICE_CONFLICT, "AAA UW：同一個代碼有 2 列、值不同，價格沒有存，算價格時不能用"),),
         error_book_path=tmp_path / "每日匯入錯誤.xlsx",
     )
-    result = PriceCsvResult(receipt, Recalc(CalcReceipt(()), CONFIG))
+    result = AfterWrite(receipt, Recalc(CalcReceipt(()), CONFIG))
     monkeypatch.setattr(sp_workflow.tabs.daily, "run_price_csv", lambda settings, source, paths: result)
     source = tmp_path / "MarketData_20261016.csv"
     window.daily.csv_var.set(str(source))
@@ -174,7 +164,7 @@ def test_price_csv_import_says_how_many_closes_were_stored(master, tmp_path: Pat
         close_conflicts=("AAA UW",),
     )
 
-    window.daily._csv_done(PriceCsvResult(receipt, Recalc(CalcReceipt(()), CONFIG)))
+    window.daily._csv_done(AfterWrite(receipt, Recalc(CalcReceipt(()), CONFIG)))
 
     status = window.daily.status_var.get()
     assert (
@@ -200,7 +190,7 @@ def test_close_history_runs_on_this_page_and_lists_problems(master, tmp_path: Pa
         problems=(HistoryProblem("AAA UW", "抓價未完成（#N/A Requesting Data...），請重抓再匯", day, day, 1),),
         error_book_path=tmp_path / "歷史收盤價錯誤.xlsx",
     )
-    result = HistoryResult(receipt, Observation(error="讀不到交易所假日表，這次沒有比價"))
+    result = AfterWrite(receipt, observation=Observation(error="讀不到交易所假日表，這次沒有比價"))
     running = []
     monkeypatch.setattr(
         sp_workflow.tabs.daily,
@@ -260,7 +250,7 @@ def test_whitelist_import_runs_on_this_page_and_lists_changes(master, tmp_path: 
     monkeypatch.setattr(
         sp_workflow.tabs.daily,
         "import_eln_whitelist",
-        lambda settings, path, paths: running.append(path) or WhitelistResult(receipt, Recalc(CalcReceipt(()), CONFIG)),
+        lambda settings, path, paths: running.append(path) or AfterWrite(receipt, Recalc(CalcReceipt(()), CONFIG)),
     )
 
     window._import_whitelist()
@@ -303,7 +293,7 @@ def test_the_first_whitelist_import_does_not_list_every_code(master, tmp_path: P
     added = tuple(Listed(f"C{i} UN", ("SP",)) for i in range(3))
 
     window.daily._whitelist_done(
-        WhitelistResult(WhitelistReceipt(dt.date(2026, 10, 15), 3, 1, added, (), (), None), Recalc(error="假日表壞了"))
+        AfterWrite(WhitelistReceipt(dt.date(2026, 10, 15), 3, 1, added, (), (), None), Recalc(error="假日表壞了"))
     )
 
     assert window.daily.table.get_children() == ()
@@ -334,7 +324,7 @@ def test_price_csv_import_lists_changed_events_and_unfinished_observation(master
         error_book_path=tmp_path / "錯誤.xlsx",
     )
 
-    window.daily._csv_done(PriceCsvResult(receipt, Recalc(CalcReceipt(()), CONFIG), Observation(OBSERVED)))
+    window.daily._csv_done(AfterWrite(receipt, Recalc(CalcReceipt(()), CONFIG), Observation(OBSERVED)))
 
     rows = [window.daily.table.item(i, "values") for i in window.daily.table.get_children()]
     assert [tuple(r) for r in rows] == [
@@ -358,7 +348,7 @@ def test_daily_import_says_how_many_closes_were_stored_and_observes(master, tmp_
         close_unknown=("USDJPY", "SPX"),
     )
 
-    window.daily._done(DailyResult(receipt, result.recalc, Observation(OBSERVED)))
+    window.daily._done(AfterWrite(receipt, result.recalc, Observation(OBSERVED)))
 
     status = window.daily.status_var.get()
     assert (
@@ -392,7 +382,7 @@ def test_observation_hands_the_day_to_the_exit_list(master, tmp_path: Path) -> N
         error_book_path=tmp_path / "錯誤.xlsx",
     )
 
-    window.daily._csv_done(PriceCsvResult(receipt, Recalc(CalcReceipt(()), CONFIG), Observation(OBSERVED)))
+    window.daily._csv_done(AfterWrite(receipt, Recalc(CalcReceipt(()), CONFIG), Observation(OBSERVED)))
 
     assert window.exits.day_var.get() == "2026-10-21" and window.exits.hint.shown
     assert "已把 2026-10-21 帶到「9 出場清單」。" in window.daily.status_var.get()
@@ -401,12 +391,12 @@ def test_observation_hands_the_day_to_the_exit_list(master, tmp_path: Path) -> N
     window.daily.exits_button.invoke()
     assert window.notebook.select() == str(window.exits.frame)
 
-    window.daily._csv_done(PriceCsvResult(receipt, Recalc(CalcReceipt(()), CONFIG), Observation(error="x")))
+    window.daily._csv_done(AfterWrite(receipt, Recalc(CalcReceipt(()), CONFIG), Observation(error="x")))
     assert "出場清單" not in window.daily.status_var.get(), "比價沒有跑就不帶入"
 
     window.exits.runner.working = True
     window.daily.exits_button.withdraw()  # 開始回補股價時收起（start_csv）
-    window.daily._csv_done(PriceCsvResult(receipt, Recalc(CalcReceipt(()), CONFIG), Observation(OBSERVED)))
+    window.daily._csv_done(AfterWrite(receipt, Recalc(CalcReceipt(()), CONFIG), Observation(OBSERVED)))
     assert "「9 出場清單」正在處理，比到的那一天沒有帶入。" in window.daily.status_var.get()
     assert window.daily.exits_button.winfo_manager() == "", "沒帶入就沒有下一步"
 
@@ -436,7 +426,7 @@ def test_split_calendar_button_lists_entries_then_observes(master, tmp_path: Pat
     monkeypatch.setattr(
         sp_workflow.tabs.daily,
         "import_split_calendar",
-        lambda settings, paths: SplitCalendarResult(receipt, Observation(OBSERVED)),
+        lambda settings, paths: AfterWrite(receipt, observation=Observation(OBSERVED)),
     )
 
     window.daily.splits_button.invoke()
@@ -461,7 +451,7 @@ def test_split_calendar_with_nothing_new_does_not_observe(master, tmp_path: Path
     monkeypatch.setattr(
         sp_workflow.tabs.daily,
         "import_split_calendar",
-        lambda settings, paths: SplitCalendarResult(CalendarReceipt()),
+        lambda settings, paths: AfterWrite(CalendarReceipt()),
     )
 
     window.daily.start_splits()
@@ -486,7 +476,7 @@ def test_legacy_backfill_runs_on_this_page_and_lists_what_changed(
         events=1,
         error_book_path=tmp_path / "舊商品補資料錯誤.xlsx",
     )
-    result = LegacyResult(receipt, Observation(error="讀不到交易所假日表，這次沒有比價"))
+    result = AfterWrite(receipt, observation=Observation(error="讀不到交易所假日表，這次沒有比價"))
     running = []
     monkeypatch.setattr(
         sp_workflow.tabs.daily,
@@ -522,7 +512,7 @@ def test_other_products_backfill_runs_on_this_page_and_lists_what_changed(
         ignored=7,
         error_book_path=tmp_path / "其他商品回補錯誤.xlsx",
     )
-    result = OtherProductsResult(receipt, Observation(error="讀不到交易所假日表，這次沒有比價"))
+    result = AfterWrite(receipt, observation=Observation(error="讀不到交易所假日表，這次沒有比價"))
     monkeypatch.setattr(sp_workflow.tabs.daily, "import_other_products", lambda settings, path, paths: result)
 
     window._import_other_products()
@@ -775,7 +765,7 @@ def test_daily_import_says_when_check_terms_were_not_recalculated(master, tmp_pa
     window = new_window(master, tmp_path)
     result = daily_receipt(tmp_path)
 
-    window.daily._done(DailyResult(result.receipt, Recalc(error="找不到交易所假日表設定檔")))
+    window.daily._done(AfterWrite(result.receipt, Recalc(error="找不到交易所假日表設定檔")))
 
     assert "核對條件沒有重算（找不到交易所假日表設定檔）" in window.daily.status_var.get()
     assert [caption for caption, _, _ in window.daily.kpis.values] == ["正常（項）", "要注意（項）", "股價（筆）"]
