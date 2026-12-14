@@ -46,8 +46,9 @@ from fcn_checker.schema import CheckStatus
 from harness import CONFIG, ROOT, cli_root, load_record, with_iis
 from order_synth import sheet_line, write_sheet
 from reference_synth import UL, Ratings
+from sp_workflow.backup_batch import ORDER_FILE, TRADE_FILE, Pasted, PreparedBatch, read_pasted
 from sp_workflow.backup_book import read_backup
-from sp_workflow.backup_paste import ORDER_FILE, TRADE_FILE, Pasted, files_in, read_pasted, xml_text
+from sp_workflow.backup_paste import xml_text
 from sp_workflow.backup_source import NO_WRITE_BACK, BackupSource, conditions, risk_of
 from sp_workflow.check_source import CheckSourceError, write_back
 from sp_workflow.file_tools import sha256_file
@@ -170,7 +171,7 @@ def backup_of(
 
 def pasted_of(book: Path) -> tuple[Path, Path]:
     """備援檔旁邊存的 (交易明細檔, 起單建檔檔)。"""
-    return files_in(book.parent)
+    return PreparedBatch(book.parent).files
 
 
 def pdfs_of(tmp_path: Path, *specs: barc_synth.Spec) -> list[Path]:

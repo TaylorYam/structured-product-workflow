@@ -2,8 +2,8 @@
 
 作業人員在備援視窗準備頁的兩個固定表頭表格（`TRADE_LAYOUT`、`ORDER_LAYOUT`），從交易清單、起單建檔的 Excel 複製
 資料列（不含表頭）貼上（`pasted_rows`）；按「開始準備」時交叉比對出這批的 TDCC（`prepare_list`）、照現行準備，兩份
-補上表頭（`layout_text`）存成新批次資料夾裡的兩份文字檔（`prepare_pasted`；`TRADE_FILE`、`ORDER_FILE`，UTF-8），
-核對、寄信草稿、回填通用與 `fcn-batch --backup` 都讀這兩份。
+補上表頭（`layout_text`）存成新批次資料夾裡的兩份文字檔。存檔、讀存下來的兩份、缺檔的用語與轉成起單、交易明細紀錄
+在 `backup_batch`（#718）；這裡是貼上的文字怎麼解讀。
 
 - 貼上時優先讀 Excel 放在剪貼簿的「XML Spreadsheet」格式（`clipboard_xml`，只在 Windows）：裡面是格子實際存的值，
   `xml_text` 把它轉成同樣 tab 分隔的文字（數字取 Excel 的 15 位有效數字、不四捨五入成畫面顯示的位數，#704；
@@ -26,34 +26,21 @@
 from __future__ import annotations
 
 import csv
-import dataclasses
 import datetime as dt
-import hashlib
 import io
 import itertools
-import os
 import re
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from pathlib import Path
-from typing import TYPE_CHECKING
 
-from sp_workflow import daily_import, order_terms, preparation
+from sp_workflow import daily_import, order_terms
 from sp_workflow.daily_import import DailyFile, DailyImportError
 from sp_workflow.database import OperatorError
-from sp_workflow.file_tools import system_reason
-from sp_workflow.order_terms import OrderHeaderError, OrderRow
-
-if TYPE_CHECKING:
-    from fcn_checker.trading_calendar import TradingCalendar
-    from sp_workflow.conversion import Converter
+from sp_workflow.order_terms import OrderHeaderError
 
 TRADES = "交易明細"  # 貼上表格的名稱
 ORDERS = "起單建檔"
-TRADE_FILE = "交易明細_貼上.txt"  # 存在批次資料夾的檔名
-ORDER_FILE = "起單建檔_貼上.txt"
-ENCODING = "utf-8"
 
 _DATE = re.compile(r"([0-9]{4})[/-]([0-9]{1,2})[/-]([0-9]{1,2})(?:\s+([0-9]{1,2}):([0-9]{2})(?::([0-9]{2}))?)?")
 _NUMBER = re.compile(r"[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?|[0-9]+(?:\.[0-9]+)?|\.[0-9]+")
@@ -437,31 +424,6 @@ def prepare_list(trades: str, orders: str) -> PrepareList:
     return PrepareList(tuple(ready), tuple(skipped))
 
 
-def prepare_pasted(
-    trades: str,
-    orders: str,
-    root: Path,
-    out_parent: Path,
-    *,
-    now: dt.datetime | None = None,
-    converter: Converter | None = None,
-) -> preparation.PrepareReceipt:
-    """備援視窗的「開始準備」（#704）：交叉比對出 TDCC（`prepare_list`）→ 照現行準備（`preparation.prepare_batch`，
-    `now`、`converter` 照傳）→ 兩份貼上內容存進新的批次資料夾（`save`）。回傳的結果另外列出交叉比對不準備的那幾檔（跳過），
-    準備清單只有交給準備的那幾檔。"""
-    listed = prepare_list(trades, orders)
-    receipt = preparation.prepare_batch("\n".join(listed.tdccs), root, out_parent, now=now, converter=converter)
-    try:
-        save(receipt.batch_dir, trades, orders)
-    except OSError as exc:
-        why = system_reason(exc, "寫不進去")
-        raise PasteError(
-            f"貼上的交易明細、起單建檔存不進批次資料夾 {receipt.batch_dir.name}（{why}）；請重新準備"
-        ) from exc
-    skipped = tuple(preparation.ProductOutcome(t, preparation.SKIPPED, reason) for t, reason in listed.skipped)
-    return dataclasses.replace(receipt, outcomes=(*receipt.outcomes, *skipped))
-
-
 @dataclass(frozen=True)
 class _Sheet:
     """`daily_import.read_daily_sheets` 要的工作表：名稱與 `iter_rows(values_only=True)`。"""
@@ -559,84 +521,3 @@ def _no_header(label: str) -> str:
 
 def _only_header(label: str) -> str:
     return f"「{label}」那一格只有表頭，沒有任何一列資料；請連要核對的列一起複製"
-
-
-# ---------- 批次資料夾裡存的兩份 ----------
-
-
-def save(folder: Path, trades: str, orders: str) -> tuple[Path, Path]:
-    """把兩份貼上的內容原樣（UTF-8）存進批次資料夾，回傳 (交易明細檔, 起單建檔檔)。內容沒變的不重寫；
-    先寫暫存檔再換掉，寫到一半不會留下半份。"""
-    written = []
-    for name, text in ((TRADE_FILE, trades), (ORDER_FILE, orders)):
-        path = folder / name
-        data = text.encode(ENCODING)
-        if not (path.is_file() and path.read_bytes() == data):
-            temp = folder / f".{name}.tmp"
-            temp.write_bytes(data)
-            os.replace(temp, path)
-        written.append(path)
-    return written[0], written[1]
-
-
-def files_in(folder: Path) -> tuple[Path, Path]:
-    """批次資料夾裡 (交易明細檔, 起單建檔檔) 的路徑（不管在不在）。"""
-    return folder / TRADE_FILE, folder / ORDER_FILE
-
-
-@dataclass(frozen=True)
-class Pasted:
-    """`read_pasted` 讀出的兩份貼上內容。`digests` 是兩份檔的 (路徑, sha256)，取自讀進來的那份內容。"""
-
-    trade_file: Path
-    order_file: Path
-    daily: DailyFile  # 交易明細（沒有股價：`daily.prices` 是 None；股價讀價格檔，#682）
-    orders: Mapping[str, list[tuple[int, dict[str, object]]]]  # 起單建檔的原始格子，同 `order_terms.read_sheet`
-    digests: tuple[tuple[Path, str], ...] = ()
-
-    def order_rows(self, issuer_prefixes: Mapping[str, str], calendar: TradingCalendar) -> tuple[OrderRow, ...]:
-        """起單建檔每一檔的解讀結果（同 `order_terms.collect_orders`），依貼上的順序。"""
-        return order_terms.orders_from(tuple(self.orders), self.orders, self.order_file, issuer_prefixes, calendar)
-
-
-def read_pasted(trade_file: Path, order_file: Path) -> Pasted:
-    """讀存下來的交易明細檔與起單建檔檔（`fcn-batch --backup` 指定的、或批次資料夾裡的）。每份只讀一次，sha256 取自
-    讀進來的內容。內容不能用時丟 `PasteError`（訊息帶檔名）；檔案讀不了時丟 `OSError`。"""
-    trades, trade_hash = _load(Path(trade_file))
-    orders, order_hash = _load(Path(order_file))
-    try:
-        daily = read_trades(trades)
-    except PasteError as exc:
-        raise PasteError(f"{Path(trade_file).name}：{exc}") from exc
-    try:
-        cells = read_orders(orders)
-    except PasteError as exc:
-        raise PasteError(f"{Path(order_file).name}：{exc}") from exc
-    return Pasted(
-        Path(trade_file),
-        Path(order_file),
-        daily,
-        cells,
-        ((Path(trade_file), trade_hash), (Path(order_file), order_hash)),
-    )
-
-
-def read_orders_file(order_file: Path) -> tuple[Mapping[str, list[tuple[int, dict[str, object]]]], str]:
-    """只讀存下來的起單建檔檔（回填通用用）：(原始格子, sha256)；不能用時同 `read_pasted`。"""
-    text, digest = _load(Path(order_file))
-    try:
-        return read_orders(text), digest
-    except PasteError as exc:
-        raise PasteError(f"{Path(order_file).name}：{exc}") from exc
-
-
-def _load(path: Path) -> tuple[str, str]:
-    data = path.read_bytes()
-    return _decode(data, path.name), hashlib.sha256(data).hexdigest()
-
-
-def _decode(data: bytes, name: str) -> str:
-    try:
-        return data.decode("utf-8-sig")
-    except UnicodeDecodeError as exc:
-        raise PasteError(f"{name} 不是備援視窗存的文字檔（要是 UTF-8 文字）") from exc

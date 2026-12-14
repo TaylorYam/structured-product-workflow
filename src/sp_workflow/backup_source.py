@@ -3,7 +3,7 @@
 
 `BackupSource` 是 `fcn_checker.panel_workflow.DatabaseSource` 的另一個實作，`fcn-batch --backup` 用它：
 - `conditions`：依 PDF 檔名的 TDCC，從備援檔（信箱、評等：`backup_book.read_backup`，#613）、貼上存下來的交易明細檔與
-  起單建檔檔（`backup_paste.read_pasted`，#683）與價格檔資料夾（`price_files`，#682）排出 `ConditionSource`，列與欄同
+  起單建檔檔（`backup_batch.read_pasted`，#683、#718）與價格檔資料夾（`price_files`，#682）排出 `ConditionSource`，列與欄同
   資料庫來源（`check_source.conditions`）；來源名稱「備援檔」，核對結果檔檔名開頭 `參考條件表_備援`，核對紀錄的來源記
   備援檔、兩份貼上檔與用到的每一份價格檔的檔名與 sha256。
 - `write_back`：什麼都不寫（`NO_WRITE_BACK`）；資料庫仍是唯一的正式紀錄，使用者回來後照平常流程重跑。
@@ -36,7 +36,7 @@
 
 回填通用（#616、#690）：回填值都讀核對結果檔「回填後」（`generic_backfill.ResultFileValues`），每格的決策和正式視窗
 同一份。核對結果檔沒有 Strike date，明日開盤價的 Strike date 照起單資料匯入的規則從貼上存下來的起單建檔算
-（`later_strikes`，同 `order_terms.orders_from`；#683）。
+（`later_strikes`，`backup_batch.order_rows`；#683）。
 - `fill_generic_workbook`（#690）：直接寫回 ELN 通用工作簿，核心同正式視窗（#691，`generic_workbook.backfill_workbook`）。
   這批是批次資料夾準備清單上的 TDCC，每檔的交易日讀同一個批次資料夾存下來的交易明細與起單建檔（`pasted_trade_dates`：
   兩邊要相同，判斷同正式視窗的 `generic_workbook.agree_trade_dates`）。
@@ -49,12 +49,21 @@ import datetime as dt
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING
 
 from fcn_checker.condition_source import ConditionSource
 from fcn_checker.orders.reference import Table
+from sp_workflow.backup_batch import (
+    NoTrades,
+    Pasted,
+    PreparedBatch,
+    order_rows,
+    read_orders_file,
+    read_pasted,
+    usable_trades,
+)
 from sp_workflow.backup_book import BackupBook, BackupBookError, read_backup
-from sp_workflow.backup_paste import ORDERS, TRADES, Pasted, PasteError, files_in, read_orders_file, read_pasted
+from sp_workflow.backup_paste import ORDERS, TRADES, PasteError
 from sp_workflow.check_source import IssuerCodes, RatingColumns, condition_row
 from sp_workflow.check_terms import (
     CHECK_TRADE_COLUMNS,
@@ -72,13 +81,13 @@ from sp_workflow.file_tools import sha256_file, system_reason
 from sp_workflow.generic_backfill import GenericBackfillError, GenericReceipt, ResultFileValues, backfill
 from sp_workflow.generic_workbook import TradeDateSides, agree_trade_dates, backfill_workbook, unconfirmed_trade_dates
 from sp_workflow.import_config import ImportConfig, ImportConfigError, load_import_config
-from sp_workflow.order_terms import NEXT_OPEN, NOT_FOUND, OrderRow, describe, is_next_open, orders_from
+from sp_workflow.order_terms import NEXT_OPEN, NOT_FOUND, OrderRow, describe, is_next_open
 from sp_workflow.preparation import LIST_NAME
 from sp_workflow.price_files import LAST_CLOSE, LAST_OPEN, TODAY_OPEN, VOLATILITY, PriceFolder, Unusable
 from sp_workflow.product_record import PRICING_FIELD, STRIKE_FIELD, TRADE_FIELD
 from sp_workflow.product_store import Stored, issuer_code
 from sp_workflow.product_terms import import_columns
-from sp_workflow.returning import ReturnError, batch_tdccs
+from sp_workflow.returning import ReturnError
 from sp_workflow.risk_level import PENDING, RiskLevel, RiskTerms, Volatility, assess, config_etfs
 from sp_workflow.status import ProductSource
 
@@ -108,8 +117,7 @@ def conditions(
 
     `digest` 是讀備援檔之前取的 sha256（核對紀錄的憑證）；貼上的兩份檔的 sha256 在 `pasted.digests`；用到的價格檔記在
     `prices.used`。"""
-    codes = list(dict.fromkeys(tdccs))
-    orders = orders_from(codes, pasted.orders, pasted.order_file, config.issuer_prefixes, config.calendar)
+    orders = pasted.order_rows(config, tdccs)
     ratings = RatingColumns(book.ratings, IssuerCodes.of(config.issuer_prefixes, fmt))
     rows, absent, notes = [], {}, []
     for row in orders:
@@ -170,32 +178,11 @@ def _stored(row: OrderRow, pasted: Pasted, prices: PriceFolder, config: ImportCo
 
 
 def _trades(tdcc: str, pasted: Pasted) -> list[TradeRow] | str:
-    """貼上的交易明細裡這檔的交易列（取消的不算，同每日匯入）；沒有或有問題時回傳原因。"""
-    found = _pasted_trades(tdcc, pasted)
-    if isinstance(found, _NoTrades):
+    """貼上的交易明細裡這檔的交易列（取消的不算，同每日匯入：`backup_batch.usable_trades`）；沒有或有問題時回傳原因。"""
+    found = usable_trades(tdcc, pasted.daily)
+    if isinstance(found, NoTrades):
         return f"{found.why}；{FIX_PASTE}" if found.blocked else f"{found.why}，不核對"
     return [TradeRow(*(trade[column] for column in CHECK_TRADE_COLUMNS)) for trade in found]
-
-
-class _NoTrades(NamedTuple):
-    """貼上的交易明細沒有這檔能用的列：原因，以及是不是這檔的列有問題（`blocked`；否則是沒有這檔或都已取消）。"""
-
-    why: str
-    blocked: bool
-
-
-def _pasted_trades(tdcc: str, pasted: Pasted) -> list[dict[str, Any]] | _NoTrades:
-    """貼上的交易明細裡這檔的列（取消的不算，同每日匯入）；核對（`_trades`）與回填通用的交易日（`_pasted_trade_days`）
-    共用，兩邊各自在原因後面接自己的說法。"""
-    daily = pasted.daily
-    blocked = [line.detail for line in daily.blocked if line.tdcc == tdcc]
-    if blocked:
-        return _NoTrades(f"貼上的「{TRADES}」這檔有問題：{'；'.join(blocked)}", blocked=True)
-    found = daily.trades.get(tdcc)
-    if not found:
-        why = "這檔的列都已取消" if daily.fcn_tdccs.get(tdcc) is False else "沒有這檔"
-        return _NoTrades(f"貼上的「{TRADES}」{why}", blocked=False)
-    return found
 
 
 _Prices = tuple[list[dt.date], dict[tuple[dt.date, str], Quote]]
@@ -330,10 +317,10 @@ def later_strikes(
 ) -> dict[str, dt.date | None]:
     """貼上的起單建檔（原始格子，#683）裡每一檔 → Strike date 和 Trade date 不同時（明日開盤價，#598）的 Strike date，
     其他 None；同資料庫的判斷（`generic_backfill._later_strike`）。Strike date 照起單資料匯入的規則算
-    （`order_terms.orders_from`：交易所假日表）；算不出來（Trade date 空白、同一檔好幾列、假日表沒涵蓋）的那一檔
+    （`backup_batch.order_rows`：交易所假日表）；算不出來（Trade date 空白、同一檔好幾列、假日表沒涵蓋）的那一檔
     不在結果裡（看不出是不是明日開盤價）。"""
     out: dict[str, dt.date | None] = {}
-    for row in orders_from(tuple(orders), orders, order_file, config.issuer_prefixes, config.calendar):
+    for row in order_rows(orders, order_file, config):
         strike, trade = row.values.get(STRIKE_FIELD), row.values.get(TRADE_FIELD)
         if isinstance(strike, dt.date) and isinstance(trade, dt.date):
             out[row.tdcc] = strike if strike != trade else None
@@ -366,31 +353,28 @@ def fill_generic_workbook(workbook: Path, batch: Path, result: Path, paths: Conf
       （`later_strikes`）。
     讀不到設定檔、準備清單或存下來的貼上內容時整份不寫（`GenericBackfillError`，訊息只寫檔名）。"""
     fmt, config = _generic_settings(paths)
+    prepared = PreparedBatch(Path(batch))
     try:
-        tdccs = batch_tdccs(batch)
+        tdccs = prepared.tdccs()
     except ReturnError as exc:
         why = exc.brief or f"讀不了準備清單 {LIST_NAME}"  # 只寫檔名，不印完整路徑（`ReturnError.brief`）
         raise GenericBackfillError(f"{why}；這批的 TDCC 從批次資料夾的準備清單找，整份不寫") from exc
     if not tdccs:
         raise GenericBackfillError("批次資料夾的準備清單沒有 TDCC，不知道這批是哪幾檔，整份不寫")
-    trade_file, order_file = files_in(batch)
-    missing = [path.name for path in (trade_file, order_file) if not path.is_file()]
-    if missing:
-        raise GenericBackfillError(
-            f"批次資料夾「{batch.name}」裡沒有存下來的{'、'.join(missing)}（備援視窗準備時存的），"
-            "不知道這批每檔的交易日，整份不寫"
-        )
+    missing = prepared.missing()  # 視窗開始前檢查過（`backup_batch.generic_inputs`）；背景執行時檔被拿走也擋下
+    if missing is not None:
+        raise GenericBackfillError(f"{missing.removesuffix('。')}；不知道這批每檔的交易日，整份不寫")
     try:
-        pasted = read_pasted(trade_file, order_file)
+        pasted = prepared.read()
     except PasteError as exc:
         raise GenericBackfillError(f"{exc}，整份不寫") from exc
     except OSError as exc:
         why = system_reason(exc)
-        name = Path(exc.filename).name if exc.filename else trade_file.name
+        name = Path(exc.filename).name if exc.filename else prepared.trade_file.name
         raise GenericBackfillError(f"讀不到 {name}（{why}），整份不寫") from exc
     sides = _pasted_sides(tdccs, pasted, config)
     dates, notes = agree_trade_dates(sides)
-    values = ResultFileValues(result, fmt, later_strikes(pasted.orders, order_file, config))
+    values = ResultFileValues(result, fmt, later_strikes(pasted.orders, pasted.order_file, config))
     receipt = backfill_workbook(values, workbook, dates, fmt)
     return replace(receipt, notes=(*notes, *receipt.notes), unconfirmed=unconfirmed_trade_dates(sides))
 
@@ -400,7 +384,7 @@ def pasted_trade_dates(
 ) -> tuple[dict[str, dt.date], tuple[str, ...]]:
     """這批每檔 → 貼上的交易明細每一列的交易日和起單建檔的 Trade date 都相同的那個日期，以及給作業人員看的說明
     （#690；判斷同正式視窗，`generic_workbook.agree_trade_dates`）。交易明細取消的列不算（同每日匯入、備援核對），
-    起單建檔照起單資料匯入的規則讀（`order_terms.orders_from`）。
+    起單建檔照起單資料匯入的規則讀（`backup_batch.order_rows`）。
 
     - 有任何一檔兩邊不同：丟 `GenericBackfillError`，整份不寫。
     - 缺其中一邊（貼上的內容沒有這檔、這檔的列都已取消、Trade date 空白、這檔的列有問題）：這檔不回填，列在說明；
@@ -411,8 +395,7 @@ def pasted_trade_dates(
 def _pasted_sides(tdccs: Sequence[str], pasted: Pasted, config: ImportConfig) -> TradeDateSides:
     """這批每檔（依順序）→ (起單建檔的 Trade date, 交易明細每一列的交易日)，或缺其中一邊時的原因
     （`generic_workbook.agree_trade_dates` 的輸入）。"""
-    codes = tuple(dict.fromkeys(tdccs))
-    orders = orders_from(codes, pasted.orders, pasted.order_file, config.issuer_prefixes, config.calendar)
+    orders = pasted.order_rows(config, tdccs)
     found: dict[str, tuple[dt.date, list[dt.date]] | str] = {}
     for row in orders:
         lacks = []
@@ -435,8 +418,8 @@ def _pasted_sides(tdccs: Sequence[str], pasted: Pasted, config: ImportConfig) ->
 
 def _pasted_trade_days(tdcc: str, pasted: Pasted) -> list[dt.date] | str:
     """貼上的交易明細裡這檔每一列（取消的不算）的交易日；沒有或有問題時回傳原因。"""
-    rows = _pasted_trades(tdcc, pasted)
-    if isinstance(rows, _NoTrades):
+    rows = usable_trades(tdcc, pasted.daily)
+    if isinstance(rows, NoTrades):
         return rows.why
     days = [day for row in rows if (day := _day(row.get("trade_date"))) is not None]
     if len(days) != len(rows):

@@ -19,7 +19,7 @@ import os
 import re
 import shutil
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -152,6 +152,16 @@ def prepare_batch(
     list_path = batch_dir / LIST_NAME
     _write_list(list_path, outcomes)
     return PrepareReceipt(batch_dir, list_path, outcomes, tuple(unreadable))
+
+
+def batch_of(pdfs: Sequence[Path]) -> Path | None:
+    """`pdfs` 都在同一個有準備清單的資料夾時回傳那個資料夾（這批的批次資料夾，#76）；不是時 None。
+
+    正式視窗核對存檔的位置（`app.batch_folder`）與備援的批次資料夾（`backup_batch.PreparedBatch.of_pdfs`，#683、
+    #718）共用這個判斷。"""
+    folders = {Path(pdf).parent for pdf in pdfs}
+    batch = folders.pop() if len(folders) == 1 else None
+    return batch if batch is not None and (batch / LIST_NAME).is_file() else None
 
 
 def is_tdcc(text: str) -> bool:

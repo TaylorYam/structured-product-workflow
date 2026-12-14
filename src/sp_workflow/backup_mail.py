@@ -10,7 +10,7 @@
   價格檔資料夾裡交易日之後第一份，同進場價，#708；評等取備援檔的評等分頁）；待算時草稿寫「待確認」，同正式視窗。
 - FC1、FC2：貼上存下來的交易明細（#683；取消的列不算，同每日匯入；PB 由 `mail_drafts` 略過），順序同現行；交易明細
   這檔被擋下時寫出原因。不支援的商品：交易明細略過的（`DailyFile.other_products`）。兩份貼上檔在核對結果檔同一個
-  批次資料夾（準備時存的，#704），由視窗帶入。
+  批次資料夾（準備時存的，#704；`backup_batch.PreparedBatch`，#718），由視窗帶入。
 - 信箱與固定副本：備援檔的信箱分頁。沒有固定副本時每一檔待處理、原因寫進結果清單（`no_fixed_cc`），其他原因照列。
 - 結果清單「資料來源」頁：備援檔、交易明細檔、起單建檔檔、核對結果檔的檔名與 SHA-256（取代「最近一次每日匯入」），
   以及信箱分頁略過的列。
@@ -28,8 +28,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from fcn_checker.orders.reference import UNDERLYING_SLOTS, header_columns, locate, normalize_cell, underlying_key
+from sp_workflow.backup_batch import NoTrades, Pasted, PreparedBatch, usable_trades
 from sp_workflow.backup_book import MAILBOX_SHEET, BackupBook, BackupBookError, read_backup
-from sp_workflow.backup_paste import TRADES, Pasted, PasteError, read_pasted
+from sp_workflow.backup_paste import PasteError
 from sp_workflow.backup_source import book_problem, risk_of
 from sp_workflow.file_tools import sha256_file, system_reason
 from sp_workflow.generic_backfill import GenericBackfillError, result_book
@@ -44,7 +45,6 @@ from sp_workflow.mail_drafts import (
     PriceLine,
     draft_from,
 )
-from sp_workflow.order_terms import orders_from
 from sp_workflow.price_files import PriceFolder
 from sp_workflow.product_record import PRODUCT_COLUMNS
 from sp_workflow.product_terms import import_columns
@@ -67,7 +67,7 @@ def create_backup_drafts(
     out_parent: Path,
     result: Path,
     backup: Path,
-    pasted: tuple[Path, Path],
+    batch: PreparedBatch,
     prices: Path,
     paths: ConfigPaths,
     *,
@@ -75,9 +75,9 @@ def create_backup_drafts(
     now: dt.datetime | None = None,
     template_path: Path | None = BUNDLED_MAIL_TEMPLATE,
 ) -> DraftReceipt:
-    """備援視窗的寄信草稿：商品資料讀核對結果檔 `result`，信箱讀備援檔 `backup`，FC 讀貼上存下來的
-    (交易明細檔, 起單建檔檔) `pasted`（#683），風險等級的波動率讀價格檔資料夾 `prices`（#682），不連資料庫（模組說明）。"""
-    source = BackupMail(result, backup, pasted, prices, paths)
+    """備援視窗的寄信草稿：商品資料讀核對結果檔 `result`，信箱讀備援檔 `backup`，FC 讀批次資料夾 `batch` 裡準備時存下來的
+    交易明細與起單建檔（#683、#718），風險等級的波動率讀價格檔資料夾 `prices`（#682），不連資料庫（模組說明）。"""
+    source = BackupMail(result, backup, batch, prices, paths)
     return draft_from(source, text, root, out_parent, drafter=drafter, now=now, template_path=template_path)
 
 
@@ -102,10 +102,10 @@ class _Loaded:
 class BackupMail:
     """`mail_drafts.MailSource` 的備援實作（#617）：`batch` 讀一次設定檔、備援檔與核對結果檔，`facts` 每檔從讀好的資料取。"""
 
-    def __init__(self, result: Path, backup: Path, pasted: tuple[Path, Path], prices: Path, paths: ConfigPaths) -> None:
+    def __init__(self, result: Path, backup: Path, batch: PreparedBatch, prices: Path, paths: ConfigPaths) -> None:
         self.result = Path(result)
         self.backup = Path(backup)
-        self.trades, self.orders = (Path(p) for p in pasted)
+        self.saved = batch
         self.prices = Path(prices)
         self.paths = paths
         self._loaded: _Loaded | None = None
@@ -122,7 +122,7 @@ class BackupMail:
         except ImportConfigError as exc:
             raise MailDraftError(f"{exc}{NOTHING_DRAFTED}") from exc
         book, backup_digest = self._snapshot(self.backup, "備援檔", read_backup)
-        pasted = self._read(self.trades, "交易明細檔", lambda _path: read_pasted(self.trades, self.orders))
+        pasted = self._read(self.saved.trade_file, "交易明細檔", lambda _path: self.saved.read())
         rows, result_digest = self._snapshot(self.result, "核對結果檔", lambda path: result_rows(path, fmt))
         self._loaded = _Loaded(book, pasted, PriceFolder(self.prices), config, rows)
         skipped = [str(p) for p in book.problems if p.sheet == book.sheets[MAILBOX_SHEET]]
@@ -236,17 +236,15 @@ def _price_lines(record: OrderRecord, fmt: ReferenceFormat) -> tuple[PriceLine, 
 
 def _order_columns(tdcc: str, pasted: Pasted, config: ImportConfig) -> dict[str, object]:
     """「回填後」沒有的欄的底：貼上的起單建檔照起單資料匯入規則排出的商品條件；沒有這檔或有問題時全部空白。"""
-    (row,) = orders_from([tdcc], pasted.orders, pasted.order_file, config.issuer_prefixes, config.calendar)
+    (row,) = pasted.order_rows(config, [tdcc])
     columns = import_columns(row, config)[0] if row.found else None
     return dict(columns) if columns is not None else dict.fromkeys(PRODUCT_COLUMNS)
 
 
 def _fc_names(tdcc: str, pasted: Pasted) -> tuple[tuple[str, ...], str]:
-    """貼上的交易明細裡這檔的 FC1、FC2（交易列順序，每列先 FC1 再 FC2），與沒有時的原因。"""
-    daily = pasted.daily
-    blocked = [line.detail for line in daily.blocked if line.tdcc == tdcc]
-    if blocked:
-        return (), f"貼上的「{TRADES}」這檔有問題：{'；'.join(blocked)}"
-    names = tuple(n for t in daily.trades.get(tdcc, []) for n in (t.get("fc_name"), t.get("fc2_name")) if n is not None)
-    why = "這檔的列都已取消" if daily.fcn_tdccs.get(tdcc) is False else "沒有這檔"
-    return names, f"貼上的「{TRADES}」{why}"
+    """貼上的交易明細裡這檔能用的列（`backup_batch.usable_trades`）的 FC1、FC2（交易列順序，每列先 FC1 再 FC2），與
+    沒有能用的列時的原因（FC1 是交易明細的必填欄，能用的列一定有名字）。"""
+    found = usable_trades(tdcc, pasted.daily)
+    if isinstance(found, NoTrades):
+        return (), found.why
+    return tuple(n for t in found for n in (t.get("fc_name"), t.get("fc2_name")) if n is not None), ""

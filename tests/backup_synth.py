@@ -7,7 +7,7 @@
   同一份資料也能寫成單獨的每日更新與起單建檔，比對兩邊讀出來的值。
 - `xml_spreadsheet`：Excel 放在剪貼簿的 XML Spreadsheet（格子存的值），測 `backup_paste.xml_text`。
 - `grid_trades_text`、`grid_orders_text`：準備頁固定表頭的表格要貼的資料列（不含表頭，#704）。
-- `write_pasted`：把兩份貼上內容存進資料夾（同備援視窗按「開始準備」時，`backup_paste.save`）。
+- `write_pasted`：把兩份貼上內容存進資料夾（同備援視窗按「開始準備」時，`backup_batch.save`）。
 股價不在備援檔（#682，見 `price_synth`）。
 """
 
@@ -26,7 +26,7 @@ import openpyxl
 from db_synth import PRICE_DATE, price, trade
 from order_synth import HEADERS as ORDER_HEADERS
 from order_synth import A, B, sheet_line
-from sp_workflow import backup_paste
+from sp_workflow import backup_batch, backup_paste
 from sp_workflow.backup_book import MAILBOX_HEADERS, MAILBOX_SHEET, RATING_HEADERS, RATING_SHEET
 from sp_workflow.daily_import import PRICE_CSV_HEADERS, PRICE_HEADERS, TRADE_HEADERS
 
@@ -173,7 +173,7 @@ def write_pasted(
 ) -> tuple[Path, Path]:
     """兩份貼上內容存進 `folder`（同備援視窗按「開始準備」），回傳 (交易明細檔, 起單建檔檔)。"""
     folder.mkdir(parents=True, exist_ok=True)
-    return backup_paste.save(folder, trades_text(trades, trade_headers), orders_text(order_lines, order_headers))
+    return backup_batch.save(folder, trades_text(trades, trade_headers), orders_text(order_lines, order_headers))
 
 
 # ---------- 剪貼簿的 XML Spreadsheet ----------

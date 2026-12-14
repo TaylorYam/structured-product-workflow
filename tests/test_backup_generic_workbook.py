@@ -14,6 +14,7 @@ from __future__ import annotations
 import datetime as dt
 import os
 import random
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -25,7 +26,7 @@ from backup_synth import ORDER_LINES, TRADES, write_pasted
 from db_synth import trade
 from generic_workbook_synth import HEADERS, VBA, F, Sheet, build, members, row, row_xml, sheet_part
 from order_synth import A, B, sheet_line
-from sp_workflow.backup_paste import ORDER_FILE, TRADE_FILE, read_pasted
+from sp_workflow.backup_batch import ORDER_FILE, TRADE_FILE, read_pasted
 from sp_workflow.backup_source import fill_generic_workbook, pasted_trade_dates
 from sp_workflow.generic_backfill import RESULT_NOT_FOUND, GenericBackfillError
 from sp_workflow.generic_workbook import WorkbookLockedError
@@ -246,7 +247,8 @@ def test_missing_inputs_in_the_batch_folder_write_nothing(tmp_path: Path) -> Non
     batch = batch_folder(tmp_path)
     (batch / ORDER_FILE).unlink()
 
-    with pytest.raises(GenericBackfillError, match=f"批次資料夾「待核對_1」裡沒有存下來的{ORDER_FILE}") as error:
+    missing = f"批次資料夾「待核對_1」裡沒有準備時存的交易明細、起單建檔（{TRADE_FILE}、{ORDER_FILE}）；"
+    with pytest.raises(GenericBackfillError, match=f"^{re.escape(missing)}.*整份不寫$") as error:
         run(tmp_path, workbook, batch)
     assert str(tmp_path) not in str(error.value)
 

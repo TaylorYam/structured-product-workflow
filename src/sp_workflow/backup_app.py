@@ -9,7 +9,7 @@
   輸出位置與「開始準備」：作業人員從 Excel 複製資料列（不含表頭）貼上；表格只能貼上、刪除選的列、清空。
   Ctrl+V、右鍵或「貼上」按鈕優先讀剪貼簿裡 Excel 的完整值（`backup_paste.clipboard_xml`、`xml_text`），沒有時才讀
   純文字，並在表格上方提示小數位可能被四捨五入。TDCC 不另外貼：交易明細和起單建檔交叉比對
-  （`backup_paste.prepare_list`），按「開始準備」時兩份內容補上表頭存進新的批次資料夾（`backup_paste.prepare_pasted`），
+  （`backup_paste.prepare_list`），按「開始準備」時兩份內容補上表頭存進新的批次資料夾（`backup_batch.prepare_pasted`），
   核對、放回的回填通用與寄信草稿都讀那兩份。準備完之後再改表格不影響這批（要用新內容就重新準備）。
 - 記住路徑（#633）：根目錄、備援檔、價格檔資料夾、準備頁的輸出位置與寄信草稿頁的結果清單位置，選好就記在每個人本機的設定
   （`%APPDATA%\\FCN備援核對\\.local\\`；啟動時有傳 `--install-root` 就放它底下的 `.local/`），下次開視窗自動帶入。
@@ -22,6 +22,8 @@
   （同換檔）；讀不了或格式不對時顯示讀取的訊息。載入預覽之後備援檔、存下來的兩份貼上檔或用到的價格檔有變，核對、
   存檔、回報包前擋下、要求重新載入。
   存檔照舊存進批次資料夾，不寫回資料庫（畫面寫 `NO_WRITE_BACK`）。風險等級待算的原因寫在核對頁的狀態列。
+- 核對、放回的回填通用、寄信草稿開始前的檢查（選了哪些檔、批次資料夾裡存下來的兩份在不在）與訊息在不依賴 Tk 的
+  `backup_batch`（`check_inputs`、`generic_inputs`、`mail_inputs`，#718），分頁只顯示它給的訊息。
 - 準備、放回照現行，但從不登入資料庫（`NoDatabase`）：不讀 `.env`、不問密碼、不留步驟紀錄。
 - 放回頁的「回填通用」（#690）同正式視窗的按鈕與流程，但不連資料庫（`BackupReturnTab`）：選 ELN 通用工作簿時直接寫回
   原檔（核心同正式視窗 #691），回填值讀這頁選的核對結果檔「回填後」，這批是這頁選的批次資料夾準備清單上的 TDCC，
@@ -61,7 +63,8 @@ from fcn_checker.ui import (
     set_windows_app_id,
 )
 from sp_workflow import backup_paste, usage_log
-from sp_workflow.app import StepSidebar, WindowSize, _style_shell, batch_folder, batch_of, parse_args
+from sp_workflow.app import StepSidebar, WindowSize, _style_shell, batch_folder, parse_args
+from sp_workflow.backup_batch import GenericInputs, NotReady, check_inputs, generic_inputs, mail_inputs, prepare_pasted
 from sp_workflow.backup_mail import create_backup_drafts
 from sp_workflow.backup_package import default_install_root
 from sp_workflow.backup_source import NO_WRITE_BACK, BackupSource, fill_generic, fill_generic_workbook
@@ -101,16 +104,6 @@ DEFAULT_PATHS = {
 }
 WINDOW_FILE = "backup_window.json"  # 視窗大小；和正式視窗的分開記
 STEP_GROUPS = (("備援流程", 4),)
-MISSING_BACKUP = "請先在視窗最上方按「選擇…」選備援檔（信箱、評等），再載入預覽。"
-MISSING_PRICES = "請先在視窗最上方按「選擇…」選價格檔資料夾（每天早上更新的 YYYYMMDD.xlsx 那個資料夾），再載入預覽。"
-NO_BATCH = (
-    "說明書 PDF 要是「1 準備」準備好的同一個批次資料夾裡的（交易明細、起單建檔在準備時存在那裡）；"
-    "請選那個資料夾裡的 PDF 再載入預覽。"
-)
-NO_PASTE = (
-    "批次資料夾「{batch}」裡沒有準備時存的交易明細、起單建檔（{files}）；"
-    "請在「1 準備」貼上交易明細與起單建檔後重新準備，再選新的批次資料夾裡的 PDF。"
-)
 ROUNDED = "這次貼上的是畫面顯示的文字，小數位可能被四捨五入（剪貼簿沒有 Excel 的完整值）；從 Excel 直接複製再貼一次可以讀到完整的值"
 CHECK_DESCRIPTION = (
     "選這批 PDF（同一檔商品的 _TS 與 _IIS 一起選）；核對條件從「1 準備」存進這批批次資料夾的交易明細、起單建檔，"
@@ -191,19 +184,12 @@ class BackupChoice:
         return f"{book}；{prices}；交易明細、起單建檔：讀批次資料夾裡準備時存的"
 
     def conditions(self, term_sheets: Sequence[Path], fmt: ReferenceFormat) -> ConditionSource:
-        path, prices = self.path, self.prices  # 背景執行緒讀一次；換檔時外殼先確認核對頁沒在處理
-        if path is None:
-            raise IngestionError("backup_missing", MISSING_BACKUP)
-        if prices is None:
-            raise IngestionError("prices_missing", MISSING_PRICES)
-        batch = batch_of(term_sheets)
-        if batch is None:
-            raise IngestionError("batch_missing", NO_BATCH)
-        trade_file, order_file = backup_paste.files_in(batch)
-        if not (trade_file.is_file() and order_file.is_file()):
-            files = f"{backup_paste.TRADE_FILE}、{backup_paste.ORDER_FILE}"
-            raise IngestionError("paste_missing", NO_PASTE.format(batch=batch.name, files=files))
-        return BackupSource(path, trade_file, order_file, prices, self.paths()).conditions(term_sheets, fmt)
+        try:  # 背景執行緒讀一次選的檔；換檔時外殼先確認核對頁沒在處理
+            book, prices, batch = check_inputs(term_sheets, self.path, self.prices)
+        except NotReady as exc:
+            raise IngestionError(exc.code, str(exc)) from exc
+        source = BackupSource(book, batch.trade_file, batch.order_file, prices, self.paths())
+        return source.conditions(term_sheets, fmt)
 
     def write_back(self, batch: BatchOutcome, receipt: SaveReceipt) -> str:
         return NO_WRITE_BACK
@@ -353,7 +339,7 @@ class PasteGrid:
 class BackupPrepareTab(PrepareTab):
     """準備頁（#704）：由上到下是交易明細、起單建檔兩個貼上表格（`PasteGrid`），下面是輸出位置與「開始準備」。
     不另外貼 TDCC：按「開始準備」時交易明細和起單建檔交叉比對出這批的 TDCC，照現行準備，兩份內容補上表頭存進新的
-    批次資料夾（`backup_paste.prepare_pasted`）；交叉比對不準備的那幾檔列在結果表（跳過）。不連資料庫、不留步驟紀錄。
+    批次資料夾（`backup_batch.prepare_pasted`）；交叉比對不準備的那幾檔列在結果表（跳過）。不連資料庫、不留步驟紀錄。
 
     兩個表格加上視窗頂端三列，螢幕不夠高時放不下：整頁可以上下捲（`SCROLLS`，#706），下面的重點數字與結果表捲得到。"""
 
@@ -394,7 +380,7 @@ class BackupPrepareTab(PrepareTab):
             self.next_button.withdraw()
 
         self.runner.run_local(
-            lambda: PrepareResult(backup_paste.prepare_pasted(trades, orders, root, out)),
+            lambda: PrepareResult(prepare_pasted(trades, orders, root, out)),
             "處理中…（交叉比對交易明細與起單建檔，在根目錄底下搜尋商品資料夾，公槽上可能要一點時間）",
             self._done,
             before=starting,
@@ -421,28 +407,13 @@ class BackupReturnTab(ReturnTab):
         self.started_result = self.result_var.get().strip()
         super().start()
 
-    def _generic_inputs(self) -> tuple[Path, Path] | None:
-        """回填通用要的 (批次資料夾, 核對結果檔)：兩個都要選，批次資料夾裡要有準備時存的交易明細、起單建檔；
-        不行時說清楚、回傳 None。"""
-        batch_text, result_text = self.batch_var.get().strip(), self.result_var.get().strip()
-        if not batch_text or not result_text:
-            messagebox.showerror(
-                BACKUP_TITLE,
-                "回填通用要先選這批的批次資料夾（有準備清單、存下來的交易明細與起單建檔的那個）與核對結果檔"
-                "（回填值讀它的「回填後」）。",
-                parent=self.frame,
-            )
+    def _generic_inputs(self) -> GenericInputs | None:
+        """回填通用要的批次資料夾與核對結果檔（`backup_batch.generic_inputs`）；不行時跳出它給的訊息、回傳 None。"""
+        try:
+            return generic_inputs(self.batch_var.get(), self.result_var.get())
+        except NotReady as exc:
+            messagebox.showerror(BACKUP_TITLE, str(exc), parent=self.frame)
             return None
-        batch = Path(batch_text)
-        if not all(path.is_file() for path in backup_paste.files_in(batch)):
-            messagebox.showerror(
-                BACKUP_TITLE,
-                f"批次資料夾「{batch.name}」裡沒有存下來的交易明細、起單建檔（{backup_paste.TRADE_FILE}、"
-                f"{backup_paste.ORDER_FILE}，準備時存的）。\n\n請選核對時用的那個批次資料夾。",
-                parent=self.frame,
-            )
-            return None
-        return batch, Path(result_text)
 
     def _start_workbook(self, workbook: Path) -> None:
         """直接寫回 ELN 通用工作簿（#690）：寫之前確認沒有人開著這份檔；不連資料庫。"""
@@ -454,16 +425,16 @@ class BackupReturnTab(ReturnTab):
         if not messagebox.askokcancel(
             BACKUP_TITLE,
             f"會直接寫回這份檔：{workbook.name}\n請先確認沒有人開著這份檔（包括自己的 Excel）。\n\n"
-            f"只回填 TDCC 是這批、交易日期是那一檔交易日的列（這批：批次資料夾「{batch.name}」準備清單上的商品，"
+            f"只回填 TDCC 是這批、交易日期是那一檔交易日的列（這批：批次資料夾「{batch.folder.name}」準備清單上的商品，"
             f"交易日取那裡存下來的交易明細與起單建檔，兩邊要相同）。回填值讀核對結果檔 {result.name} 的「回填後」。"
             "表上是公式的格子會直接寫成值。要繼續嗎？",
             icon=messagebox.WARNING,
             parent=self.frame,
         ):
             return
-        self.memory.remember(batch=str(batch))
+        self.memory.remember(batch=str(batch.folder))
         self.runner.run_local(
-            lambda: fill_generic_workbook(workbook, batch, result, paths),
+            lambda: fill_generic_workbook(workbook, batch.folder, result, paths),
             "回填中…",
             self._filled,
             before=self._starting_generic,
@@ -478,7 +449,7 @@ class BackupReturnTab(ReturnTab):
         target = self._format_target(source)
         if target is None:
             return
-        orders, paths = backup_paste.files_in(batch)[1], self.config_paths()
+        orders, paths = batch.order_file, self.config_paths()
         self.runner.run_local(
             lambda: fill_generic(source, result, orders, target, paths),
             "回填中…",
@@ -544,37 +515,21 @@ class BackupMailTab(MailDraftTab):
         if paths is None:
             return
         root, out = paths
-        result_text, backup, prices = self.result_var.get().strip(), self.choice.path, self.choice.prices
-        if not result_text:
-            messagebox.showerror(BACKUP_TITLE, "請先選擇核對結果檔（商品資料讀它的「回填後」）。", parent=self.master)
+        try:  # 交易明細、起單建檔讀核對結果檔所在的批次資料夾（準備時存的，#683、#704）
+            result, backup, prices, batch = mail_inputs(self.result_var.get(), self.choice.path, self.choice.prices)
+        except NotReady as exc:
+            messagebox.showerror(BACKUP_TITLE, str(exc), parent=self.master)
             return
-        if backup is None:
-            messagebox.showerror(
-                BACKUP_TITLE, "請先在視窗最上方按「選擇…」選備援檔（信箱、評等）。", parent=self.master
-            )
-            return
-        if prices is None:
-            messagebox.showerror(BACKUP_TITLE, "請先在視窗最上方按「選擇…」選價格檔資料夾。", parent=self.master)
-            return
-        result, config = Path(result_text), self.config_paths()
-        pasted = backup_paste.files_in(result.parent)  # 準備時存在同一個批次資料夾（#683、#704）
-        if not all(path.is_file() for path in pasted):
-            messagebox.showerror(
-                BACKUP_TITLE,
-                f"核對結果檔所在的資料夾沒有存下來的交易明細、起單建檔（{backup_paste.TRADE_FILE}、"
-                f"{backup_paste.ORDER_FILE}，準備時存的）。\n\n請選批次資料夾裡的核對結果檔。",
-                parent=self.master,
-            )
-            return
+        config = self.config_paths()
         question = (  # 同正式視窗：先讓作業人員看到用的是哪些檔，確認後才建草稿
             f"備援檔：{backup.name}\n核對結果檔：{result.name}\n"
-            f"交易明細、起單建檔：{result.parent.name} 裡存下來的那兩份\n\n要用這些檔建立草稿嗎？"
+            f"交易明細、起單建檔：{batch.folder.name} 裡存下來的那兩份\n\n要用這些檔建立草稿嗎？"
         )
         if not messagebox.askyesno(BACKUP_TITLE, question, parent=self.master):
             self.status_var.set("已取消，沒有建立任何草稿。")
             return
         self.runner.run_local(
-            lambda: create_backup_drafts(text, root, out, result, backup, pasted, prices, config),
+            lambda: create_backup_drafts(text, root, out, result, backup, batch, prices, config),
             "建立草稿中…（在根目錄底下搜尋商品資料夾）",
             lambda receipt: self.show_receipt(receipt, f"備援檔：{backup.name}；核對結果檔：{result.name}。"),
             before=lambda: self.memory.remember(mail_out=str(out)),

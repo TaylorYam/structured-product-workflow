@@ -5,7 +5,7 @@
   顯示的位數比格子少時讀到的是顯示的值（文件寫明的限制）。
 - 交易明細（新舊版面）、起單建檔讀出來的值和讀單獨的每日更新、起單建檔相同（同一個讀取端）。
 - 空白、只有表頭、少了表頭、貼錯區、表頭不對時整份不讀，訊息說清楚。
-- 存進批次資料夾的兩份是原樣的文字；sha256 取自讀進來的內容。
+- 存進批次資料夾的兩份（`backup_batch`，#718）讀出來和直接讀格子一樣；存檔與 sha256 的測試在 test_backup_batch。
 資料全部虛構（tests/backup_synth.py）。
 """
 
@@ -13,8 +13,6 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
-import hashlib
-import os
 import re
 from pathlib import Path
 
@@ -30,19 +28,15 @@ from backup_synth import (
     paste_text,
     trade_rows,
     trades_text,
-    write_pasted,
     xml_spreadsheet,
 )
 from db_synth import legacy_trade, write_daily
 from order_synth import CONFIG, PREFIXES, A, B, sheet_line, write_sheet
-from sp_workflow import backup_paste
+from sp_workflow import backup_batch, backup_paste
 from sp_workflow.backup_paste import (
-    ORDER_FILE,
-    TRADE_FILE,
     PasteError,
     excel_value,
     read_orders,
-    read_pasted,
     read_trades,
     table,
     xml_text,
@@ -226,11 +220,11 @@ def test_order_sheet_reads_like_the_daily_order_sheet(tmp_path: Path, source: st
     lines = [*ORDER_LINES, {**ORDER_LINES[0], "TDCC": "037199990009", "Strike (%)": "八十", "KO Type": "weekly"}]
     alone = write_sheet(tmp_path / "o.xlsx", lines)
     text = orders_text(lines) if source == "text" else xml_text(xml_spreadsheet(order_rows(lines)))
-    trade_file, order_file = backup_paste.save(tmp_path, trades_text(), text)
+    trade_file, order_file = backup_batch.save(tmp_path, trades_text(), text)
 
-    pasted = read_pasted(trade_file, order_file)
+    pasted = backup_batch.read_pasted(trade_file, order_file)
 
-    rows = pasted.order_rows(PREFIXES, CONFIG.calendar)
+    rows = pasted.order_rows(CONFIG)
     expected = collect_orders(" ".join(pasted.orders), alone, PREFIXES, CONFIG.calendar)
     assert [row.tdcc for row in rows] == [A, B, "037199990009"]
     for got, want in zip(rows, expected, strict=True):
@@ -293,43 +287,6 @@ def test_check_lists_both_areas_at_once() -> None:
         "「起單建檔」那一格貼的是交易明細（表頭是交易明細的欄），請改貼到「交易明細」那一格",
     ]
     backup_paste.check(trades_text(), orders_text())  # 兩格都對時不丟
-
-
-# ---------------------------------------------------------------- 存進批次資料夾
-
-
-def test_saved_files_hold_the_paste_as_is_and_come_back(tmp_path: Path) -> None:
-    trades, orders = trades_text(), orders_text().replace("\r\n", "\n")
-
-    files = backup_paste.save(tmp_path, trades, orders)
-
-    assert files == (tmp_path / TRADE_FILE, tmp_path / ORDER_FILE)
-    assert files[0].read_bytes() == trades.encode("utf-8") and files[1].read_bytes() == orders.encode("utf-8")
-    assert set(tmp_path.iterdir()) == set(files)  # 沒有留下暫存檔
-
-
-def test_unchanged_content_is_not_rewritten(tmp_path: Path) -> None:
-    trade_file, _ = write_pasted(tmp_path)
-    before = trade_file.stat().st_mtime_ns
-    os.utime(trade_file, ns=(before - 10**9, before - 10**9))
-
-    write_pasted(tmp_path)
-
-    assert trade_file.stat().st_mtime_ns == before - 10**9
-
-
-def test_read_pasted_hashes_what_it_read_and_names_the_file(tmp_path: Path) -> None:
-    trade_file, order_file = write_pasted(tmp_path)
-
-    pasted = read_pasted(trade_file, order_file)
-
-    assert pasted.digests == tuple((p, hashlib.sha256(p.read_bytes()).hexdigest()) for p in (trade_file, order_file))
-    order_file.write_text("", encoding="utf-8")
-    with pytest.raises(PasteError, match=re.escape(f"{ORDER_FILE}：還沒貼「起單建檔」")):
-        read_pasted(trade_file, order_file)
-    order_file.write_bytes("不是 UTF-8".encode("big5"))
-    with pytest.raises(PasteError, match="不是備援視窗存的文字檔"):
-        read_pasted(trade_file, order_file)
 
 
 # ---------------------------------------------------------------- 剪貼簿數字的位數（#704）
