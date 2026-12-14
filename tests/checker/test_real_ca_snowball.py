@@ -10,37 +10,21 @@
 from collections import Counter
 from decimal import ROUND_HALF_UP, Decimal
 
-import fitz
 import pytest
 
-from fcn_checker.extraction import extract_lines
-from fcn_checker.issuers import CA_SNOWBALL, detect, detect_iis
+from fcn_checker.issuers import CA_SNOWBALL
 from fcn_checker.parsers import ca_snowball, ca_snowball_iis
-from fcn_checker.schema import CheckStatus as S
+from harness import read_samples
 from real_data import SNOWBALL, requires
 
 pytestmark = [pytest.mark.real_samples, requires(SNOWBALL / "086*_TS.pdf")]
 Q4 = Decimal("0.0001")
 
 
-def _lines(path):
-    with fitz.open(path) as doc:
-        return extract_lines(doc)
-
-
 @pytest.fixture(scope="module")
 def documents():
     """每份樣本：（是否投資人須知, 辨識到的範本, 辨識結果, 讀出結果或 None）。"""
-    out = []
-    for path in sorted(SNOWBALL.glob("086*.pdf")):
-        iis = path.stem.endswith("_IIS")
-        lines = _lines(path)
-        template, result = (detect_iis if iis else detect)(lines)
-        sheet = None
-        if template is not None and result.status == S.PASS:
-            sheet = (template.iis.read if iis else template.read)(lines)
-        out.append((iis, template, result, sheet))
-    return out
+    return [(d.iis, d.template, d.result, d.sheet) for d in read_samples(SNOWBALL, "086")]
 
 
 def test_current_samples_are_ca_snowball_and_old_ones_stop_there(documents):

@@ -7,39 +7,23 @@
 
 from collections import Counter
 
-import fitz
 import pytest
 
-from fcn_checker.extraction import extract_lines
-from fcn_checker.issuers import MS_BEN, detect, detect_iis
+from fcn_checker.issuers import MS_BEN
 from fcn_checker.parsers import ms_ben
 from fcn_checker.parsers.ms_ben_iis import DELIVERY_PUNCTUATION, delivery_as_term_sheet
-from fcn_checker.schema import CheckStatus as S
 from fcn_checker.schema import FieldStatus
+from harness import read_samples
 from real_data import BEN, requires
 
 pytestmark = [pytest.mark.real_samples, requires(BEN / "147*_TS.pdf")]
 READ = (FieldStatus.PRESENT, FieldStatus.NOT_APPLICABLE)
 
 
-def _lines(path):
-    with fitz.open(path) as doc:
-        return extract_lines(doc)
-
-
 @pytest.fixture(scope="module")
 def documents():
     """每份樣本：（是否投資人須知, 辨識到的上手, 辨識結果, 讀出結果或 None）。"""
-    out = []
-    for path in sorted(BEN.glob("147*.pdf")):
-        iis = path.stem.endswith("_IIS")
-        lines = _lines(path)
-        issuer, result = (detect_iis if iis else detect)(lines)
-        sheet = None
-        if issuer is MS_BEN and result.status == S.PASS:
-            sheet = (MS_BEN.iis.read if iis else MS_BEN.read)(lines)
-        out.append((iis, issuer, result, sheet))
-    return out
+    return [(d.iis, d.template, d.result, d.sheet) for d in read_samples(BEN, "147", MS_BEN)]
 
 
 def test_samples_are_current_ms_ben(documents):

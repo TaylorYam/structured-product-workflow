@@ -10,6 +10,8 @@
 說明書與參考條件表列由各上手的合成器產生（商品規格與參考條件表列在 tests/checker/reference_synth.py）；
 這裡不引用任何上手的版面或預設值，也不 import 合成器。各合成器共用的單份核對殼 `SynthChecks`（`check`／`check_item`／
 `check_iis`／`check_pair`）在這裡，由合成器給規格、`build_pdf` 與參考條件表列。
+
+讀 PDF 文字行的 `pdf_lines` 與本機真實樣本的逐份辨識、讀出 `read_samples` 也只在這裡（workflow #728）：各測試檔不再各寫一份。
 """
 
 from __future__ import annotations
@@ -23,11 +25,14 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import fitz
+
 from fcn_checker.batch import BatchItem, BatchOutcome, check_batch, preview_batch
 from fcn_checker.check_config import CheckConfig, ConfigPaths
 from fcn_checker.config import RISK_LEVEL
-from fcn_checker.issuers import REGISTRY, Issuer, Template, by_code
-from fcn_checker.schema import CheckReport, CheckStatus
+from fcn_checker.extraction import extract_lines
+from fcn_checker.issuers import REGISTRY, Issuer, Template, by_code, detect, detect_iis
+from fcn_checker.schema import CheckReport, CheckResult, CheckStatus, Line
 from fcn_checker.trading_calendar import Market
 
 if TYPE_CHECKING:
@@ -135,6 +140,46 @@ def with_iis(pdfs: Sequence[Path]) -> list[Path]:
         sibling = iis_path(p)
         if p.stem.endswith("_TS") and sibling.exists() and sibling not in out:
             out.append(sibling)
+    return out
+
+
+def pdf_lines(path: Path) -> list[Line]:
+    """PDF 的文字行（`extraction.extract_lines`）：測試讀合成文件或真實樣本的文字都經這裡。"""
+    with fitz.open(path) as doc:
+        return extract_lines(doc)
+
+
+@dataclass(frozen=True)
+class Sample:
+    """一份本機真實樣本（說明書或投資人須知）：文字行、頁數、辨識到的範本與辨識結果，讀出結果（沒讀出時為 None）。"""
+
+    path: Path
+    iis: bool
+    lines: list[Line]
+    pages: int
+    template: Template | None
+    result: CheckResult
+    sheet: Any
+
+    @property
+    def code(self) -> str:
+        """商品代號（檔名前 12 碼）。"""
+        return self.path.stem[:12]
+
+
+def read_samples(folder: Path, prefix: str, template: Template | None = None) -> list[Sample]:
+    """`folder` 裡上手編號 `prefix` 開頭的 PDF（依檔名排序），檔名 `_IIS` 結尾的當投資人須知，其他當說明書，逐份辨識；
+    辨識通過、且辨識到的是 `template`（沒給時任一範本）才讀出（投資人須知用範本的 `iis.read`），否則 `sheet` 是 None。"""
+    out = []
+    for path in sorted(folder.glob(f"{prefix}*.pdf")):
+        iis = path.stem.endswith("_IIS")
+        with fitz.open(path) as doc:
+            lines, pages = extract_lines(doc), doc.page_count
+        got, result = (detect_iis if iis else detect)(lines)
+        sheet = None
+        if got is not None and (template is None or got is template) and result.status == CheckStatus.PASS:
+            sheet = (got.iis.read if iis else got.read)(lines)
+        out.append(Sample(path, iis, lines, pages, got, result, sheet))
     return out
 
 

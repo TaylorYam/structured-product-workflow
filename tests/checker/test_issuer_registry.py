@@ -20,10 +20,8 @@ from dataclasses import replace
 from itertools import takewhile
 from pathlib import Path
 
-import fitz
 import pytest
 
-from fcn_checker.extraction import extract_lines
 from fcn_checker.issuers import (
     CA_BEN,
     CA_SNOWBALL,
@@ -39,49 +37,10 @@ from fcn_checker.issuers import (
 )
 from fcn_checker.products import BEN, DACN, FCN, FCN_EXPRESS, SNOWBALL
 from fcn_checker.variants import ALL_ISSUERS
-from harness import CONFIG, iis_path
+from harness import CONFIG, iis_path, pdf_lines
+from synth_catalog import build_pdf
 
 ROOT = Path(__file__).resolve().parents[2]
-
-# 每家有多個範本的上手：（合成器模組, Spec 類別名稱, 應命中的範本 ID）；FCN 用各合成器的 `Spec`
-FAMILY_SPECS = {
-    "HSBC": [("hsbc_synth", "Spec"), ("hsbc_synth", "SbSpec"), ("hsbc_synth", "BenSpec"), ("hsbc_synth", "DacnSpec")],
-    "MS": [("ms_synth", "Spec"), ("ms_ben_synth", "BenSpec"), ("ms_synth", "DacnSpec")],
-    "BNP": [("bnp_synth", "Spec"), ("bnp_synth", "StepdownSpec"), ("bnp_synth", "SbSpec"), ("bnp_synth", "DacnSpec")],
-    "SG": [("sg_synth", "Spec"), ("sg_synth", "SnowballSpec"), ("sg_synth", "BenSpec"), ("sg_synth", "DacnSpec")],
-    "NOMURA": [("nomura_synth", "Spec"), ("nomura_synth", "DacnSpec")],
-    "NATIXIS": [("natixis_synth", "Spec"), ("natixis_synth", "DacnSpec"), ("natixis_synth", "StepdownSpec")],
-    "BARC": [
-        ("barc_synth", "Spec"),
-        ("barc_synth", "StepdownSpec"),
-        ("barc_synth", "DacnSpec"),
-        ("barc_synth", "BenSpec"),
-    ],
-    "CA": [
-        ("ca_synth", "Spec"),
-        ("ca_synth", "SbSpec"),
-        ("ca_synth", "BenSpec"),
-        ("ca_synth", "StepdownSpec"),
-        ("ca_synth", "DacnSpec"),
-        ("ca_synth", "SnowSpec"),
-    ],
-    "DBS": [("dbs_synth", "Spec"), ("dbs_synth", "DacnSpec")],
-    "UBS": [("ubs_synth", "Spec"), ("ubs_synth", "StepdownSpec"), ("ubs_synth", "DacnSpec")],
-    "GS": [("gs_synth", "Spec"), ("gs_synth", "DacnSpec")],
-    "JPM": [("jpm_synth", "Spec"), ("jpm_synth", "DacnSpec")],
-}
-
-
-def _lines(path: Path):
-    with fitz.open(path) as doc:
-        return extract_lines(doc)
-
-
-def test_every_issuer_with_several_templates_is_covered():
-    several = {i.code for i in REGISTRY if len(i.templates) > 1}
-    assert several == set(FAMILY_SPECS)
-    for code, specs in FAMILY_SPECS.items():
-        assert len(specs) == len(by_code(code).templates), code
 
 
 def test_issuers_are_registered_once_and_fcn_template_comes_last():
@@ -93,21 +52,19 @@ def test_issuers_are_registered_once_and_fcn_template_comes_last():
         assert all(FCN not in t.products for t in families), issuer.code
 
 
-@pytest.mark.parametrize("code", sorted(FAMILY_SPECS))
+@pytest.mark.parametrize("code", sorted(i.code for i in REGISTRY if len(i.templates) > 1))
 def test_each_family_document_hits_exactly_its_own_template(tmp_path, code):
     """同代號的每個商品家族：合成說明書與投資人須知在這家上手剛好命中自己的範本，在整個註冊表也只有這一個命中。
+    合成文件照範本從「範本 → 合成器」目錄（`synth_catalog`）取，不靠範本在註冊表裡的位置配對（workflow #728）。
     沒有自己投資人須知範本的家族（`Template.iis` 是 None，例：CA FCN_Stepdown，workflow #546），投資人須知由同上手的 FCN 範本認。
     只做辨識的範本（`detect_only`）：這家上手與整個註冊表都停在它（不支援的範本版本），沒有命中。"""
     issuer = by_code(code)
-    templates = list(reversed(issuer.templates))  # FAMILY_SPECS 依 FCN、家族的順序列
-    for (module, spec_name), template in zip(FAMILY_SPECS[code], templates, strict=True):
-        synth = importlib.import_module(module)
-        spec = getattr(synth, spec_name)()
-        folder = tmp_path / spec_name
+    for template in issuer.templates:
+        folder = tmp_path / template.template_id
         folder.mkdir()
-        pdf = synth.build_pdf(folder / f"{spec.product_code}_TS.pdf", spec)
+        pdf = build_pdf(template, folder)
         for fn, path in ((detect, pdf), (detect_iis, iis_path(pdf))):
-            lines = _lines(path)
+            lines = pdf_lines(path)
             if template.detect_only:
                 for registry in ((issuer,), REGISTRY):
                     got, result = fn(lines, registry)
@@ -117,15 +74,15 @@ def test_each_family_document_hits_exactly_its_own_template(tmp_path, code):
                 continue
             want = template if fn is detect or template.iis is not None else issuer.templates[-1]
             got, result = fn(lines, (issuer,))
-            assert got is want, (code, spec_name, path.name, result.message)
+            assert got is want, (code, template.template_id, path.name, result.message)
             whole, _ = fn(lines)
-            assert whole is got, (code, spec_name, path.name)
+            assert whole is got, (code, template.template_id, path.name)
             hits = [
                 t.template_id
                 for t in issuer.templates
                 if (fn is detect or t.iis is not None) and (t.detect if fn is detect else t.iis.detect)(lines).matched
             ]
-            assert hits[0] == want.template_id, (code, spec_name, path.name, hits)
+            assert hits[0] == want.template_id, (code, template.template_id, path.name, hits)
 
 
 def _toml(name: str) -> dict:
@@ -250,16 +207,10 @@ def test_support_matrix_table_matches_auto_check_products():
     )
 
 
-@pytest.mark.parametrize(
-    ("spec_name", "template"),
-    [("SbSpec", CA_SUPER_BULL), ("BenSpec", CA_BEN), ("StepdownSpec", CA_STEPDOWN), ("SnowSpec", CA_SNOWBALL)],
-)
-def test_ca_calendar_step_leaves_super_bull_and_ben_unchanged(tmp_path, spec_name, template):
+@pytest.mark.parametrize("template", [CA_SUPER_BULL, CA_BEN, CA_STEPDOWN, CA_SNOWBALL], ids=lambda t: t.template_id)
+def test_ca_calendar_step_leaves_super_bull_and_ben_unchanged(tmp_path, template):
     """CA 的 `with_calendar` 掛在上手、套在每個範本的讀出結果上：Super Bull、BEN、Stepdown、Snowball 的 Non-Call ≥ 1，原樣交回。"""
-    ca_synth = importlib.import_module("ca_synth")
-    spec = getattr(ca_synth, spec_name)()
-    pdf = ca_synth.build_pdf(tmp_path / f"{spec.product_code}_TS.pdf", spec)
-    ts = template.read(_lines(pdf))
+    ts = template.read(pdf_lines(build_pdf(template, tmp_path)))
     assert by_code("CA").with_calendar(ts, CONFIG.exchange_calendar) is ts
 
 
@@ -275,7 +226,7 @@ def test_ca_calendar_step_leaves_real_super_bull_and_ben_unchanged(family):
         pytest.skip(f"沒有 CA {family} 真實樣本")
     seen = 0
     for path in paths:
-        lines = _lines(path)
+        lines = pdf_lines(path)
         template, _ = detect(lines)
         if template not in (CA_SUPER_BULL, CA_BEN):
             continue
@@ -321,7 +272,7 @@ def test_family_mark_keeps_the_document_from_falling_back_to_fcn(tmp_path, code,
     synth = importlib.import_module(module)
     spec = synth.Spec()
     pdf = synth.build_pdf(tmp_path / f"{spec.product_code}_TS.pdf", spec)
-    lines = _lines(pdf if kind == "pd" else iis_path(pdf))
+    lines = pdf_lines(pdf if kind == "pd" else iis_path(pdf))
     issuer = by_code(code)
     *families, general = issuer.templates
     if kind == "iis":  # 沒有自己投資人須知範本的家族（例：UBS FCN_Stepdown）不參與投資人須知辨識

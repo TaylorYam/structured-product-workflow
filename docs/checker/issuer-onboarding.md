@@ -120,7 +120,7 @@
 | 審查標準 | `config/review_standard.toml` 的 `[issuer.<上手代號小寫>]` | 該上手不同的基準一家一張表：發行機構全名、固定警語版本與次數、風險等級寫法、投資人須知固定警語次數、商品名稱樣板 `[issuer.<上手>.product_name]` 等；可用的欄位與檢查只定義在 `src/fcn_checker/config.py` 的 `ISSUER_KEYS`，寫錯欄位名稱或值時載入設定就回報。`config.py` 與 `rules/review_standard.py` 不用改（Issue #128） |
 | 參考條件表 adapter | `src/fcn_checker/orders/reference.py` | 所有上手共用，欄名對應走設定檔；新上手不需新增 adapter |
 | 規則 | `src/fcn_checker/rules/<上手>.py` | 只寫該上手專屬的說明書內部規則（不碰參考條件表）與未涵蓋清單；其他規則自動沿用（§6.2a） |
-| 合成測試資料 | `tests/checker/<上手>_synth.py` | `Spec` 繼承 `reference_synth.ProductSpec`（補預設商品代號、該上手專屬的文件選項），依該上手版面把規格畫成虛構 PDF（版面文字由規格算出），只用 `tests/checker/pdf_writer.py` 排版；`build_pdf`／`build_iis_pdf` 收 `edits`（`pdf_writer.Edit`，每個至少換到一處）製造錯誤，模組說明列出段落代號；參考條件表列一律 `reference_synth.reference_row(spec)`（不自己產），固定文字取 `harness.STANDARD`，單份核對用 `tests/checker/harness.py`；不引用其他上手合成器 |
+| 合成測試資料 | `tests/checker/<上手>_synth.py` | `Spec` 繼承 `reference_synth.ProductSpec`（補預設商品代號、該上手專屬的文件選項），依該上手版面把規格畫成虛構 PDF（版面文字由規格算出），只用 `tests/checker/pdf_writer.py` 排版；`build_pdf`／`build_iis_pdf` 收 `edits`（`pdf_writer.Edit`，每個至少換到一處）製造錯誤，模組說明列出段落代號；參考條件表列一律 `reference_synth.reference_row(spec)`（不自己產），固定文字取 `harness.STANDARD`，單份核對用 `tests/checker/harness.py`；不引用其他上手合成器；每個範本用哪個 Spec 登記在 `tests/checker/synth_catalog.py`（workflow #728） |
 | 測試 | `tests/checker/test_check_<上手>*.py`、`tests/checker/test_real_samples.py` | 合成測試進 CI；真實樣本測試只在本機 |
 
 新上手要碰的檔只有：`parsers/<上手>.py`、`parsers/<上手>_iis.py`、`rules/<上手>.py`、`rules/<上手>_iis.py`（有範本專屬檢查才需要）、`issuers.py` 的一個 `Template` 與 `REGISTRY` 一筆 `Issuer`、三個設定檔（`review_standard.toml` 的 `[issuer.<上手>]`、`issuer_prefixes.toml`、`reference_sheet.toml`）、合成測試與文件。
@@ -134,9 +134,9 @@
 3. `config/issuer_prefixes.toml` 的 `[auto_check_products]`：該商品那一行加上手代號；新商品種類加一行。這個檔沒有 `version`／`effective_date`（程式不讀，核對紀錄記檔案 hash），改內容不必加號。
 4. `config/review_standard.toml`：`[issuer.<上手>.product_names.<商品種類>]` 名稱樣板，並在[審查標準](rules/review-standard.md)補一條說明。
 5. [支援範圍](support-matrix.md)：「開放自動核對的商品種類」表該商品那一列加上手（括號寫 Issue 編號），並加這一組的文件段落（範本規格、參考條件表對照、核對規則的連結與限制）；範本規格、參考條件表對照、核對規則文件照 §1～§5。
-6. 測試：在該上手的合成器（`tests/checker/<上手>_synth.py`）加家族的 Spec 與 `test_check_<上手>_<家族>.py`；`test_issuer_registry.py` 的 `FAMILY_SPECS`（依 `REGISTRY` 範本的反序）與 `test_fields_builder.py` 的 `SYNTH_SPECS` 各加一筆。
+6. 測試：在該上手的合成器（`tests/checker/<上手>_synth.py`）加家族的 Spec 與 `test_check_<上手>_<家族>.py`；「範本 → 合成器」目錄 `tests/checker/synth_catalog.py` 的 `SYNTHS` 加一筆（以 `template_id` 為鍵、寫合成器模組與 Spec 類別；`test_issuer_registry.py`、`test_fields_builder.py` 等都從這裡取合成文件，不必再改，workflow #728）。
 
-漏改時會失敗的測試：2 與 3 對不上，`test_issuer_registry.py` 的 `test_registry_and_auto_check_products_declare_the_same_pairs` 列出是哪一組（哪邊多、哪邊少）；3 與 5 的表對不上，`test_support_matrix_table_matches_auto_check_products` 列出是哪個商品；4 漏了，`test_family_templates_have_product_name_templates`；6 的兩份清單漏了，`test_every_issuer_with_several_templates_is_covered`、`test_synth_specs_cover_every_term_sheet_template`。只做辨識的範本（`detect_only`）在 3 開放時，第一個測試也會失敗。
+漏改時會失敗的測試：2 與 3 對不上，`test_issuer_registry.py` 的 `test_registry_and_auto_check_products_declare_the_same_pairs` 列出是哪一組（哪邊多、哪邊少）；3 與 5 的表對不上，`test_support_matrix_table_matches_auto_check_products` 列出是哪個商品；4 漏了，`test_family_templates_have_product_name_templates`；6 的目錄漏了，`test_synth_catalog.py` 的 `test_every_registry_template_has_exactly_one_synth` 列出是哪個範本。只做辨識的範本（`detect_only`）在 3 開放時，第一個測試也會失敗。
 
 ### 6.2a 新上手要提供什麼、哪些自動沿用（[ADR 0009](adr/0009-shared-rules-defined-per-rule.md)）
 
@@ -241,7 +241,7 @@
 - [ ] 開發者與作業人員各自完成螢光標記（開發者版本先完成）；交集與差異的決定已記錄
 - [ ] 範本規格、參考條件表對照文件與必要設定、核對規則、審查標準差異已合併
 - [ ] 實作 Issue 建立；必要時分階段；樣本不足的型態另開 Issue
-- [ ] 已在 `issuers.py` 登記新上手（新增商品家族：照 §6.1「新增一組要改的地方」，加一個範本放在 FCN 前面＋兩段 TOML、支援範圍表該商品那一列，`test_issuer_registry.py` 補該家族的合成器）；既有上手的測試與本機真實樣本測試不變
+- [ ] 已在 `issuers.py` 登記新上手（新增商品家族：照 §6.1「新增一組要改的地方」，加一個範本放在 FCN 前面＋兩段 TOML、支援範圍表該商品那一列，`tests/checker/synth_catalog.py` 補該範本的合成器）；既有上手的測試與本機真實樣本測試不變
 - [ ] parser、規則、合成測試、本機真實樣本測試完成；驗收門檻全部達成
 - [ ] 信用評等（既有 14 家 #240～#243 都已做；新上手可以晚一點做，但要照這幾步補上，§6.2a）：說明書與投資人須知 parser 宣告 `RATINGS` tuple（只寫保證機構評等的宣告 `GUARANTOR_RATINGS`）並交出 `issuer_ratings`／`guarantor_ratings`、投資人須知 `PROVIDED` 加範本有的評等欄位、`issuers.py` 的 `Issuer` 標 `ratings=True`、合成器（`<上手>_synth.py`）照真實寫法畫出評等段落（保證機構評等照 `ProductSpec.guarantor_ratings`）並在 `tests/checker/test_ratings.py` 登記、該上手核對規則與範本規格文件改為核對評等、[共用核對規則](rules/shared-check-rules.md) §10 的上手與段落表加一列；真實樣本以初始評等表比對
 - [ ] 文件同步並合併

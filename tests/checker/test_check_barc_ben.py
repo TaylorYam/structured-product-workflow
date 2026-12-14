@@ -7,28 +7,22 @@ BEN 沒有在 `[auto_check_products]` 開放給 BARC，參考條件表寫 BEN �
 
 from __future__ import annotations
 
-import importlib
 from dataclasses import replace
 from pathlib import Path
 
-import fitz
 import pytest
 
+import synth_catalog
 from barc_synth import BenSpec, DacnSpec, Spec, StepdownSpec, build_pdf, row
-from fcn_checker.extraction import extract_lines
 from fcn_checker.issuers import BARC, BARC_BEN, BARC_STEPDOWN, REGISTRY, by_code, detect, detect_iis
 from fcn_checker.parsers import barc_ben
+from fcn_checker.products import BEN
 from fcn_checker.schema import CheckStatus, DetectionResult
-from harness import check_all, iis_path
+from harness import check_all, iis_path, pdf_lines
 from reference_synth import build_reference_sheet
 
 REVIEW = CheckStatus.REVIEW_REQUIRED
 WITHOUT_BEN = tuple(replace(i, templates=tuple(t for t in i.templates if t is not BARC_BEN)) for i in REGISTRY)
-
-
-def _lines(path: Path):
-    with fitz.open(path) as doc:
-        return extract_lines(doc)
 
 
 @pytest.fixture(scope="module")
@@ -42,7 +36,7 @@ def test_ben_documents_are_recognised_and_go_to_manual_review(ben_pdf, kind, fin
     # 前提：`issuers._detect` 只有「剛好一個」範本交 unsupported 時才報不支援的範本版本。現在 BARC 其他範本對 BEN 文件
     # 都不交 unsupported；將來 BARC FCN／Stepdown 加了版本辨識而也交 unsupported 時，這裡會變成 template_unknown（一樣轉人工，
     # 只是錯訊不同），這個測試會先失敗提醒。
-    lines = _lines(ben_pdf if kind == "ts" else iis_path(ben_pdf))
+    lines = pdf_lines(ben_pdf if kind == "ts" else iis_path(ben_pdf))
     got, result = find(lines)
     assert got is None
     assert (result.status, result.reason_code) == (REVIEW, "template_unsupported"), result.message
@@ -53,9 +47,9 @@ def test_ben_documents_are_recognised_and_go_to_manual_review(ben_pdf, kind, fin
 def test_without_the_ben_template_the_investor_sheet_would_be_taken_by_stepdown(ben_pdf):
     """BEN 投資人須知價格表只有最初價格、執行價格兩欄：沒有 BEN 範本時被 BARC FCN_Stepdown 投資人須知範本認走（真實樣本也是）。
     BEN 範本排在 BARC 最前面擋住它。"""
-    got, _ = detect_iis(_lines(iis_path(ben_pdf)), WITHOUT_BEN)
+    got, _ = detect_iis(pdf_lines(iis_path(ben_pdf)), WITHOUT_BEN)
     assert got is BARC_STEPDOWN
-    got, result = detect(_lines(ben_pdf), WITHOUT_BEN)
+    got, result = detect(pdf_lines(ben_pdf), WITHOUT_BEN)
     assert got is None and result.reason_code == "template_unknown"
 
 
@@ -95,19 +89,21 @@ def test_ben_documents_never_pass_as_another_barc_family(tmp_path, ben_pdf, rows
 def test_other_barc_families_are_not_claimed(tmp_path, spec):
     pdf = build_pdf(tmp_path / f"{spec.product_code}_TS.pdf", spec)
     for path, detector in ((pdf, BARC_BEN.detect), (iis_path(pdf), BARC_BEN.iis.detect)):
-        d = detector(_lines(path))
+        d = detector(pdf_lines(path))
         assert not (d.matched or d.unsupported or d.claimed), (path.name, d)
         assert any("紅利票息" in f for f in d.failed)
 
 
-@pytest.mark.parametrize("module", ["ca_synth", "hsbc_synth", "ms_ben_synth", "sg_synth"])
-def test_other_issuers_ben_documents_are_not_claimed(tmp_path, module):
-    synth = importlib.import_module(module)
-    spec = synth.BenSpec()
-    pdf = synth.build_pdf(tmp_path / f"{spec.product_code}_TS.pdf", spec)
+# 其他上手的 BEN 範本；合成文件從「範本 → 合成器」目錄取（workflow #728）
+OTHER_BEN = [t for t in synth_catalog.templates() if BEN in t.products and t.code != BARC.code]
+
+
+@pytest.mark.parametrize("template", OTHER_BEN, ids=lambda t: t.template_id)
+def test_other_issuers_ben_documents_are_not_claimed(tmp_path, template):
+    pdf = synth_catalog.build_pdf(template, tmp_path)
     for path, detector in ((pdf, BARC_BEN.detect), (iis_path(pdf), BARC_BEN.iis.detect)):
-        d = detector(_lines(path))
-        assert not (d.matched or d.unsupported or d.claimed), (module, path.name)
+        d = detector(pdf_lines(path))
+        assert not (d.matched or d.unsupported or d.claimed), (template.template_id, path.name)
 
 
 @pytest.mark.parametrize("kind", ["ts", "iis"])
@@ -115,7 +111,7 @@ def test_the_mark_in_another_barc_family_stops_at_ben(tmp_path, kind):
     """BARC FCN 文件出現「紅利票息」：停在 BEN 範本（不支援的範本版本，轉人工），不當 FCN 核對（保守做法）。"""
     spec = Spec()
     pdf = build_pdf(tmp_path / f"{spec.product_code}_TS.pdf", spec)
-    lines = _lines(pdf if kind == "ts" else iis_path(pdf))
+    lines = pdf_lines(pdf if kind == "ts" else iis_path(pdf))
     marked = [*lines[:-1], replace(lines[-1], text=lines[-1].text + barc_ben.MARK)]
     got, result = (detect if kind == "ts" else detect_iis)(marked)
     assert got is None and result.reason_code == "template_unsupported", result.message
@@ -124,7 +120,7 @@ def test_the_mark_in_another_barc_family_stops_at_ben(tmp_path, kind):
 @pytest.mark.parametrize("kind", ["ts", "iis"])
 def test_the_mark_without_the_barc_skeleton_is_claimed(ben_pdf, kind):
     """有「紅利票息」、但 BARC 骨架不齊（這裡拿掉第 1 頁）：停在 BEN 範本（`claimed`），不退回 BARC FCN 範本。"""
-    lines = [ln for ln in _lines(ben_pdf if kind == "ts" else iis_path(ben_pdf)) if ln.page != 1]
+    lines = [ln for ln in pdf_lines(ben_pdf if kind == "ts" else iis_path(ben_pdf)) if ln.page != 1]
     d = (BARC_BEN.detect if kind == "ts" else BARC_BEN.iis.detect)(lines)
     assert d.claimed and not d.matched and not d.unsupported
 
@@ -133,7 +129,7 @@ def test_a_detect_only_template_is_never_a_hit(tmp_path):
     """只做辨識的範本即使 `detect` 交出 matched 也不算命中（也不退回 FCN：BARC FCN 文件在這裡本來會命中 FCN），
     `read`／`rules` 不會被呼叫。"""
     spec = Spec()
-    lines = _lines(build_pdf(tmp_path / f"{spec.product_code}_TS.pdf", spec, iis=False))
+    lines = pdf_lines(build_pdf(tmp_path / f"{spec.product_code}_TS.pdf", spec, iis=False))
     issuer = replace(by_code("BARC"), templates=(BARC_BEN, BARC))
     assert detect(lines, (issuer,))[0] is BARC
     always = replace(BARC_BEN, detect=lambda lines: DetectionResult(True))

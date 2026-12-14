@@ -23,7 +23,7 @@ from fcn_checker.saving import run_batch
 from fcn_checker.schema import CheckStatus as S
 from fcn_checker.standard_fields import Occurrence
 from fcn_checker.text import squash
-from harness import CONFIG, registry_of
+from harness import CONFIG, pdf_lines, registry_of
 from real_data import CHECK_FORMAT, TERM_SHEETS, pdfs, rated_check_format, requires
 
 pytestmark = [
@@ -108,7 +108,7 @@ def test_only_products_whose_two_documents_pass_are_filled(saved, items):
     got = rows_by_code(receipt.output)
     assert set(got) == {i.product_code for i in filled}, "「回填後」只有兩份都通過的 5 列"
     for item in filled:
-        row, ts = got[item.product_code], BNP.read(_lines(item.term_sheet))
+        row, ts = got[item.product_code], BNP.read(pdf_lines(item.term_sheet))
         assert row["TS/IIS完成檢核"] == "V"
         assert row["ISIN Code"] == ts.f("isin").value
         assert as_date(row["發行日"]) == ts.f("issue_date").value
@@ -133,7 +133,7 @@ def test_vwap_rows_take_the_term_sheet_prices(saved, items):
     vwap = [i for i in term_sheets if got.get(i.product_code, {}).get("期初定價") == "VWAP"]
     assert len(vwap) == 1
     for item in vwap:
-        row, table = got[item.product_code], BNP.read(_lines(item.term_sheet)).f("underlying_prices").value
+        row, table = got[item.product_code], BNP.read(pdf_lines(item.term_sheet)).f("underlying_prices").value
         for n, prices in enumerate((r.prices for r in table), 1):
             for col, name in (("initial", "進場價"), ("strike", "執行價"), ("ki", "下限價"), ("ko", "KO價")):
                 assert rounded(row[f"UL_{n}_{name}"]) == prices.get(col, EMPTY), (n, name)  # 無 KI：下限價為空值寫法
@@ -153,14 +153,6 @@ def as_date(v):
 
 def rounded(v):
     return Decimal(repr(round(v, 9))).quantize(Decimal("0.0001"), ROUND_HALF_UP) if isinstance(v, float | int) else v
-
-
-def _lines(path):
-    doc = fitz.open(path)
-    try:
-        return extract_lines(doc)
-    finally:
-        doc.close()
 
 
 SAME_AS_TERM_SHEET = (  # 投資人須知欄位 → 同商品說明書欄位（探勘結論：6 份全部相同）
@@ -186,7 +178,7 @@ def test_every_iis_field_is_read_and_matches_the_term_sheet():
     pairs = [(p, p.with_name(p.name.replace("_IIS", "_TS"))) for p in pdfs("082*_IIS.pdf")]
     assert len(pairs) == 6
     for iis_pdf, ts_pdf in pairs:
-        sheet, ts = BNP.iis.read(_lines(iis_pdf)), BNP.read(_lines(ts_pdf))
+        sheet, ts = BNP.iis.read(pdf_lines(iis_pdf)), BNP.read(pdf_lines(ts_pdf))
         for name in sheet.provided:
             f = sheet.f(name)
             assert f.ok, (iis_pdf.name, name, f.note)
@@ -211,7 +203,7 @@ def test_no_other_sample_is_detected_as_a_bnp_investor_sheet():
     others = [p for p in pdfs() if p.name not in bnp_iis]
     assert len(others) > 40
     for path in others:
-        issuer, _ = detect_iis(_lines(path), registry_of(BNP))
+        issuer, _ = detect_iis(pdf_lines(path), registry_of(BNP))
         assert issuer is None, path.name
 
 

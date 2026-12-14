@@ -11,14 +11,12 @@ BARC FCN。讀不到的欄位和 BARC FCN 相同（說明書費用表沒有的�
 from collections import Counter
 from decimal import ROUND_HALF_UP, Decimal
 
-import fitz
 import pytest
 
-from fcn_checker.extraction import extract_lines
-from fcn_checker.issuers import BARC, BARC_DACN, detect, detect_iis
-from fcn_checker.schema import CheckStatus as S
+from fcn_checker.issuers import BARC, BARC_DACN
 from fcn_checker.schema import FieldStatus
 from fcn_checker.text import squash
+from harness import read_samples
 from real_data import DACN, requires
 
 pytestmark = [pytest.mark.real_samples, requires(DACN / "029*_TS.pdf")]
@@ -32,24 +30,10 @@ FEES = (
 )  # BARC FCN 說明書同樣讀不到（費用表沒有這些項目）
 
 
-def _lines(path):
-    with fitz.open(path) as doc:
-        return extract_lines(doc)
-
-
 @pytest.fixture(scope="module")
 def documents():
     """每份樣本：（商品代號, 是否投資人須知, 辨識到的上手, 辨識結果, 讀出結果或 None）。"""
-    out = []
-    for path in sorted(DACN.glob("029*.pdf")):
-        iis = path.stem.endswith("_IIS")
-        lines = _lines(path)
-        issuer, result = (detect_iis if iis else detect)(lines)
-        sheet = None
-        if issuer is BARC_DACN and result.status == S.PASS:
-            sheet = (BARC_DACN.iis.read if iis else BARC_DACN.read)(lines)
-        out.append((path.stem[:12], iis, issuer, result, sheet))
-    return out
+    return [(d.code, d.iis, d.template, d.result, d.sheet) for d in read_samples(DACN, "029", BARC_DACN)]
 
 
 def test_samples_are_current_barc_dacn(documents):

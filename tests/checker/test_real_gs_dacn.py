@@ -8,37 +8,21 @@ GS FCN。四處保證期數 g 相同、= Non-Call；配息門檻 = 價格表應�
 
 from collections import Counter
 
-import fitz
 import pytest
 
-from fcn_checker.extraction import extract_lines
-from fcn_checker.issuers import GS_DACN, detect, detect_iis
-from fcn_checker.schema import CheckStatus as S
+from fcn_checker.issuers import GS_DACN
 from fcn_checker.schema import FieldStatus
+from harness import read_samples
 from real_data import DACN, requires
 
 pytestmark = [pytest.mark.real_samples, requires(DACN / "148*_TS.pdf")]
 READ = (FieldStatus.PRESENT, FieldStatus.NOT_APPLICABLE)
 
 
-def _lines(path):
-    with fitz.open(path) as doc:
-        return extract_lines(doc)
-
-
 @pytest.fixture(scope="module")
 def documents():
     """每份樣本：（商品代號, 是否投資人須知, 辨識到的範本, 辨識結果, 讀出結果或 None）。"""
-    out = []
-    for path in sorted(DACN.glob("148*.pdf")):
-        iis = path.stem.endswith("_IIS")
-        lines = _lines(path)
-        template, result = (detect_iis if iis else detect)(lines)
-        sheet = None
-        if template is GS_DACN and result.status == S.PASS:
-            sheet = (GS_DACN.iis.read if iis else GS_DACN.read)(lines)
-        out.append((path.stem[:12], iis, template, result, sheet))
-    return out
+    return [(d.code, d.iis, d.template, d.result, d.sheet) for d in read_samples(DACN, "148", GS_DACN)]
 
 
 def _sheets(documents):

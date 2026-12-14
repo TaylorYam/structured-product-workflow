@@ -12,36 +12,21 @@
 from collections import Counter
 from decimal import ROUND_HALF_UP, Decimal
 
-import fitz
 import pytest
 
-from fcn_checker.extraction import extract_lines
-from fcn_checker.issuers import CA, CA_STEPDOWN, detect, detect_iis
+from fcn_checker.issuers import CA, CA_STEPDOWN
 from fcn_checker.schema import CheckStatus as S
+from harness import read_samples
 from real_data import STEPDOWN, requires
 
 pytestmark = [pytest.mark.real_samples, requires(STEPDOWN / "086*_TS.pdf")]
 Q4 = Decimal("0.0001")
 
 
-def _lines(path):
-    with fitz.open(path) as doc:
-        return extract_lines(doc)
-
-
 @pytest.fixture(scope="module")
 def documents():
     """每份樣本：（是否投資人須知, 辨識到的範本, 辨識結果, 讀出結果或 None）。"""
-    out = []
-    for path in sorted(STEPDOWN.glob("086*.pdf")):
-        iis = path.stem.endswith("_IIS")
-        lines = _lines(path)
-        template, result = (detect_iis if iis else detect)(lines)
-        sheet = None
-        if template is not None and result.status == S.PASS:
-            sheet = (template.iis.read if iis else template.read)(lines)
-        out.append((iis, template, result, sheet))
-    return out
+    return [(d.iis, d.template, d.result, d.sheet) for d in read_samples(STEPDOWN, "086")]
 
 
 def test_term_sheets_are_ca_stepdown(documents):
