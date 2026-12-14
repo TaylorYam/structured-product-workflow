@@ -14,7 +14,6 @@ from fcn_checker.fields import LOOKBACK_FIELD
 from fcn_checker.ui import NUMBER_FONT, Background, CopyArea, WrapLabel
 from sp_workflow.after_write import AfterWrite
 from sp_workflow.database import ConnectionSettings
-from sp_workflow.import_config import ImportConfig
 from sp_workflow.local_settings import FolderMemory
 from sp_workflow.manual_check import (
     BLANK_SLOT,
@@ -98,7 +97,6 @@ class MaintenanceTab(Tab):
         super().__init__(notebook, "人工維護", (), db, background)
         self.memory = memory
         self.config_paths = config_paths
-        self.config: ImportConfig | None = None  # 最近一次檢查或打開時讀的設定
         self.opened: Opened | None = None  # 打開的這檔：存檔、人工核對完成、更正比價日都交給它（#727）
         self.checked: dict[str, MissingProduct] = {}  # 最近一次檢查的結果（依 TDCC 排）
         self.status_var.set(self.READY_TEXT)
@@ -143,7 +141,7 @@ class MaintenanceTab(Tab):
         side.bind("<Configure>", lambda event: intro.configure(wraplength=max(240, event.width - 20)))
         self.editor = OrderEditor(
             side,
-            lambda: self.config,
+            lambda: None if self.opened is None else self.opened.config,
             self._edited,
             placeholder="點左邊的商品，或輸入 TDCC 打開",
         )
@@ -215,7 +213,8 @@ class MaintenanceTab(Tab):
         )
 
     def _checked(self, result: Checked) -> None:
-        self.config = result.config
+        if self.opened is not None:  # 打開的這檔也換成最新設定：畫面標紅和寫入用同一份（#727）
+            self.opened.config = result.config
         self.checked = {product.tdcc: product for product in result.products}
         self._fill_cells()
         found = len(self.checked)
@@ -327,7 +326,6 @@ class MaintenanceTab(Tab):
             self.cells.select(self._current_tdcc())
 
     def _opened(self, result: Opened) -> None:
-        self.config = result.config
         self.opened = result
         self.tdcc_var.set(result.draft.tdcc)  # 從檢查結果點開的也填上，存檔被擋時再按「打開」就重讀這一檔（#558）
         self._show(result.draft, result.trades)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import tkinter as tk
 from decimal import Decimal
@@ -19,7 +20,7 @@ from sp_workflow.check_terms import DONE, TO_CONFIRM, CalcLine
 from sp_workflow.manual_check import AutocallCorrection, AutocallReceipt, ManualCheck, ManualCheckReceipt
 from sp_workflow.observation import EventChange, ObservationReceipt
 from sp_workflow.product_export import ExportReceipt
-from sp_workflow.product_record import FIELDS, LISTED, REQUIRED
+from sp_workflow.product_record import FIELDS, LISTED, PRICING_FIELD, REQUIRED, UnderlyingPrice
 from sp_workflow.product_store import PricingState
 from sp_workflow.product_terms import _MISSING_NOTE, Draft, MissingProduct, Opened, Receipt, TermsError, draft_from
 from sp_workflow.status import OrderReview, Pricing
@@ -244,6 +245,30 @@ def test_a_rejected_save_keeps_the_edits(master, tmp_path: Path, monkeypatch) ->
 
     assert editor.draft.values["Coupon p.a. (%)"] == Decimal(11) and tab.has_unsaved()
     assert str(tab.save_button.cget("state")) == "normal"
+
+
+def test_saving_after_check_uses_the_settings_the_check_just_read(
+    master, tmp_path: Path, monkeypatch, immediate
+) -> None:
+    """打開之後設定檔改了、按「檢查」重讀：編輯區標紅和存檔都用新讀的那份，不留打開時的舊設定（#727，同 main）。"""
+    window = new_window(master, tmp_path, background=immediate, logged_in=True)
+    tab = window.manual
+    newer = dataclasses.replace(CONFIG, fallback_etf_underlyings=frozenset({"AAA US Equity"}))
+    sent = []
+
+    def save(settings, opened, *, reason):
+        sent.append(opened.config)
+        return Receipt(opened.tdcc, 7, (("Coupon p.a. (%)", Decimal(10), Decimal(11)),), None, locked=False)
+
+    monkeypatch.setattr(sp_workflow.tabs.manual, "save_product", save)
+    editor = opened(window, maintenance_draft())
+    tab._checked(Checked((), newer))
+    type_into(editor, "Coupon p.a. (%)", "11")
+
+    tab.save()
+
+    assert editor.config() is newer, "編輯區標紅讀新設定"
+    assert sent == [newer], "寫入也收到新設定"
 
 
 def test_switching_products_with_unsaved_edits_asks_first(master, tmp_path: Path, monkeypatch) -> None:
@@ -655,6 +680,26 @@ def test_manual_check_writes_locks_and_reopens_the_product(master, tmp_path: Pat
     assert tab.status_var.get() == "已人工核對並鎖住 029199990001（寫入 3 個值）。比價：這次沒有跑。"
     assert tab.intro_var.get().startswith("已核對通過、條件已鎖住"), "重新打開，換成更正的規則"
     assert str(tab.manual_check_button.cget("state")) == "disabled"
+
+
+def test_the_manual_check_form_asks_for_the_entry_prices_of_a_vwap_product(master, tmp_path: Path, monkeypatch) -> None:
+    """VWAP 的商品：表單列出打開的這檔要輸入進場價的標的（`Opened.vwap`），分頁不自己重算（#727）。"""
+    window = new_window(master, tmp_path)
+    asked = []
+
+    def ask(form):
+        asked.append(sorted(form.prices))
+        form.destroy()
+
+    monkeypatch.setattr(sp_workflow.tabs.manual, "ask_form", ask)
+    prices = (UnderlyingPrice(1, "AAA UW"), UnderlyingPrice(2, "BBB UN"))
+    vwap = stored(A_TDCC, fields={**VALUES, PRICING_FIELD: "VWAP"}, prices=prices)
+    window.manual._opened(Opened(maintenance_draft(), CONFIG, stored=vwap))
+    window.manual._busy(False)
+
+    window.manual.manual_check()
+
+    assert asked == [[1, 2]]
 
 
 @pytest.mark.parametrize(("product", "lookback"), [("BEN", True), ("FCN", False), ("DACN", False)])

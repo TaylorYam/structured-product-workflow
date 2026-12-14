@@ -341,7 +341,7 @@ class Opened:
     """
 
     draft: Draft
-    config: ImportConfig
+    config: ImportConfig  # 打開時讀的設定；之後按「檢查」換成新讀的，寫入和畫面標紅用同一份
     trades: TradeRowsDraft | None = None
     stored: Stored | None = None  # 打開時（存檔後是存檔後）資料庫的這檔；還沒有商品條件時 None
 
@@ -769,7 +769,7 @@ def _keep_database_values(draft: Draft, stored: Stored | None) -> dict[str, obje
 
 def write(conn: psycopg.Connection, opened: Opened, *, reason: str = "", user: str | None = None) -> Receipt:
     """更正（已鎖住，`Mode.CORRECT`）或人工維護（`Mode.MAINTAIN`／`Mode.CREATE`）存打開的一檔（`Opened`）；
-    整次在同一個 transaction 裡。設定用打開時讀的（`Opened.config`）。
+    整次在同一個 transaction 裡。設定用 `Opened.config`（和畫面標紅同一份）。
 
     更正：維持鎖住、核對結果不動，有核對條件的重算價格；照起單資料匯入的規則檢查，上手、發行日不改。人工維護：
     必填欄可以空白（格式錯的擋），寫入後重算核對條件；只有交易明細的新建商品條件（來源「人工維護」）。單位面額只有

@@ -455,26 +455,33 @@ def created_by_import(pg) -> None:
 
 @pytest.mark.db
 @pytest.mark.parametrize(
-    ("tdcc", "meanwhile", "message"),
+    ("tdcc", "locked", "meanwhile", "message"),
     [
-        (A, changed_terms, "打開之後改過了"),
-        (A, lock, "打開之後已經鎖住了"),
-        (C, created_by_import, "打開之後資料庫已經有這檔的商品條件"),
-        (C, lambda pg: pg.execute("DELETE FROM workflow.trade_row"), "交易明細已經沒有這檔"),
+        (A, False, changed_terms, "打開之後改過了"),
+        (A, False, lock, "打開之後已經鎖住了"),
+        (C, False, created_by_import, "打開之後資料庫已經有這檔的商品條件"),
+        (C, False, lambda pg: pg.execute("DELETE FROM workflow.trade_row"), "交易明細已經沒有這檔"),
+        # 已鎖住的一檔照更正（ADR 0014）：條件被改過也不寫，訊息多「後再更正」（#727）
+        (A, True, changed_terms, f"^{A}：資料庫裡這檔的條件在打開之後改過了，請再按一次「打開」重讀這一檔後再更正$"),
     ],
 )
-def test_changes_after_opening_block_the_save(pg, tmp_path, tdcc, meanwhile, message) -> None:
+def test_changes_after_opening_block_the_save(pg, tmp_path, tdcc, locked, meanwhile, message) -> None:
     import_trades(pg, tmp_path, C)
     import_order(pg, A)
+    if locked:
+        lock(pg)
     opened = open_terms(pg, tdcc, CONFIG)
+    assert opened.can_correct_autocall is locked
     draft = opened.draft
     draft.values["Coupon p.a. (%)"] = Decimal(11)
     meanwhile(pg)
 
     with pytest.raises(TermsError, match=message):
-        write(pg, opened, user="operator1")
+        write(pg, opened, reason="Order 抄錯", user="operator1")
 
     assert records(pg) == []
+    if tdcc == A:
+        assert column(pg, "coupon_pct") != Decimal(11), "資料庫沒被寫"
 
 
 @pytest.mark.db
