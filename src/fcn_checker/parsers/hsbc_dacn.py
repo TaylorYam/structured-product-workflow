@@ -91,28 +91,6 @@ PERIODS_IN = r"在(\d+)個計息期間中"  # 情境二、三的配息期數
 
 
 @dataclass(frozen=True)
-class Row:
-    """情境的一行配息算式：第 first～last 期；`kind` 固定／變動；`n`、`total_days` 是文件寫的 n/N（固定列沒有），`times`
-    是乘的期數（`× c`，沒寫時 None）。"""
-
-    first: int
-    last: int
-    kind: str
-    denomination: Decimal
-    currency: str
-    rate: Decimal  # 文件寫的月配息率
-    n: int | None
-    total_days: int | None
-    times: int | None
-    amount: Decimal
-    lines: tuple[Line, ...]
-
-    @property
-    def fixed(self) -> bool:
-        return self.kind == "固定"
-
-
-@dataclass(frozen=True)
 class Span:
     """情境裡寫出的期別範圍（第 first 至 last 個計息期間），附原文行。"""
 
@@ -136,7 +114,7 @@ class Scenario:
 
     number: int  # 1～3
     case: str  # 錯訊用：情境分析一)
-    rows: tuple[Row, ...]
+    rows: tuple[dacn.CouponRow, ...]  # `rate` 是文件寫的月配息率；`fixed` 看「固定／變動配息率」，`times` 是「× c」
     fixed_spans: tuple[Span, ...]  # 「本商品於第1個至第g個計息期間發放固定配息」
     no_accrual: tuple[Span, ...]  # 「第a個至第b個計息期間皆無累積配息」（情境三）
     principals: tuple[tuple[Decimal, Decimal, tuple[Line, ...]], ...]  # 提前到期給付金額算式的（面額, 金額, 原文）
@@ -226,7 +204,7 @@ def read(lines: Sequence[Line]) -> hsbc.HsbcTermSheet:
     doc = base.document
     f = dict(base.fields)
     t11 = TextIndex(_sub(doc, 11, 1))
-    f["coupon_guaranteed_periods"], f["accrual_range"] = formula(t11)
+    f[dacn.GUARANTEED], f["accrual_range"] = formula(t11)
     f["accrual_rate_pct"] = _accrual_rate(t11)
     f["template_residue"] = residue(_sub(doc, 12, 1))
     found = list(t11.finditer(SMALL_N_DEF))
@@ -246,7 +224,7 @@ def read(lines: Sequence[Line]) -> hsbc.HsbcTermSheet:
 def formula(ti: TextIndex) -> tuple[ParsedField, ParsedField]:
     """第 11 條(1) 配息公式：保證期數 g（`第1個` → 1、`第1至g個` → g）與區間配息的期別（`第a至T個` → (a, T)；只寫 `第a個`
     時 T = a）。找不到或有多處時兩個都讀不到。"""
-    name = "coupon_guaranteed_periods"
+    name = dacn.GUARANTEED
     found = list(ti.finditer(FORMULA))
     if len(found) != 1:
         note = "第一章第 11 條(1) 配息公式（第1個計息期間固定配息率、第a至T個計息期間變動配息率）缺漏、重複或不在範本規格內"
@@ -317,7 +295,7 @@ def _scenarios(fields: FieldsBuilder, ti: ScenarioIndex) -> None:
 CASES = ("情境分析一)", "情境分析二)", "情境分析三)")
 
 
-def _case(number: int, segment: ScenarioIndex, rows: list[Row]) -> Scenario:
+def _case(number: int, segment: ScenarioIndex, rows: list[dacn.CouponRow]) -> Scenario:
     def spans(pattern: str, one: bool) -> tuple[Span, ...]:
         return tuple(
             Span(1 if one else int(m[1]), int(m[1] if one else m[2]), tuple(segment.lines_for(m.start(), m.end())))
@@ -349,20 +327,20 @@ def _case(number: int, segment: ScenarioIndex, rows: list[Row]) -> Scenario:
     )
 
 
-def _row(ti: ScenarioIndex, m: re.Match[str]) -> Row:
+def _row(ti: ScenarioIndex, m: re.Match[str]) -> dacn.CouponRow:
     first = int(m["first"])
-    return Row(
-        first,
-        int(m["last"]) if m["last"] else first,
-        m["kind"],
-        dec(m["d"]),
-        m["c1"],
-        Decimal(m["r"]),
-        int(m["n"]) if m["n"] is not None else None,
-        int(m["N"]) if m["N"] is not None else None,
-        int(m["times"]) if m["times"] is not None else None,
-        dec(m["a"]),
-        tuple(ti.lines_for(m.start(), m.end())),
+    return dacn.CouponRow(
+        first=first,
+        last=int(m["last"]) if m["last"] else first,
+        fixed=m["kind"] == "固定",
+        denomination=dec(m["d"]),
+        currency=m["c1"],
+        rate=Decimal(m["r"]),
+        days=int(m["n"]) if m["n"] is not None else None,
+        total_days=int(m["N"]) if m["N"] is not None else None,
+        times=int(m["times"]) if m["times"] is not None else None,
+        amount=dec(m["a"]),
+        lines=tuple(ti.lines_for(m.start(), m.end())),
     )
 
 

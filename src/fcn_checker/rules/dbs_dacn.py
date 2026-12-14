@@ -38,7 +38,7 @@ SAMPLED = kit.Sampled(
     checks=(
         kit.currency(("USD",), quanto=True),
         kit.baskets,
-        kit.guaranteed((1,)),
+        dacn.guaranteed((1,)),
         kit.non_call((1,)),
         range_upper,
     ),
@@ -107,7 +107,7 @@ def scenario_periods(ctx: IssuerContext) -> list[CheckResult]:
     span = kit.doc_check(ctx, rid, "scenario_ranges", "情境「於第a~b個觀察期間」", ranges, g, tenor)
     if (problem := span.blocked) is not None:
         return [*out, problem]
-    want = (g.value + 1, tenor.value)
+    want = dacn.accrual_span(g.value, tenor.value)
     for title, a, b in ranges.value:
         check = kit.doc_check(ctx, rid, "scenario_ranges", f"{title}「於第a~b個觀察期間」", ranges, g, tenor)
         if a is None:

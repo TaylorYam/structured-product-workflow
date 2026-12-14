@@ -61,7 +61,9 @@ def test_samples_follow_the_sampled_dacn_terms(documents):
         f = ts.f
         assert (f("ko_observation").value, f("ko_memory").value, f("currency_zh").value) == ("D", True, "美元")
         assert len(f("underlyings").value) >= 3
-        assert f("coupon_guaranteed_periods").value == f("guaranteed_periods").value == f("first_callable_period").value
+        assert (
+            f("coupon_guaranteed_periods").value == f("ko_guaranteed_periods").value == f("first_callable_period").value
+        )
         assert f("coupon_guaranteed_periods").value == 1
         assert f("coupon_pa_pct").status == FieldStatus.NOT_APPLICABLE
         assert len(f("coupon_table").value.rows) == f("tenor_months").value

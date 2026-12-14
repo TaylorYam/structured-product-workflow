@@ -23,7 +23,7 @@ SAMPLED = kit.Sampled(
         kit.baskets,
         kit.ko("ko_observation"),
         kit.ki(("D", "AM", "P")),  # 每期觀察（MKI）另由 `kit.monthly_ki` 維持人工
-        kit.guaranteed((1,), field="coupon_guaranteed_periods"),
+        dacn.guaranteed((1,)),
         kit.non_call((1,)),
     ),
     manual=(kit.monthly_ki,),
@@ -74,7 +74,6 @@ def run_all(ctx: IssuerContext) -> list[CheckResult]:
             ctx,
             ctx.ts.chapter1.numbers["coupon"],
             source="配息公式第 1 個配息日",
-            field="coupon_guaranteed_periods",
         ),
         *coupon_barrier(ctx),
         *bnp.monthly_coupon(ctx),

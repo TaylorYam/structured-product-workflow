@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 
 from ..schema import DetectionResult, Evidence, Line, ParsedField
-from . import hsbc_dacn, hsbc_iis, iis
+from . import dacn, hsbc_dacn, hsbc_iis, iis
 from .layout import TextIndex
 
 TEMPLATE_ID = "hsbc-zh-dacn-iis"
@@ -51,13 +51,11 @@ def read(lines: Sequence[Line]) -> iis.IisSheet:
     ti = base.full_text
     found = list(ti.finditer(INCOME))
     fields = dict(base.fields)
-    fields["guaranteed_periods"] = (
-        ParsedField.present(
-            "guaranteed_periods", int(found[0][1]) if found[0][1] else 1, ti.lines_for(*found[0].span())
-        )
+    fields[dacn.IIS_GUARANTEED] = (
+        ParsedField.present(dacn.IIS_GUARANTEED, int(found[0][1]) if found[0][1] else 1, ti.lines_for(*found[0].span()))
         if len(found) == 1
         else ParsedField.missing(
-            "guaranteed_periods", "第二 收益分配事項找不到或有多處「本商品於第1個計息期間支付固定配息…」"
+            dacn.IIS_GUARANTEED, "第二 收益分配事項找不到或有多處「本商品於第1個計息期間支付固定配息…」"
         )
     )
     return replace(base, fields=fields)

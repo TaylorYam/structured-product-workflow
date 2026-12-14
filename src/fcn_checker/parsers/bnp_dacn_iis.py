@@ -12,7 +12,7 @@ import re
 from collections.abc import Sequence
 
 from ..schema import DetectionResult, Evidence, Line, ParsedField
-from . import bnp_dacn, bnp_iis, bnp_tables, iis
+from . import bnp_dacn, bnp_iis, bnp_tables, dacn, iis
 from .layout import TextIndex
 
 TEMPLATE_ID = "bnp-zh-dacn-iis"
@@ -75,16 +75,16 @@ def read(lines: Sequence[Line]) -> iis.IisSheet:
     """照 BNP FCN 投資人須知讀出（標的表宣告定界價格列）後，加讀保證期數與配息門檻 %（由專屬規則和說明書比）。"""
     base = bnp_iis.read(lines, labels=bnp_tables.DACN_PRICE_LABELS)
     fields = dict(base.fields)
-    fields["guaranteed_periods"] = _guaranteed(base.full_text, fields["tenor_months"])
+    fields[dacn.IIS_GUARANTEED] = _guaranteed(base.full_text, fields["tenor_months"])
     fields["coupon_barrier_pct"] = bnp_dacn.barrier_pct(fields["underlying_table"], "商品簡介標的表")
-    provided = base.provided | {"guaranteed_periods", "coupon_barrier_pct"}
+    provided = base.provided | {dacn.IIS_GUARANTEED, "coupon_barrier_pct"}
     return iis.IisSheet(fields, base.full_text, frozenset(provided))
 
 
 def _guaranteed(ti: TextIndex, tenor: ParsedField) -> ParsedField:
     """配息寫法的保證期數 g（`第1個配息日` → 1）：第二段須從 g+1 起、到 N = 天期，否則讀不到（範本規格 §2）。g > 1 的
     `第1到g個`／`第1~g個` 沒有樣本，讀不到、轉人工（範本規格 §2）。"""
-    name = "guaranteed_periods"
+    name = dacn.IIS_GUARANTEED
     hits = list(ti.finditer(COUPON))
     if len(hits) != 1:
         return ParsedField.missing(name, "收益分配事項的配息寫法出現多次" if hits else "收益分配事項找不到配息寫法")

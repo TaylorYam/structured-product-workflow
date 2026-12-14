@@ -117,7 +117,7 @@ def calculations(ctx: IssuerContext, *, accrual: bool = False) -> list[CheckResu
     `coupon_guaranteed_periods`）。"""
     f, rid = ctx.ts.f, "doc.scenario_calculations"
     denom, tenor, k = f("denomination"), f("tenor_months"), f("first_callable_period")
-    g = f("coupon_guaranteed_periods") if accrual else None
+    g = f(dacn.GUARANTEED) if accrual else None
     annual, ov, problem = kit.annual_rate(ctx, rid, "scenario_calculations")
     if problem:
         return [problem]
@@ -241,7 +241,7 @@ def _accrual(c: _Case, item: Item, annual: Decimal) -> tuple[CheckResult, Decima
     if c.s.accrual is None:
         return c.unread("accrual", item, "找不到第 g+1 期起的區間計息配息算式（× 月配息率 × (n ÷ M)）", ov=True), None
     a = c.s.accrual.value
-    want = (c.g + 1, c.tenor)
+    want = dacn.accrual_span(c.g, c.tenor)
     issues = []
     if (a.first, a.last) != want:
         issues.append(

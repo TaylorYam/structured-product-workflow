@@ -83,35 +83,12 @@ VARIANT = ca.Variant(
 
 
 @dataclass(frozen=True)
-class FixedLine:
-    """情境的固定配息行「第 g 個月固定配息金額 ＝每單位面額 × X%＝面額 × X%＝A」。"""
-
-    periods: int
-    rate: Decimal
-    denomination: Decimal
-    rate_calc: Decimal
-    amount: Decimal
-
-
-@dataclass(frozen=True)
-class AccrualLine:
-    """情境的區間累積配息行「第 a~N 個月區間累積配息金額 ＝每單位面額 × X%×(n/M)＝面額 × Y%＝ B」。"""
-
-    first: int
-    last: int
-    rate: Decimal
-    days: int
-    total_days: int
-    denomination: Decimal
-    pct: Decimal
-    amount: Decimal
-
-
-@dataclass(frozen=True)
 class ScenarioCalc:
     """情境二或三的算式（各行讀不到時該行的欄位不 ok）。"""
 
     where: str
+    # 值是 `dacn.CouponRow`：固定配息行「第 g 個月固定配息金額 ＝每單位面額 × X%＝面額 × X%＝A」（第 1～g 期，`pct` 是第二個 X）、
+    # 區間累積配息行「第 a~N 個月區間累積配息金額 ＝每單位面額 × X%×(n/M)＝面額 × Y%＝ B」（`pct` 是 Y）
     fixed: ParsedField
     accrual: ParsedField
     total: ParsedField
@@ -243,12 +220,31 @@ def barrier(art9: list[Line], strike: ParsedField) -> ParsedField:
     return dacn.barrier_from_strike(definition, strike)
 
 
-def _fixed(m: re.Match[str]) -> FixedLine:
-    return FixedLine(int(m[1]), Decimal(m[2]), dec(m[3]), Decimal(m[4]), dec(m[5]))
+def _fixed(m: re.Match[str]) -> dacn.CouponRow:
+    """「第 g 個月固定配息金額」→ 第 1～g 期（`periods` = g）。"""
+    return dacn.CouponRow(
+        first=1,
+        last=int(m[1]),
+        fixed=True,
+        rate=Decimal(m[2]),
+        denomination=dec(m[3]),
+        pct=Decimal(m[4]),
+        amount=dec(m[5]),
+    )
 
 
-def _accrual(m: re.Match[str]) -> AccrualLine:
-    return AccrualLine(int(m[1]), int(m[2]), Decimal(m[3]), int(m[4]), int(m[5]), dec(m[6]), Decimal(m[7]), dec(m[8]))
+def _accrual(m: re.Match[str]) -> dacn.CouponRow:
+    return dacn.CouponRow(
+        first=int(m[1]),
+        last=int(m[2]),
+        fixed=False,
+        rate=Decimal(m[3]),
+        days=int(m[4]),
+        total_days=int(m[5]),
+        denomination=dec(m[6]),
+        pct=Decimal(m[7]),
+        amount=dec(m[8]),
+    )
 
 
 def _scenario_bounds(ti: TextIndex) -> list[tuple[str, int, int]] | None:
@@ -345,7 +341,7 @@ def read(lines: Sequence[Line]) -> ca.CaTermSheet:
     art9 = _article(doc, 9)
     ti9 = TextIndex(art9)
     fields[dacn.FIELD] = barrier(art9, fields["strike_pct"])
-    fields["coupon_guaranteed_periods"] = guaranteed(ti9, "coupon_guaranteed_periods", "第 9 項 (a) ")
+    fields[dacn.GUARANTEED] = guaranteed(ti9, dacn.GUARANTEED, "第 9 項 (a) ")
     fields["accrual_periods"] = accrual_periods(ti9, "accrual_periods", "第 9 項 (a) ")
     _article16(fields, _article(doc, 16))
     return replace(ts, fields=fields)

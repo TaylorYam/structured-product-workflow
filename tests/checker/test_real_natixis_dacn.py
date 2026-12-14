@@ -55,7 +55,7 @@ def test_samples_follow_the_sampled_dacn_terms(documents):
         f = ts.f
         assert (f("ko_observation").value, f("ko_memory").value) == ("D", True)
         assert len(f("underlyings").value) >= 3
-        assert f("guaranteed_periods").value == f("first_callable_period").value == 1
+        assert f("coupon_guaranteed_periods").value == f("first_callable_period").value == 1
         assert f("coupon_barrier_pct").value == f("strike_pct").value
         annual = f("coupon_pa_pct").value
         assert f("monthly_coupon_pct").value == (annual / 12).quantize(Decimal("0.0001"), ROUND_HALF_UP)

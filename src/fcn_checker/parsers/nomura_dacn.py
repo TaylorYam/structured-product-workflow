@@ -125,7 +125,7 @@ def read(lines: Sequence[Line]) -> nomura.NomuraTermSheet:
     # 實際日數比的是「其各自執行價」→ 配息門檻 = 標的表表頭執行價 %（範本規格 §4.1）；證據掛定義句與表頭
     lns, missing = _found("coupon_barrier_pct", t7, ACTUAL_DAYS, "實際日數定義")
     fields["coupon_barrier_pct"] = missing or dacn.barrier_from_strike(lns, fields["strike_pct"])
-    fields["guaranteed_periods"] = _guaranteed(t7)
+    fields[dacn.GUARANTEED] = _guaranteed(t7)
     mentions = _article15(nomura.article_lines(doc, 15))
     _article14(fields, nomura.article_lines(doc, 14))
     return nomura.NomuraTermSheet(fields, base.full_text, doc, mentions)
@@ -141,7 +141,7 @@ def _found(name: str, t7: TextIndex, text: str, what: str) -> tuple[list[Line], 
 
 def _guaranteed(t7: TextIndex) -> ParsedField:
     """配息公式 (i)「就第一個配息日而言」→ 保證期數 1（範本規格 §4.2）。"""
-    name = "guaranteed_periods"
+    name = dacn.GUARANTEED
     lns, missing = _found(name, t7, FORMULA, "配息公式")
     if missing is not None:
         return missing

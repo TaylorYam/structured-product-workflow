@@ -61,7 +61,7 @@ def read(lines: Sequence[Line]) -> IisSheet:
     found = jpm_iis._section(TextIndex(jpm_iis.body(lines)), jpm_iis.PRODUCT)
     ti = found[0] if found else TextIndex([])
     fields = dict(base.fields)
-    fields["guaranteed_periods"], accrual = jpm_dacn.formula(ti, WHERE, "guaranteed_periods")
+    fields[dacn.IIS_GUARANTEED], accrual = jpm_dacn.formula(ti, WHERE, dacn.IIS_GUARANTEED)
     fields["accrual_periods"] = replace(accrual, name="accrual_periods")
     fields[dacn.FIELD] = jpm_dacn.barrier(ti, fields["strike_pct"], WHERE)
     return replace(base, fields=fields, provided=base.provided | {dacn.FIELD})

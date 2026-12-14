@@ -87,31 +87,12 @@ VARIANT = jpm.Variant(
 
 
 @dataclass(frozen=True)
-class Row:
-    """情境的一行配息算式：第 first～last 期；固定列 `n`、`total_days` 是 None。"""
-
-    first: int
-    last: int
-    denomination: Decimal
-    currency: str
-    rate: Decimal  # 年利率
-    n: int | None
-    total_days: int | None
-    amount: Decimal
-    lines: tuple[Line, ...]
-
-    @property
-    def fixed(self) -> bool:
-        return self.n is None
-
-
-@dataclass(frozen=True)
 class Scenario:
     """情境 (i)～(iii) 之一的配息算式（依出現順序）；讀不到時 `problem` 是說明。"""
 
     number: int  # 1～3
     case: str  # 錯訊用：情境 (i)
-    rows: tuple[Row, ...]
+    rows: tuple[dacn.CouponRow, ...]  # `rate` 是年利率；沒有 `x n/N` 的是固定列
     lines: tuple[Line, ...]
     problem: str = ""
 
@@ -175,7 +156,7 @@ def read(lines: Sequence[Line]) -> jpm.JpmTermSheet:
     doc = base.document
     f = dict(base.fields)
     t8 = _article(doc, 8)
-    f["coupon_guaranteed_periods"], f["accrual_range"] = formula(t8, "第 I 部分第 8 項", "coupon_guaranteed_periods")
+    f[dacn.GUARANTEED], f["accrual_range"] = formula(t8, "第 I 部分第 8 項", dacn.GUARANTEED)
     f[dacn.FIELD] = barrier(t8, f["strike_pct"], "第 I 部分第 8 項")
     f["scenario_coupons"] = ParsedField.present(
         "scenario_coupons", scenarios(doc.span_lines(doc.articles(1).get(15))), []
@@ -221,16 +202,17 @@ def scenarios(art15: list[Line]) -> tuple[Scenario, ...]:
     return tuple(out)
 
 
-def _row(ti: TextIndex, m: re.Match[str]) -> Row:
+def _row(ti: TextIndex, m: re.Match[str]) -> dacn.CouponRow:
     first = int(m["first"])
-    return Row(
-        first,
-        int(m["last"]) if m["last"] else first,
-        dec(m["d"]),
-        m["c"],
-        Decimal(m["r"]),
-        int(m["n"]) if m["n"] is not None else None,
-        int(m["N"]) if m["N"] is not None else None,
-        dec(m["a"]),
-        tuple(ti.lines_for(m.start(), m.end())),
+    return dacn.CouponRow(
+        first=first,
+        last=int(m["last"]) if m["last"] else first,
+        fixed=m["n"] is None,
+        denomination=dec(m["d"]),
+        currency=m["c"],
+        rate=Decimal(m["r"]),
+        days=int(m["n"]) if m["n"] is not None else None,
+        total_days=int(m["N"]) if m["N"] is not None else None,
+        amount=dec(m["a"]),
+        lines=tuple(ti.lines_for(m.start(), m.end())),
     )

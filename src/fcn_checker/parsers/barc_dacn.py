@@ -18,7 +18,7 @@ from typing import NamedTuple
 
 from .. import standard_fields
 from ..schema import DetectionResult, Line, ParsedField
-from . import barc, price_table
+from . import barc, dacn, price_table
 from . import barc_schedule as schedule
 from .common import NUM, Hit, dec, hits, one
 from .layout import Document, TextIndex
@@ -148,7 +148,7 @@ def read(lines: Sequence[Line]) -> barc.BarcTermSheet:
     f = dict(base.fields)
     art14 = _art14(doc)
     f["coupon_table"] = schedule.coupon_table(_tables(art14), WHERE_14)
-    f["monthly_coupon_pct"], f["coupon_guaranteed_periods"] = _rate(art14, f["coupon_table"])
+    f["monthly_coupon_pct"], f[dacn.GUARANTEED] = _rate(art14, f["coupon_table"])
     f["coupon_pa_pct"] = standard_fields.absent("coupon_pa_pct", "年利率（BARC DACN 改由月配息率推算核對）")
     f["coupon_barrier_pct"] = barc._distinct(
         "coupon_barrier_pct",
@@ -161,10 +161,10 @@ def read(lines: Sequence[Line]) -> barc.BarcTermSheet:
     f["underlying_prices"] = price_table.price_rows(table)
     f["main_price_table"] = price_table.at("main_price_table", price_table.without(table, "barrier"), barc.PRICE_TABLE)
     f["schedule_table"] = schedule.date_table(
-        f["coupon_table"], f["ko_table"], f["ko_observation"], f["guaranteed_periods"]
+        f["coupon_table"], f["ko_table"], f["ko_observation"], f["ko_guaranteed_periods"]
     )
     f["autocall_schedule"] = schedule.autocall_schedule(lambda k: f[k])
-    # Non-Call（同 FCN 由 §13(7) 推得）另交欄位：配息公式保證期數與沒有樣本的型態規則要和它比（核對規則 §3.1、§3.5）
+    # Non-Call（同 FCN 由 §13(7) 的保證配息期 G 推得）另交欄位：配息公式保證期數 g 與沒有樣本的型態規則要和它比（核對規則 §3.1、§3.5）
     f["first_callable_period"] = schedule.first_callable(lambda k: f[k])
     s16 = TextIndex(doc.span_lines(arts.get(16)))
     repeats = barc.repeat_mentions(doc, arts, s16, SCENARIO_MONTHLY)
@@ -184,7 +184,7 @@ def read(lines: Sequence[Line]) -> barc.BarcTermSheet:
 def _rate(art14: TextIndex, table: ParsedField) -> tuple[ParsedField, ParsedField]:
     """§14 配息率 t 公式 → 月配息率 X 與保證期數 g（範本規格 §3、§4.2）：兩個 X 須相同、第二段從 g+1 起、兩處 N 與
     「t」係自1至N 相同（配息觀察期表讀得到時也須等於表的期數）；不成立時兩個欄位都讀不到。"""
-    monthly, g_name = "monthly_coupon_pct", "coupon_guaranteed_periods"
+    monthly, g_name = "monthly_coupon_pct", dacn.GUARANTEED
     hits = list(art14.finditer(RATE))
     if len(hits) != 1:
         note = (
@@ -222,19 +222,6 @@ _, GENERAL, WORST = barc._CASES
 CALC_CASES = (("scenario_general_calc", GENERAL, WORST), ("scenario_worst_calc", WORST, None))
 
 
-class Coupon(NamedTuple):
-    """「第a(到b)個配息支付日：每單位配息金額 = 面額 × X% (× (n/N)) (四捨五入至小數點後第k位) = 金額」；第 1～g 期沒有 n/N。"""
-
-    first: int
-    last: int
-    denomination: Decimal
-    rate: Decimal
-    days: int | None  # n
-    total_days: int | None  # N
-    amount: Decimal
-    decimals: int
-
-
 class Leg(NamedTuple):
     """累積配息算式的一段「金額 × 期數」；沒寫期數時 `periods` 為 None（最差情況樣本 0 那段）。"""
 
@@ -269,8 +256,8 @@ class ScenarioCalc:
     None（規則轉人工）。`title` 是情境開頭的原文行。"""
 
     title: tuple[Line, ...]
-    coupon: Hit[Coupon] | None
-    accrual: Hit[Coupon] | None
+    coupon: Hit[dacn.CouponRow] | None  # 第 1～g 期「面額 × X% (四捨五入至小數點後第k位)」
+    accrual: Hit[dacn.CouponRow] | None  # 第 g+1 期起另乘「(n/N)」
     cumulative: Hit[Cumulative] | None
     final: Hit[Final] | None
     total_return: Hit[TotalReturn] | None
@@ -306,8 +293,8 @@ def scenario_calcs(s16: TextIndex, currency: ParsedField) -> dict[str, ParsedFie
         )
         calc = ScenarioCalc(
             title=tuple(s16.lines_for(start, start + len(start_mark))),
-            coupon=one([h for h in coupons if h.value.days is None]),
-            accrual=one([h for h in coupons if h.value.days is not None]),
+            coupon=one([h for h in coupons if h.value.fixed]),
+            accrual=one([h for h in coupons if not h.value.fixed]),
             cumulative=one(hits(s16, cumulative, lambda m: _cumulative(m, u), span)),
             final=one(final),
             total_return=one(hits(s16, total_return, _total_return, span)),
@@ -316,10 +303,21 @@ def scenario_calcs(s16: TextIndex, currency: ParsedField) -> dict[str, ParsedFie
     return out
 
 
-def _coupon(m: re.Match[str]) -> Coupon:
+def _coupon(m: re.Match[str]) -> dacn.CouponRow:
+    """「第a(到b)個配息支付日：每單位配息金額 = 面額 × X% (× (n/N)) (四捨五入至小數點後第k位) = 金額」；第 1～g 期沒有 n/N。"""
     first = int(m[1])
     days, total = (int(m[5]), int(m[6])) if m[5] else (None, None)
-    return Coupon(first, int(m[2]) if m[2] else first, dec(m[3]), Decimal(m[4]), days, total, dec(m[8]), int(m[7]))
+    return dacn.CouponRow(
+        first=first,
+        last=int(m[2]) if m[2] else first,
+        fixed=days is None,
+        denomination=dec(m[3]),
+        rate=Decimal(m[4]),
+        days=days,
+        total_days=total,
+        amount=dec(m[8]),
+        decimals=int(m[7]),
+    )
 
 
 def _cumulative(m: re.Match[str], currency: str) -> Cumulative:

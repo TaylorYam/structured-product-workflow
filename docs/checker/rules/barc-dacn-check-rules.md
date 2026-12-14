@@ -175,7 +175,7 @@
 | 內容 | 位置 |
 |---|---|
 | 範本辨識與讀出 | `parsers/barc_dacn.py`、`parsers/barc_dacn_iis.py`：先照 `parsers/barc.py`、`barc_iis.py` 讀出，再改讀 §14 月配息率與配息觀察期表、配息門檻、配息公式保證期數、價格表（多配息門檻欄、靠上對齊）、§9 段末月配息率與情境 `× X% × (n/N)` 出處；`coupon_pa_pct` 交 `absent`、情境一般情況年化不交；另交 §13(7) 推得的 Non-Call（`first_callable_period`，同 FCN 的推法），給保證期數與型態規則比 |
-| 共用小改 | `parsers/barc_schedule.py`：表的欄名對照與「掃哪幾行」可由呼叫端給（§14 表）、Nt 欄讀整數、和列號同一高度的日期即使伸到列號欄右邊界內也算同列儲存格（§14 期始日欄靠右對齊）、§13(7) 只有表名的那一行不算定義句（FCN 樣本沒有這兩種情形，結果不變）；`parsers/price_table.py`：`TableSpec` 加靠上對齊選項（預設照舊）；`rules/dacn.py`：保證期數欄位可指定（BARC 的 `guaranteed_periods` 是 §13(7) 的 G）、價格表配息門檻價格規則抽成 DACN 共用（DBS DACN 改用它、結果不變） |
+| 共用小改 | `parsers/barc_schedule.py`：表的欄名對照與「掃哪幾行」可由呼叫端給（§14 表）、Nt 欄讀整數、和列號同一高度的日期即使伸到列號欄右邊界內也算同列儲存格（§14 期始日欄靠右對齊）、§13(7) 只有表名的那一行不算定義句（FCN 樣本沒有這兩種情形，結果不變）；`parsers/price_table.py`：`TableSpec` 加靠上對齊選項（預設照舊）；`rules/dacn.py`：保證期數欄位可指定（BARC 的 `guaranteed_periods` 是 §13(7) 的 G；workflow #726 起 G 改名 `ko_guaranteed_periods`，各家說明書的保證期數一律是 `coupon_guaranteed_periods`，不再指定）、價格表配息門檻價格規則抽成 DACN 共用（DBS DACN 改用它、結果不變） |
 | 上手註冊 | `issuers.py` 登記 `BARC_DACN`（`products=frozenset({DACN})`，上手代號同 `BARC`），排在 `BARC` 前面 |
 | 規則 | `rules/barc_dacn.py`（§3.1 型態宣告、§3.3 月配息率出處、§3.4 配息門檻、§3.5 保證期數，其餘沿用 `rules/barc.py` 並略過年利率與一般情況總報酬率）、`rules/barc_dacn_iis.py`（§3.8） |
 | 設定 | `[auto_check_products]` 的 `DACN` 加 `BARC`（版本 +1）；審查標準加 `[issuer.barc.product_names.DACN]`（和 FCN 樣板同一句，版本 +1） |

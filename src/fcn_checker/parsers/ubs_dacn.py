@@ -136,7 +136,7 @@ def read(lines: Sequence[Line]) -> ubs.UbsTermSheet:
     f["coupon_barrier_pct"] = dacn.barrier_from_head(
         f["underlying_table"], "barrier", f"商品基本資料八價格表「{BARRIER}」表頭讀不到（即期初價格的X%）", definition
     )
-    f["coupon_guaranteed_periods"] = guaranteed(f["coupon_table"])
+    f[dacn.GUARANTEED] = guaranteed(f["coupon_table"])
     f["guaranteed_periods_art14"] = capture(
         "guaranteed_periods_art14", TextIndex(arts.get(14, [])), ART14, MONTHS.get, whole_match=True
     )
@@ -148,7 +148,7 @@ def read(lines: Sequence[Line]) -> ubs.UbsTermSheet:
 
 def guaranteed(table: ParsedField) -> ParsedField:
     """配息表公式的保證期數 g：第 1～g 期是 `固定配息率`、其後都是 `變動配息率`（範本規格 §4.2）；不是這樣讀不到。"""
-    name = "coupon_guaranteed_periods"
+    name = dacn.GUARANTEED
     if not table.ok:
         return derived(name, table)
     if table.value["kind"] != "D":

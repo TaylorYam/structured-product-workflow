@@ -70,8 +70,8 @@ def read(lines: Sequence[Line]) -> IisSheet:
     ti = TextIndex(gs_iis.body(lines))
     fields = dict(base.fields)
     note = f"{WHERE}找不到或有多處「(a)就t <= g…(b)就t > g…」"
-    fields["guaranteed_periods"], fields["accrual_from_periods"] = gs_dacn.g_pair(
-        ti, FIXED + ACCRUAL, "guaranteed_periods", note
+    fields[dacn.IIS_GUARANTEED], fields["accrual_from_periods"] = gs_dacn.g_pair(
+        ti, FIXED + ACCRUAL, dacn.IIS_GUARANTEED, note
     )
     table = price_table.read("underlying_table", gs_iis.price_region(ti.lines), PRICE_TABLE)
     fields[dacn.FIELD] = dacn.barrier_from_head(table, "barrier", "價格表應計執行價格欄頭讀不到 %")
