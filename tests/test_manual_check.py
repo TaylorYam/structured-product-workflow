@@ -1,4 +1,5 @@
-"""人工核對完成（#527、ADR 0032）：輸入解讀不需要資料庫；檢查、寫入、鎖住與之後的比價對真的 PostgreSQL。資料全部虛構。"""
+"""人工核對完成（#527、ADR 0032）：輸入解讀與檢查（`problems`、`correction_problems`）用不連資料庫的 `Stored`
+（`store_synth`，#721）；寫入、鎖住、回填與更正紀錄、之後的比價與作業進度對真的 PostgreSQL。資料全部虛構。"""
 
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ from db_synth import seed_closes, trade, write_daily
 from fcn_checker.backfill import expected_slots
 from fcn_checker.orders.reference import autocall_date_key
 from fcn_checker.standard_fields import AutocallSchedule
-from order_synth import CONFIG, A, order_row
+from order_synth import CONFIG, VALUES, A, order_row
 from sp_workflow.check_terms import DONE, recalculate
 from sp_workflow.daily_import import import_daily
 from sp_workflow.database import OperatorError
@@ -27,17 +28,22 @@ from sp_workflow.manual_check import (
     by_period,
     confirm,
     correct_autocall,
+    correction_problems,
     parse_correction,
     parse_entry,
+    problems,
     slot_changes,
 )
-from sp_workflow.observation import observe_all
-from sp_workflow.product_store import lifecycle_status, read
+from sp_workflow.observation import Terms, observe, observe_all
+from sp_workflow.product_record import UnderlyingPrice
+from sp_workflow.product_store import CheckTermsState, Stored, lifecycle_status, read
 from sp_workflow.product_terms import drafts_from, write_batch
 from sp_workflow.progress import load_progress
 from sp_workflow.reference_values import sheet_values
-from sp_workflow.status import Lifecycle, Pricing, Progress
+from sp_workflow.status import CheckTerms, Lifecycle, Pricing, Progress
 from sp_workflow.window_actions import correct_autocall_dates, manual_check
+from store_synth import CALCULATED_AT, stored
+from store_synth import DONE as CHECK_DONE
 
 ISIN = "XS1234567890"
 FINAL = dt.date(2027, 4, 15)  # order_synth 的 Final valuation date
@@ -117,6 +123,35 @@ def autocall_rows(pg) -> list[tuple[int, dt.date | None]]:
     return pg.execute("SELECT slot, value FROM workflow.autocall_date WHERE tdcc = %s ORDER BY slot", (A,)).fetchall()
 
 
+# 不連資料庫的這檔（#721）：`ready` 之後的樣子，進場價同 `ready` 的股價檔，執行價 80%、KI 65%（EKI）、KO 100%
+PRICES = (
+    UnderlyingPrice(1, "AAA UW", Decimal("100.5"), Decimal("80.4"), Decimal("65.325"), Decimal("100.5")),
+    UnderlyingPrice(2, "BBB UN", Decimal(50), Decimal(40), Decimal("32.5"), Decimal(50)),
+)
+LOCKED_AT = dt.datetime(2026, 10, 20, 9, 0, tzinfo=dt.UTC)
+
+
+def unlocked(
+    changes: dict[str, object] | None = None,
+    *,
+    check: CheckTermsState | None = CHECK_DONE,
+    locked_at: dt.datetime | None = None,
+    autocall: dict[int, dt.date | None] | None = None,
+) -> Stored:
+    """`ready` 之後資料庫裡的這檔（不連資料庫）：起單資料匯入（`changes` 改畫面的值）、核對條件完成、還沒鎖住
+    （期初價格收盤價，VWAP 的檢查在資料庫測試）。`locked_at`、`autocall` 給鎖住之後的樣子。"""
+    values = {**VALUES, "Upfront / NotePrice (%)": Decimal("97.85"), **(changes or {})}
+    return stored(
+        A, fields=values, issuer="Barclays", check=check, prices=PRICES, locked_at=locked_at, autocall=autocall
+    )
+
+
+def written(autocall: tuple[dt.date | None, ...]) -> dict[int, dt.date | None]:
+    """`confirm` 寫進去的比價日：照期別放，沒用到的期別寫空白（資料庫的寫法由 `test_manual_check_writes_…` 與
+    `test_the_window_action_locks_then_prices_everything` 確認，後者含「-」佔住的期別）。"""
+    return {slot: day for slot, day in enumerate((*autocall, *([None] * (12 - len(autocall)))), 1)}
+
+
 @pytest.mark.db
 def test_manual_check_writes_isin_and_autocall_dates_then_locks_and_prices(pg, tmp_path) -> None:
     ready(pg, tmp_path)
@@ -137,51 +172,39 @@ def test_manual_check_writes_isin_and_autocall_dates_then_locks_and_prices(pg, t
     assert result.status != Pricing.TO_CONFIRM, result.reason
 
 
-@pytest.mark.db
-def test_every_problem_is_listed_and_nothing_is_written(pg, tmp_path) -> None:
-    write_batch(pg, drafts_from([order_row(A, {"Issue date": None})], CONFIG, pg), CONFIG, user="tester")
-    recalculate(pg, CONFIG)  # 沒有交易明細、沒有股價：不是完成
+def test_every_problem_is_listed() -> None:
+    """全部列出（任一項不過就什麼都不寫，`test_the_window_action_rejects_without_writing`）。"""
+    waiting = CheckTermsState(CheckTerms.WAIT_TRADES, "", None, CALCULATED_AT)  # 沒有交易明細、沒有股價
+    no_issue_date = unlocked({"Issue date": None}, check=waiting)
 
-    with pytest.raises(ManualCheckError) as raised:
-        confirmed(pg, entry(isin="XS123", autocall=(FINAL, FIRST)))
+    found = problems(no_issue_date, entry(isin="XS123", autocall=(FINAL, FIRST)))
 
-    problems = raised.value.problems
-    assert problems[0].startswith("核對條件不是完成（")
-    assert problems[1:] == (
+    assert found == [
+        "核對條件不是完成（等交易明細）",
         "沒有 Issue date（鎖住後不能改，先在人工維護補上存檔）",
         "ISIN「XS123」格式不對（2 碼英文＋9 碼英數＋1 碼數字）",
         "比價日要由小到大、不重複",
         f"最後一個比價日 {FIRST} 和最終比價日 {FINAL} 不同",
-    )
-    stored = read(pg, A)
-    assert stored is not None and stored.locked_at is None and stored.isin is None
-    assert autocall_rows(pg) == []
+    ]
+    assert problems(unlocked(check=None), entry())[0] == "核對條件不是完成（還沒算）"
+    assert problems(None, entry()) == ["資料庫沒有這檔的商品條件"]
+    assert problems(unlocked(), entry()) == []
 
 
-@pytest.mark.db
-def test_more_than_twelve_autocall_dates_or_none_are_rejected(pg, tmp_path) -> None:
-    ready(pg, tmp_path)
+def test_more_than_twelve_autocall_dates_or_none_are_rejected() -> None:
     many = tuple(FINAL - dt.timedelta(days=n) for n in range(13, -1, -1))
 
-    with pytest.raises(ManualCheckError) as too_many:
-        confirmed(pg, entry(autocall=many))
-    with pytest.raises(ManualCheckError) as none:
-        confirmed(pg, entry(autocall=()))
-
-    assert too_many.value.problems == ("比價日有 14 期，最多 12 期",)
-    assert none.value.problems == ("沒有比價日",)
+    assert problems(unlocked(), entry(autocall=many)) == ["比價日有 14 期，最多 12 期"]
+    assert problems(unlocked(), entry(autocall=())) == ["沒有比價日"]
 
 
-@pytest.mark.db
-def test_a_locked_product_cannot_be_checked_by_hand_again(pg, tmp_path) -> None:
-    ready(pg, tmp_path)
-    confirmed(pg, entry())
+def test_a_locked_product_cannot_be_checked_by_hand_again() -> None:
+    checked = unlocked(locked_at=LOCKED_AT, autocall=written((FIRST, FINAL)))
 
-    with pytest.raises(ManualCheckError) as raised:
-        confirmed(pg, entry(isin="XS0000000000"))
+    found = problems(checked, entry(isin="XS0000000000"))
 
-    assert raised.value.problems == ("已經鎖住（核對過了），不能再人工核對",)
-    assert str(raised.value) == f"{A} 沒有鎖住：已經鎖住（核對過了），不能再人工核對"
+    assert found == ["已經鎖住（核對過了），不能再人工核對"]
+    assert str(ManualCheckError(A, found)) == f"{A} 沒有鎖住：已經鎖住（核對過了），不能再人工核對"
 
 
 @pytest.mark.db
@@ -204,14 +227,18 @@ def test_vwap_products_need_initial_prices_and_derive_the_others(pg, tmp_path) -
 
 @pytest.mark.db
 def test_the_window_action_locks_then_prices_everything(pg, pg_settings, tmp_path) -> None:
+    """比價日照期別放（#648）：「-」佔住的期別寫空白，不會去掉「-」再依序往前放。"""
     ready(pg, tmp_path)
 
-    result = manual_check(pg_settings, entry(), CONFIG)
+    result = manual_check(pg_settings, entry(autocall=(MONTHLY[0], None, None, None, None, FINAL)), CONFIG)
 
     assert result.receipt.tdcc == A and result.observation.receipt is not None
     assert [r.tdcc for r in result.observation.receipt.results] == [A]
     stored = read(pg, A)
     assert stored is not None and stored.locked_at is not None
+    assert autocall_rows(pg) == [(1, MONTHLY[0]), *((n, None) for n in range(2, 6)), (6, FINAL)] + [
+        (n, None) for n in range(7, 13)
+    ], "第 1、6 格有值，其餘空白"
 
 
 @pytest.mark.db
@@ -221,28 +248,25 @@ def test_the_window_action_rejects_without_writing(pg, pg_settings, tmp_path) ->
     with pytest.raises(ManualCheckError, match="ISIN「XS1」格式不對"):
         manual_check(pg_settings, entry(isin="XS1"), CONFIG)
 
-    stored = read(pg, A)
-    assert stored is not None and stored.locked_at is None
+    found = read(pg, A)
+    assert found is not None and found.locked_at is None and found.isin is None
+    assert autocall_rows(pg) == [], "檢查不過什麼都不寫"
+    assert pg.execute("SELECT count(*) FROM workflow.backfill_log WHERE tdcc = %s", (A,)).fetchone() == (0,)
 
 
 def test_entered_initial_prices_are_rounded_like_calculated_ones() -> None:
     assert parse_entry(A, ISIN, "2027-04-15", {1: "12.345678"}).initial == {1: Decimal("12.3457")}
 
 
-@pytest.mark.db
-def test_terms_changed_after_opening_are_not_locked(pg, tmp_path) -> None:
+def test_terms_changed_after_opening_are_not_locked() -> None:
     """打開之後重新匯入起單資料（或別人存檔）改了條件：不寫、不鎖住，請再按一次「打開」重讀。"""
-    ready(pg, tmp_path)
-    opened = read(pg, A)
-    assert opened is not None
-    pg.execute("UPDATE workflow.product SET coupon_pct = 11 WHERE tdcc = %s", (A,))
+    opened = unlocked()
+    now = unlocked({"Coupon p.a. (%)": Decimal(11)})
 
-    with pytest.raises(ManualCheckError) as raised:
-        confirmed(pg, entry(seen=dict(opened.fields)))
-    unchanged = confirmed(pg, entry(seen=dict(read(pg, A).fields)))
-
-    assert raised.value.problems == ("資料庫裡這檔的條件在打開之後改過了，請再按一次「打開」重讀這一檔",)
-    assert unchanged.tdcc == A
+    assert problems(now, entry(seen=dict(opened.fields))) == [
+        "資料庫裡這檔的條件在打開之後改過了，請再按一次「打開」重讀這一檔"
+    ]
+    assert problems(now, entry(seen=dict(now.fields))) == []
 
 
 @pytest.mark.db
@@ -293,41 +317,33 @@ STEPDOWN = {"Product": "FCN_Stepdown", "KO Step Down (%)": Decimal(2)}
         ),
     ],
 )
-@pytest.mark.db
-def test_dates_entered_by_period_match_the_check_from_the_database(pg, tmp_path, changes, schedule, typed) -> None:
-    """人工核對完成寫進去的比價日，和說明書核對回填的格子（`expected_slots`）一樣：之後用資料庫來源核對不會判不一致。"""
-    ready(pg, tmp_path, **changes)
+def test_dates_entered_by_period_match_the_check_from_the_database(changes, schedule, typed) -> None:
+    """人工核對完成寫進去的比價日，和說明書核對回填的格子（`expected_slots`）一樣：之後用資料庫來源核對不會判不一致；
+    比價也不會因為比價日的放法待確認。"""
+    autocall = parse_entry(A, ISIN, typed, {}).autocall
+    assert problems(unlocked(changes), entry(autocall=autocall)) == []
 
-    confirmed(pg, entry(autocall=parse_entry(A, ISIN, typed, {}).autocall))
+    checked = unlocked(changes, locked_at=LOCKED_AT, autocall=written(autocall))
 
-    stored = read(pg, A)
-    assert stored is not None and stored.locked_at is not None
     expected = expected_slots(schedule, 6, EMPTY)
     assert isinstance(expected, list), expected
-    values = sheet_values(stored, EMPTY)
+    values = sheet_values(checked, EMPTY)
     assert [values[autocall_date_key(n)] for n in range(1, 13)] == expected
-    (result,) = [r for r in observe_all(pg, CONFIG.calendar).results if r.tdcc == A]
-    assert result.status != Pricing.TO_CONFIRM, result.reason
+    outcome = observe(Terms.from_stored(checked), {}, CONFIG.calendar, None)
+    assert outcome.status != Pricing.TO_CONFIRM, outcome.reason
 
 
-@pytest.mark.db
-def test_daily_stepdown_without_every_period_end_is_rejected(pg, tmp_path) -> None:
-    """#648：每日觀察＋KO 降幅只填兩個日期（依序在第 1、2 格，或中間用 - 留空）時擋下，什麼都不寫。"""
-    ready(pg, tmp_path, **STEPDOWN)
+def test_daily_stepdown_without_every_period_end_is_rejected() -> None:
+    """#648：每日觀察＋KO 降幅只填兩個日期（依序在第 1、2 格，或中間用 - 留空）時擋下（什麼都不寫）。"""
     what = "每日觀察的 KO 每期往下降：比價日要從第一個可提前出場期起填每一期的結束日"
 
-    with pytest.raises(ManualCheckError) as in_order:
-        confirmed(pg, entry(autocall=(MONTHLY[0], FINAL)))
-    with pytest.raises(ManualCheckError) as with_dashes:
-        confirmed(pg, entry(autocall=(MONTHLY[0], None, None, None, None, FINAL)))
+    in_order = problems(unlocked(STEPDOWN), entry(autocall=(MONTHLY[0], FINAL)))
+    with_dashes = problems(unlocked(STEPDOWN), entry(autocall=(MONTHLY[0], None, None, None, None, FINAL)))
 
-    assert in_order.value.problems == (
-        f"{what}，最後一個要放在第 6 期（天期 6 個月），現在在第 2 期；第一個可提前出場期之前的期別寫 -",
-    )
-    assert with_dashes.value.problems == (f"{what}，中間不能用「-」留空（第 2、3、4、5 期空白）",)
-    stored = read(pg, A)
-    assert stored is not None and stored.locked_at is None
-    assert autocall_rows(pg) == []
+    assert in_order == [
+        f"{what}，最後一個要放在第 6 期（天期 6 個月），現在在第 2 期；第一個可提前出場期之前的期別寫 -"
+    ]
+    assert with_dashes == [f"{what}，中間不能用「-」留空（第 2、3、4、5 期空白）"]
 
 
 # ---------- 已鎖住商品更正比價日（#650） ----------
@@ -359,6 +375,14 @@ def old_layout(pg, tmp_path: Path) -> None:
     pg.execute("UPDATE workflow.autocall_date SET value = %s WHERE tdcc = %s AND slot = 2", (FINAL, A))
 
 
+OLD_LAYOUT = {1: MONTHLY[0], 2: FINAL, **dict.fromkeys(range(3, 13))}  # `old_layout` 之後的比價日
+
+
+def old_layout_stored() -> Stored:
+    """`old_layout` 之後資料庫裡的這檔（不連資料庫）。"""
+    return unlocked(STEPDOWN, locked_at=LOCKED_AT, autocall=OLD_LAYOUT)
+
+
 THROUGH = dt.date(2026, 12, 18)  # 收盤價比到這天：下一個觀察日在第 3 期（比價日_2 之後）
 KO_DAY = dt.date(2026, 12, 17)  # 第 3 期（比價日_2 之後）裡的一天
 
@@ -376,14 +400,19 @@ def below_ko(through: dt.date) -> dict[str, dict[dt.date, str]]:
 
 def correction(pg, **changes) -> AutocallCorrection:
     """打開時的條件與比價日（同人工維護打開），`changes` 改輸入。"""
-    stored = read(pg, A)
-    assert stored is not None
+    found = read(pg, A)
+    assert found is not None
+    return opened_correction(found, **changes)
+
+
+def opened_correction(opened: Stored, **changes) -> AutocallCorrection:
+    """打開 `opened` 時的更正輸入（不連資料庫），`changes` 改輸入。"""
     values = {
         "tdcc": A,
         "autocall": MONTHLY,
         "reason": "舊放法放錯格",
-        "seen": dict(stored.fields),
-        "seen_autocall": tuple(by_period(stored.autocall or {})),
+        "seen": dict(opened.fields),
+        "seen_autocall": tuple(by_period(opened.autocall or {})),
     }
     return AutocallCorrection(**{**values, **changes})
 
@@ -435,34 +464,40 @@ def test_correcting_a_locked_products_dates_lets_observation_run_again(pg, pg_se
     assert [values[autocall_date_key(n)] for n in range(1, 13)] == expected, "和說明書核對回填的格子一樣"
 
 
-@pytest.mark.db
-def test_a_correction_is_checked_like_the_manual_check_and_writes_nothing_when_it_fails(pg, tmp_path) -> None:
-    old_layout(pg, tmp_path)
+def test_a_correction_is_checked_like_the_manual_check() -> None:
+    """檢查同人工核對（不過時什麼都不寫，`test_a_rejected_correction_writes_nothing`）。"""
+    opened = old_layout_stored()
     what = "每日觀察的 KO 每期往下降：比價日要從第一個可提前出場期起填每一期的結束日"
 
-    with pytest.raises(ManualCheckError) as gaps:
-        corrected(pg, correction(pg, autocall=(MONTHLY[0], None, None, None, None, FINAL)))
-    with pytest.raises(ManualCheckError) as wrong_final:
-        corrected(pg, correction(pg, autocall=MONTHLY[:5]))
+    gaps = correction_problems(opened, opened_correction(opened, autocall=(MONTHLY[0], None, None, None, None, FINAL)))
+    wrong_final = correction_problems(opened, opened_correction(opened, autocall=MONTHLY[:5]))
 
-    assert gaps.value.problems == (f"{what}，中間不能用「-」留空（第 2、3、4、5 期空白）",)
-    assert str(gaps.value).startswith(f"{A} 沒有更正比價日：")
-    assert wrong_final.value.problems[0] == f"最後一個比價日 {MONTHLY[4]} 和最終比價日 {FINAL} 不同"
-    assert autocall_rows(pg)[:2] == [(1, MONTHLY[0]), (2, FINAL)]
-    assert pg.execute("SELECT count(*) FROM workflow.term_correction").fetchone() == (0,)
+    assert gaps == [f"{what}，中間不能用「-」留空（第 2、3、4、5 期空白）"]
+    assert str(ManualCheckError(A, gaps, "沒有更正比價日")).startswith(f"{A} 沒有更正比價日：")
+    assert wrong_final[0] == f"最後一個比價日 {MONTHLY[4]} 和最終比價日 {FINAL} 不同"
+    assert correction_problems(opened, opened_correction(opened)) == []
+    assert correction_problems(None, opened_correction(opened)) == ["資料庫沒有這檔的商品條件"]
 
 
 @pytest.mark.db
-def test_unlocked_products_use_the_manual_check_instead(pg, tmp_path) -> None:
-    ready(pg, tmp_path)
+def test_a_rejected_correction_writes_nothing(pg, tmp_path) -> None:
+    old_layout(pg, tmp_path)
 
-    with pytest.raises(ManualCheckError) as raised:
-        corrected(pg, correction(pg, autocall=(FIRST, FINAL)))
+    with pytest.raises(ManualCheckError, match="中間不能用「-」留空"):
+        corrected(pg, correction(pg, autocall=(MONTHLY[0], None, None, None, None, FINAL)))
 
-    assert raised.value.problems == (
-        "還沒鎖住（還沒核對通過），比價日由核對或「人工核對完成…」寫入；請再按一次「打開」重讀這一檔",
-    )
-    assert autocall_rows(pg) == []
+    assert autocall_rows(pg)[:3] == [(1, MONTHLY[0]), (2, FINAL), (3, None)]
+    assert pg.execute("SELECT count(*) FROM workflow.term_correction").fetchone() == (0,)
+    logs = "SELECT count(*) FROM workflow.backfill_log WHERE tdcc = %s AND result_file = %s"
+    assert pg.execute(logs, (A, CORRECTION_FILE)).fetchone() == (0,)
+
+
+def test_unlocked_products_use_the_manual_check_instead() -> None:
+    opened = unlocked()
+
+    assert correction_problems(opened, opened_correction(opened, autocall=(FIRST, FINAL))) == [
+        "還沒鎖住（還沒核對通過），比價日由核對或「人工核對完成…」寫入；請再按一次「打開」重讀這一檔"
+    ]
 
 
 @pytest.mark.db
@@ -476,22 +511,18 @@ def test_unchanged_dates_write_nothing_and_skip_observation(pg, pg_settings, tmp
     assert pg.execute("SELECT count(*) FROM workflow.term_correction").fetchone() == (1,), "只有第一次的更正"
 
 
-@pytest.mark.db
-def test_dates_or_terms_changed_after_opening_are_not_written(pg, tmp_path) -> None:
-    old_layout(pg, tmp_path)
-    opened = correction(pg)
-    pg.execute("UPDATE workflow.autocall_date SET value = %s WHERE tdcc = %s AND slot = 3", (MONTHLY[2], A))
+def test_dates_or_terms_changed_after_opening_are_not_written() -> None:
+    opened = old_layout_stored()
+    entered = opened_correction(opened)
+    dates_changed = unlocked(STEPDOWN, locked_at=LOCKED_AT, autocall={**OLD_LAYOUT, 3: MONTHLY[2]})
+    terms_changed = unlocked({**STEPDOWN, "Coupon p.a. (%)": Decimal(11)}, locked_at=LOCKED_AT, autocall=OLD_LAYOUT)
 
-    with pytest.raises(ManualCheckError) as dates:
-        corrected(pg, opened)
-    opened = correction(pg)
-    pg.execute("UPDATE workflow.product SET coupon_pct = 11 WHERE tdcc = %s", (A,))
-    with pytest.raises(ManualCheckError) as terms:
-        corrected(pg, opened)
-
-    assert dates.value.problems == ("資料庫裡這檔的比價日在打開之後改過了，請再按一次「打開」重讀這一檔",)
-    assert terms.value.problems == ("資料庫裡這檔的條件在打開之後改過了，請再按一次「打開」重讀這一檔",)
-    assert pg.execute("SELECT count(*) FROM workflow.term_correction").fetchone() == (0,)
+    assert correction_problems(dates_changed, entered) == [
+        "資料庫裡這檔的比價日在打開之後改過了，請再按一次「打開」重讀這一檔"
+    ]
+    assert correction_problems(terms_changed, entered) == [
+        "資料庫裡這檔的條件在打開之後改過了，請再按一次「打開」重讀這一檔"
+    ]
 
 
 WRONG_KO = dt.date(2026, 11, 18)  # 舊放法（比價日在第 1、2 格）照錯的期數算出的 KO（虛構）
@@ -512,24 +543,15 @@ def current(pg) -> list[tuple[str, dt.date | None, str]]:
 
 
 @pytest.mark.db
-def test_correcting_an_exited_products_dates_marks_observed_exits_for_observation_again(pg, tmp_path) -> None:
-    """#660：已出場、事件全部來自比價的照樣更正，標成要重新比價；事件由之後的比價取代。"""
-    exited_by_observation(pg, tmp_path)
-
-    receipt = corrected(pg, correction(pg))
-
-    assert receipt.saved and receipt.exited == "KO 2026-11-18" and receipt.revisit
-
-
-@pytest.mark.db
 def test_an_exit_wrongly_observed_under_the_old_layout_is_cleared_after_correction(pg, pg_settings, tmp_path) -> None:
-    """#660：舊放法誤算 KO 的商品更正比價日後重新比價，不再出場：出場事件清掉、變回在庫。"""
+    """#660：已出場、事件全部來自比價的照樣更正，標成要重新比價（收據帶更正前的出場事件）；舊放法誤算 KO 的商品
+    重新比價後不再出場：出場事件清掉、變回在庫。"""
     exited_by_observation(pg, tmp_path)
     seed_closes(pg, below_ko(THROUGH))
 
     result = correct_autocall_dates(pg_settings, correction(pg), CONFIG)
 
-    assert result.receipt.revisit
+    assert result.receipt.saved and result.receipt.exited == "KO 2026-11-18" and result.receipt.revisit
     assert current(pg) == [], "出場事件清掉"
     assert lifecycle_status(pg, [A])[A].status == Lifecycle.IN_STOCK
     assert result.observation is not None and result.observation.receipt is not None

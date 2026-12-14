@@ -1,4 +1,6 @@
-"""商品總表（#291；`workflow.product` 整張匯出 #122 已拿掉，#558）。資料庫測試對真的 PostgreSQL；資料全部虛構。"""
+"""商品總表（#291；`workflow.product` 整張匯出 #122 已拿掉，#558）。資料庫測試對真的 PostgreSQL，只留讀資料庫與存檔的
+行為（讀哪些表、交易列的 SQL、空的資料庫、寫不進去）；總表的格子與格式用不連資料庫的 `Stored`（`store_synth`）排成
+活頁簿來看（`summary_book`，#721）。資料全部虛構。"""
 
 from __future__ import annotations
 
@@ -10,17 +12,21 @@ from pathlib import Path
 import openpyxl
 import pytest
 
-from order_synth import CONFIG, A, B, order_row
+from order_synth import CONFIG, PREFIXES, VALUES, A, B, order_row
 from sp_workflow.file_tools import FileWriteError
 from sp_workflow.lifecycle import KO, AutoEvent, replace_auto_events
 from sp_workflow.product_export import (
     PRODUCT_FIELDS,
     SUMMARY_COLUMNS,
     export_summary,
+    summary_book,
     summary_name,
     trade_columns,
 )
+from sp_workflow.product_store import Lifecycle, Stored
 from sp_workflow.product_terms import drafts_from, write_batch
+from sp_workflow.status import Lifecycle as LifecycleState
+from store_synth import stored
 
 UF_215 = {"Upfront / NotePrice (%)": Decimal("97.85")}
 
@@ -64,6 +70,32 @@ def add_trades(pg, tdcc: str, rows: list[tuple]) -> None:
 def as_dicts(path: Path) -> list[dict[str, object]]:
     header, *rows = read_back(path)
     return [dict(zip(header, row, strict=True)) for row in rows]
+
+
+Trades = dict[str, list[tuple[str, str, Decimal]]]
+
+
+def product(tdcc: str, changes: dict[str, object] | None = None, **columns: object) -> Stored:
+    """起單資料匯入後、在庫的這檔（不連資料庫）：同 `import_order` 寫進去的欄位，`changes` 改畫面的值，
+    `columns` 蓋過資料庫欄。"""
+    return stored(
+        tdcc,
+        fields={**VALUES, **UF_215, **(changes or {})},
+        issuer=CONFIG.issuer_names[PREFIXES[tdcc[:3]]],
+        lifecycle=Lifecycle(LifecycleState.IN_STOCK),
+        **columns,
+    )
+
+
+def summary_file(tmp_path: Path, *products: Stored, trades: Trades | None = None) -> Path:
+    """`products` 照順序排成總表（不連資料庫），存到暫存資料夾。"""
+    path = tmp_path / "商品總表.xlsx"
+    summary_book(products, trades or {}, {}).save(path)
+    return path
+
+
+def summary(tmp_path: Path, *products: Stored) -> list[dict[str, object]]:
+    return as_dicts(summary_file(tmp_path, *products))
 
 
 def test_summary_name_has_the_date_and_time() -> None:
@@ -152,18 +184,12 @@ def test_the_summary_shows_fc2_and_the_singapore_mark(pg, tmp_path: Path) -> Non
     assert as_dicts(path)[1]["新加坡註記"] == "-", "舊資料沒有新加坡欄"
 
 
-@pytest.mark.db
-def test_express_is_in_the_summary_like_fcn(pg, tmp_path: Path) -> None:
+def test_express_is_in_the_summary_like_fcn(tmp_path: Path) -> None:
     """FCN_Express 和 FCN 在同一張總表（#302）：Product 寫商品種類，Non-Call 寫 0。"""
-    express = order_row(A, {**UF_215, "Product": "FCN_Express", "Guaranteed Periods (m)": 0})
-    receipt = write_batch(pg, drafts_from([express], CONFIG, pg), CONFIG, user="tester")
-    assert receipt.lines[0].imported, receipt.lines[0].detail
-    import_order(pg, B)
-    path = tmp_path / "商品總表.xlsx"
+    express = product(A, {"Product": "FCN_Express", "Guaranteed Periods (m)": 0})
 
-    export_summary(pg, path)
+    a, b = summary(tmp_path, express, product(B))
 
-    a, b = as_dicts(path)
     assert (a["Product"], a["Non-Call(月)"]) == ("FCN_Express", 0)
     assert b["Product"] == "FCN"
 
@@ -181,23 +207,23 @@ BEN = {
 
 
 def import_ben(pg, tdcc: str, changes: dict[str, object] | None = None) -> None:
+    """起單資料匯入一檔 BEN（test_summary_analysis 的資料庫測試用）。"""
     receipt = write_batch(
         pg, drafts_from([order_row(tdcc, {**BEN, **(changes or {})})], CONFIG, pg), CONFIG, user="tester"
     )
     assert receipt.lines[0].imported, receipt.lines[0].detail
 
 
-@pytest.mark.db
-def test_ben_is_in_the_summary_with_the_participation(pg, tmp_path: Path) -> None:
+def ben(tdcc: str, changes: dict[str, object] | None = None, **columns: object) -> Stored:
+    """匯入後的 BEN：參與率是起單資料確認帶的預設 100（#373）。"""
+    return product(tdcc, {**BEN, "Participation (%)": Decimal(100), **(changes or {})}, **columns)
+
+
+def test_ben_is_in_the_summary_with_the_participation(tmp_path: Path) -> None:
     """BEN 和 FCN 在同一張總表（#373、ADR 0029）：Product 寫 BEN；沒有 KO 的 KO(%) 寫 -，
     配息門檻（紅利門檻）接在 Coupon 後面（#406），參與率接在配息門檻後面（#463）；其他商品的參與率寫 -。"""
-    import_ben(pg, A)
-    import_order(pg, B)
-    path = tmp_path / "商品總表.xlsx"
+    a, b = summary(tmp_path, ben(A), product(B))
 
-    export_summary(pg, path)
-
-    a, b = as_dicts(path)
     assert (a["Product"], a["Non-Call(月)"]) == ("BEN", 6)
     assert (a["KO(%)"], a["配息門檻(%)"]) == ("-", 90)
     assert SUMMARY_COLUMNS.index("參與率(%)") == SUMMARY_COLUMNS.index("配息門檻(%)") + 1
@@ -205,43 +231,30 @@ def test_ben_is_in_the_summary_with_the_participation(pg, tmp_path: Path) -> Non
     assert (a["Lookback 期間"], b["Lookback 期間"]) == ("-", "-"), "不是 lookback"
 
 
-@pytest.mark.db
-def test_the_summary_shows_the_lookback_period(pg, tmp_path: Path) -> None:
+def test_the_summary_shows_the_lookback_period(tmp_path: Path) -> None:
     """Lookback 的 BEN（#374、#463）：Lookback 期間寫「交易日~回顧結束日」，起點和比價一樣是交易日（ADR 0029），
     不是期初定價日。"""
-    import_ben(pg, A, {"Participation (%)": Decimal(0), "Lookback end date": dt.date(2026, 11, 5)})
-    pg.execute("UPDATE workflow.product SET strike_date = '2026-10-16' WHERE tdcc = %s", (A,))
-    path = tmp_path / "商品總表.xlsx"
+    lookback = {"Participation (%)": Decimal(0), "Lookback end date": dt.date(2026, 11, 5)}
 
-    export_summary(pg, path)
+    (a,) = summary(tmp_path, ben(A, lookback, strike_date=dt.date(2026, 10, 16)))
 
-    (a,) = as_dicts(path)
     assert (a["交易日"], a["期初定價日"]) == (dt.datetime(2026, 10, 15), dt.datetime(2026, 10, 16))
     assert a["Lookback 期間"] == "2026/10/15~2026/11/5", "從交易日起，月日不補零（同日期欄 yyyy/m/d）"
     assert a["參與率(%)"] == 0, "Digital 的參與率 0 照寫，不是 -"
 
 
-@pytest.mark.db
-def test_the_lookback_period_without_a_trade_date_is_a_dash(pg, tmp_path: Path) -> None:
+def test_the_lookback_period_without_a_trade_date_is_a_dash(tmp_path: Path) -> None:
     """沒有交易日（未填齊的商品條件）時比價算不出回顧期間（待確認），總表也不另找起點，寫 -（#463）。"""
-    import_ben(pg, A, {"Lookback end date": dt.date(2026, 11, 5)})
-    pg.execute("UPDATE workflow.product SET trade_date = NULL WHERE tdcc = %s", (A,))
-    path = tmp_path / "商品總表.xlsx"
+    no_trade_date = ben(A, {"Lookback end date": dt.date(2026, 11, 5)}, trade_date=None)
 
-    export_summary(pg, path)
-
-    assert as_dicts(path)[0]["Lookback 期間"] == "-"
+    assert summary(tmp_path, no_trade_date)[0]["Lookback 期間"] == "-"
 
 
-@pytest.mark.db
-def test_the_analysis_sheets_only_name_summary_columns(pg, tmp_path: Path) -> None:
+def test_the_analysis_sheets_only_name_summary_columns(tmp_path: Path) -> None:
     """分析分頁的公式用欄名參照總表（#293），加欄（#463）不會讓參照錯位：參照到的欄名都在總表裡，
     分公司／FC／金額連在一起、照組排在最後（分公司那塊的第 3n-2 欄是第 n 組的分公司）。"""
-    import_ben(pg, A, {"Lookback end date": dt.date(2026, 11, 5)})
-    add_trades(pg, A, [("台北", "Amy", 100000), ("台中", "Ben", 50000), ("新竹", "Cat", 30000)])
-    path = tmp_path / "商品總表.xlsx"
-
-    export_summary(pg, path)
+    trades = [("台北", "Amy", Decimal(100000)), ("台中", "Ben", Decimal(50000)), ("新竹", "Cat", Decimal(30000))]
+    path = summary_file(tmp_path, ben(A, {"Lookback end date": dt.date(2026, 11, 5)}), trades={A: trades})
 
     book = openpyxl.load_workbook(path)
     header = [cell.value for cell in book["商品總表"][1]]
@@ -252,45 +265,28 @@ def test_the_analysis_sheets_only_name_summary_columns(pg, tmp_path: Path) -> No
     assert "總表[[分公司_1]:[金額_3]]" in formulas
 
 
-@pytest.mark.db
-def test_the_summary_shows_the_coupon_barrier_of_dacn(pg, tmp_path: Path) -> None:
+def test_the_summary_shows_the_coupon_barrier_of_dacn(tmp_path: Path) -> None:
     """DACN 的配息門檻（#367）：起單資料匯入存進資料庫，總表接在 Coupon 後面；其他商品寫 -。"""
-    dacn = order_row(A, {**UF_215, "Product": "DACN", "Coupon Barrier (%)": Decimal(75)})
-    receipt = write_batch(pg, drafts_from([dacn], CONFIG, pg), CONFIG, user="tester")
-    assert receipt.lines[0].imported, receipt.lines[0].detail
-    import_order(pg, B)
-    path = tmp_path / "商品總表.xlsx"
+    dacn = product(A, {"Product": "DACN", "Coupon Barrier (%)": Decimal(75)})
 
-    export_summary(pg, path)
+    a, b = summary(tmp_path, dacn, product(B))
 
-    a, b = as_dicts(path)
     assert SUMMARY_COLUMNS.index("配息門檻(%)") == SUMMARY_COLUMNS.index("Coupon p.a. (%)") + 1
     assert (a["Product"], a["配息門檻(%)"], b["配息門檻(%)"]) == ("DACN", 75, "-")
 
 
-@pytest.mark.db
-def test_the_summary_shows_the_ko_step_of_stepdown(pg, tmp_path: Path) -> None:
+def test_the_summary_shows_the_ko_step_of_stepdown(tmp_path: Path) -> None:
     """Stepdown 的 KO 降幅（#537）：起單資料匯入時填、存進資料庫，總表接在 Lookback 期間後面；其他商品寫 -。"""
-    stepdown = order_row(A, {**UF_215, "Product": "FCN_Stepdown", "KO Step Down (%)": Decimal(3)})
-    receipt = write_batch(pg, drafts_from([stepdown], CONFIG, pg), CONFIG, user="tester")
-    assert receipt.lines[0].imported, receipt.lines[0].detail
-    import_order(pg, B)
-    path = tmp_path / "商品總表.xlsx"
+    stepdown = product(A, {"Product": "FCN_Stepdown", "KO Step Down (%)": Decimal(3)})
 
-    export_summary(pg, path)
+    a, b = summary(tmp_path, stepdown, product(B))
 
-    a, b = as_dicts(path)
     assert SUMMARY_COLUMNS.index("KO降幅(%)") == SUMMARY_COLUMNS.index("Lookback 期間") + 1
     assert (a["Product"], a["KO降幅(%)"], b["KO降幅(%)"]) == ("FCN_Stepdown", 3, "-")
 
 
-@pytest.mark.db
-def test_summary_cells_are_centred_with_fonts_by_content(pg, tmp_path: Path) -> None:
-    import_order(pg, A)
-    add_trades(pg, A, [("台北", "Amy", 100000)])
-    path = tmp_path / "商品總表.xlsx"
-
-    export_summary(pg, path)
+def test_summary_cells_are_centred_with_fonts_by_content(tmp_path: Path) -> None:
+    path = summary_file(tmp_path, product(A), trades={A: [("台北", "Amy", Decimal(100000))]})
 
     sheet = openpyxl.load_workbook(path).active
     header = {cell.value: cell.column for cell in sheet[1]}

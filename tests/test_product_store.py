@@ -1,6 +1,7 @@
 """讀商品條件（`sp_workflow.product_store`，#437、#438）：`Stored` 的有效期初價格、有效執行價、原始執行價與價格基準日，
 `read_many` 帶出的價格基準日與核對條件的差異、`state=True` 帶出的存續狀態與比價狀態（#495），比價與曝險換算收盤價
-用同一個基準日，和這個 module 不 import 寫入端。
+用同一個基準日，和這個 module 不 import 寫入端；純規則測試共用的不連資料庫 `Stored`（`store_synth`，#721）和匯入後
+`read` 讀到的一樣。
 
 `read_many` 其餘的讀法（指定 TDCC、全部、鎖）在 test_product_terms。資料全部虛構。
 """
@@ -16,13 +17,17 @@ from pathlib import Path
 import pytest
 
 from db_synth import check_terms, inventory, seed_products
+from order_synth import CONFIG, VALUES, order_row
+from order_synth import A as ORDER_TDCC
 from sp_workflow.exposure import load_positions
 from sp_workflow.observation import _load_closes, _load_terms, observe
 from sp_workflow.product_record import UnderlyingPrice
 from sp_workflow.product_store import CheckTermsState, Difference, PricingState, Stored, read, read_many
+from sp_workflow.product_terms import drafts_from, lock_checked, write_batch
 from sp_workflow.status import Lifecycle, Pricing
 from sp_workflow.stock_splits import Split, SplitBook, add_split, load_splits
 from sp_workflow.underlying_pricing import KiTouch
+from store_synth import stored as build
 from test_observation import CALENDAR
 
 A = "000000000001"
@@ -32,18 +37,7 @@ SRC = Path(__file__).resolve().parents[1] / "src" / "sp_workflow"
 def stored(
     *prices: UnderlyingPrice, strike_pct: Decimal | None = Decimal(80), strike_date: dt.date | None = None
 ) -> Stored:
-    return Stored(
-        tdcc=A,
-        columns={"strike_pct": strike_pct, "strike_date": strike_date},
-        source="Order",
-        isin=None,
-        locked_at=None,
-        locked_reason="",
-        check=None,
-        prices=prices,
-        autocall=None,
-        branches=(),
-    )
+    return build(A, prices=prices, strike_pct=strike_pct, strike_date=strike_date)
 
 
 def answers(s: Stored, seq: int) -> tuple[Decimal | None, Decimal | None, Decimal | None]:
@@ -177,6 +171,49 @@ def test_check_terms_state_without_differences_defaults_to_none() -> None:
     state = CheckTermsState("完成", "", None, dt.datetime(2026, 10, 20, 9, 0))
 
     assert state.differences == ()
+
+
+# ---------- 不連資料庫的 Stored 和資料庫讀到的一樣（#721） ----------
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {},
+        {
+            "Product": "BEN",
+            "Guaranteed Periods (m)": 6,
+            "KO Type": "Period End",
+            "KO Barrier (%)": None,
+            "Barrier Type": "NONE",
+            "KI Barrier (%)": None,
+            "Coupon Barrier (%)": Decimal(90),
+        },
+        {"Product": "FCN_Stepdown", "KO Step Down (%)": Decimal(2), "期初價格": "VWAP"},
+    ],
+    ids=["fcn", "ben", "stepdown-vwap"],
+)
+@pytest.mark.db
+def test_the_shared_builder_matches_what_read_gives_after_an_order_import(pg, changes) -> None:
+    """純規則的測試用 `store_synth.stored` 代替資料庫裡的這檔：畫面的值經過起單資料匯入、`read` 讀回來的商品欄位、
+    畫面的欄、來源與鎖住原因（鎖住前後）都和 builder 建的一樣。BEN 的參與率是匯入帶的預設 100（#373）。"""
+    values = {**VALUES, "Upfront / NotePrice (%)": Decimal("97.85"), **changes}
+    receipt = write_batch(pg, drafts_from([order_row(ORDER_TDCC, values)], CONFIG, pg), CONFIG, user="tester")
+    assert receipt.lines[0].imported, receipt.lines[0].detail
+    if changes.get("Product") == "BEN":
+        values["Participation (%)"] = Decimal(100)
+
+    def same(found: Stored | None, built: Stored) -> None:
+        assert found is not None
+        assert found.columns == built.columns
+        assert (found.fields, found.source, found.locked_reason) == (built.fields, built.source, built.locked_reason)
+
+    same(read(pg, ORDER_TDCC), build(ORDER_TDCC, fields=values, issuer="Barclays"))
+    with pg.transaction():
+        lock_checked(pg, ORDER_TDCC)
+    locked = read(pg, ORDER_TDCC)
+    assert locked is not None and locked.locked_at is not None
+    same(locked, build(ORDER_TDCC, fields=values, issuer="Barclays", locked_at=locked.locked_at))
 
 
 # ---------- 不 import 寫入端 ----------

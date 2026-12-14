@@ -1,5 +1,6 @@
 """匯出商品總表（#291，`export_summary`）：資料庫所有商品照新商品總表的欄位寫成一份給人看的 Excel，見該函式說明；
 後面接在庫部位的分析分頁（#293，`summary_analysis`）。原本把 `workflow.product` 整張匯出的「匯出商品條件…」（#122）已拿掉（#558）。
+讀資料庫在 `export_summary`；讀到的 `product_store.Stored` 與交易列排成活頁簿在 `summary_book`，不連資料庫（#721）。
 
 只讀資料庫，不改任何資料。先寫到同一個資料夾的暫存檔，寫好才換成選的檔名，寫不進去時丟 `file_tools.FileWriteError`、
 不留半個檔、原本的同名檔不動。傳入的 `conn` 由 `database.connect` 建立，資料表版本已確認（#200），這裡不再檢查。
@@ -9,7 +10,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
@@ -24,7 +25,7 @@ from openpyxl.utils import get_column_letter
 from fcn_checker.fields import PRICE_COLUMNS
 from sp_workflow.daily_import import FC_LABEL_SQL
 from sp_workflow.file_tools import MAX_WIDTH, excel_value, save_export, table_book, text_cell
-from sp_workflow.product_store import Lifecycle, read_many
+from sp_workflow.product_store import Stored, read_many
 from sp_workflow.summary_analysis import add_analysis_sheets, enable_spill, summary_table
 
 if TYPE_CHECKING:
@@ -111,13 +112,6 @@ def export_summary(conn: psycopg.Connection, path: Path) -> ExportReceipt:
     """
     with _snapshot(conn):  # 商品（含比價日、價格，`product_store.read_many`，#438）、事件、交易列讀同一個時間點
         found = read_many(conn, state=True)
-        products = [{**s.columns, "tdcc": s.tdcc, "isin": s.isin} for s in found.values()]
-        tdccs = list(found)
-        autocall = {tdcc: s.autocall for tdcc, s in found.items() if s.autocall is not None}
-        prices = {
-            tdcc: {u.seq: {key: getattr(u, key) for key in PRICE_COLUMNS} for u in s.prices}
-            for tdcc, s in found.items()
-        }
         trades: dict[str, list[tuple[str, str, Decimal]]] = {}
         singapore: dict[str, str] = {}  # 新加坡註記（#420）：有一列 Y 就是 Y，有值但都不是 Y 是 N；沒有值的不放（寫 -）
         for tdcc, branch, fc, amount, mark in conn.execute(
@@ -127,27 +121,33 @@ def export_summary(conn: psycopg.Connection, path: Path) -> ExportReceipt:
             trades.setdefault(tdcc, []).append((branch, fc, amount))
             if mark:
                 singapore[tdcc] = "Y" if "Y" in (mark, singapore.get(tdcc)) else "N"
-    groups = max([MIN_TRADE_GROUPS, *(len(trades.get(tdcc, ())) for tdcc in tdccs)])
+    book = summary_book(list(found.values()), trades, singapore)
+    save_export(book, path, finish=enable_spill)
+    return ExportReceipt(path, len(found))
+
+
+def summary_book(
+    products: Sequence[Stored],
+    trades: Mapping[str, Sequence[tuple[str, str, Decimal]]],
+    singapore: Mapping[str, str],
+) -> openpyxl.Workbook:
+    """商品總表的活頁簿（不連資料庫，`export_summary` 讀好再交給這裡）：`products` 照順序一檔一列（要 `state=True`
+    讀的存續狀態），`trades` 是 TDCC → 交易列（分公司, FC, 金額），`singapore` 是 TDCC → 新加坡註記（沒有的寫 -）。"""
+    groups = max([MIN_TRADE_GROUPS, *(len(trades.get(s.tdcc, ())) for s in products)])
     columns = (*SUMMARY_COLUMNS, *trade_columns(groups))
     rows = [
-        _summary_cells(p, found[t].current_lifecycle(), autocall.get(t, {}), prices.get(t, {}), trades.get(t, []))
-        | ({"新加坡註記": singapore[t]} if t in singapore else {})
-        for p, t in zip(products, tdccs, strict=True)
+        _summary_cells(s, trades.get(s.tdcc, ())) | ({"新加坡註記": singapore[s.tdcc]} if s.tdcc in singapore else {})
+        for s in products
     ]
-    book = _summary_book(columns, [[cells.get(column) for column in columns] for cells in rows])
+    book = _styled_table(columns, [[cells.get(column) for column in columns] for cells in rows])
     add_analysis_sheets(book, groups)
-    save_export(book, path, finish=enable_spill)
-    return ExportReceipt(path, len(rows))
+    return book
 
 
-def _summary_cells(
-    product: dict[str, object],
-    lifecycle: Lifecycle,
-    autocall: dict[int, dt.date | None],
-    prices: dict[int, dict[str, object]],
-    trades: list[tuple[str, str, Decimal]],
-) -> dict[str, object]:
+def _summary_cells(stored: Stored, trades: Sequence[tuple[str, str, Decimal]]) -> dict[str, object]:
     """一檔的總表格子（總表欄名 → 值）；沒放的欄寫 `-`。"""
+    product = {**stored.columns, "tdcc": stored.tdcc, "isin": stored.isin}
+    lifecycle = stored.current_lifecycle()
     event = lifecycle.latest
     cells: dict[str, object] = {name: product[field] for name, field in PRODUCT_FIELDS.items()}
     cells.update(
@@ -155,11 +155,13 @@ def _summary_cells(
     )
     # 回顧期間從交易日起（ADR 0029，比價也這樣算，`observation`）
     cells["Lookback 期間"] = _lookback_period(product["trade_date"], product["lookback_end_date"])
-    cells.update({f"比價日_{slot}": value for slot, value in autocall.items()})
+    cells.update({f"比價日_{slot}": value for slot, value in (stored.autocall or {}).items()})
     for seq, field in enumerate(_UNDERLYINGS, start=1):
         if product[field]:
             cells[f"UL_{seq}"] = product[field]
-            cells.update({f"UL_{seq}_{UL_FIELDS[key]}": value for key, value in prices.get(seq, {}).items()})
+            price = stored.price(seq)
+            if price is not None:
+                cells.update({f"UL_{seq}_{UL_FIELDS[key]}": getattr(price, key) for key in PRICE_COLUMNS})
     if trades:
         cells["承作總額"] = sum(amount for _, _, amount in trades)
     for n, (branch, fc, amount) in enumerate(trades, start=1):
@@ -179,7 +181,8 @@ def _slash_date(day: dt.date) -> str:
     return f"{day.year}/{day.month}/{day.day}"
 
 
-def _summary_book(columns: Sequence[str], rows: Sequence[Sequence[object]]) -> openpyxl.Workbook:
+def _styled_table(columns: Sequence[str], rows: Sequence[Sequence[object]]) -> openpyxl.Workbook:
+    """總表一張工作表：寫值、欄寬、表頭底色與字型、凍結窗格與 Excel 表格（分析分頁由 `summary_book` 再加）。"""
     values = [[DASH if value is None else excel_value(value) for value in row] for row in rows]
     widths = [_width(name) for name in columns]
     for row in values:
