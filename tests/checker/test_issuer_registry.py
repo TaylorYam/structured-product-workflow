@@ -17,6 +17,7 @@ import re
 import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from itertools import takewhile
 from pathlib import Path
 
 import fitz
@@ -36,7 +37,7 @@ from fcn_checker.issuers import (
     detect,
     detect_iis,
 )
-from fcn_checker.products import BEN, FCN, FCN_EXPRESS, SNOWBALL
+from fcn_checker.products import BEN, DACN, FCN, FCN_EXPRESS, SNOWBALL
 from fcn_checker.variants import ALL_ISSUERS
 from harness import CONFIG, iis_path
 
@@ -138,14 +139,13 @@ def registry_vs_opened(registry: Sequence[Issuer], table: Mapping[str, Sequence[
     """「上手 X 開放商品種類 Y」的兩處宣告（workflow #716）：註冊表的範本（`Template.products`）與 `[auto_check_products]`
     原文 `table`（`"*"` 是註冊表的全部上手）。回傳（註冊表有可核對的範本、沒開放的組合，開放了、註冊表沒有可核對範本的組合）。
 
+    - 兩個方向都用展開後的組合比：`"*"` 展開成註冊表的每家上手，所以寫 `"*"` 的商品每家都要有範本。
     - FCN_Express 例外：每個 FCN 範本都涵蓋，但只開放給設定檔列的上手——這是設定檔多帶的資訊，只檢查反向。
-    - 只做辨識的範本（`Template.detect_only`）不算可核對：開放這種組合算「沒有範本」。
-    - `"*"` 只檢查正向（每家上手都有該商品的範本由正向抓）；反向逐家檢查只看明列的上手。"""
+    - 只做辨識的範本（`Template.detect_only`）不算可核對：開放這種組合算「沒有範本」。"""
     declared = {(i.code, p) for i in registry for t in i.templates if not t.detect_only for p in t.products}
     codes = {i.code for i in registry}
     opened = {(c, p) for p, cs in table.items() for c in (codes if ALL_ISSUERS in cs else cs)}
-    named = {(c, p) for p, cs in table.items() if ALL_ISSUERS not in cs for c in cs}
-    return {pair for pair in declared if pair[1] != FCN_EXPRESS} - opened, named - declared
+    return {pair for pair in declared if pair[1] != FCN_EXPRESS} - opened, opened - declared
 
 
 def test_registry_and_auto_check_products_declare_the_same_pairs():
@@ -166,6 +166,13 @@ def _edited(product: str, codes: list[str]) -> dict[str, list[str]]:
     return {**_toml("issuer_prefixes.toml")["auto_check_products"], product: codes}
 
 
+def _lacking(product: str) -> set[Pair]:
+    """註冊表沒有 `product` 可核對範本的上手（`"*"` 開放時反向該列出的組合）。"""
+    return {
+        (i.code, product) for i in REGISTRY if not any(product in t.products and not t.detect_only for t in i.templates)
+    }
+
+
 @pytest.mark.parametrize(
     ("registry", "table", "want"),
     [
@@ -175,12 +182,28 @@ def _edited(product: str, codes: list[str]) -> dict[str, list[str]]:
         (REGISTRY, _edited(BEN, ["BARC", "CA", "HSBC", "MS", "SG"]), (set(), {("BARC", BEN)})),  # 只做辨識的不算
         (REGISTRY, _edited(FCN, ["BARC"]), ({(i.code, FCN) for i in REGISTRY if i.code != "BARC"}, set())),
         (REGISTRY, _edited(FCN_EXPRESS, ["BARC"]), (set(), set())),  # FCN_Express 只開放部分上手是設定檔的資訊
+        (REGISTRY, _edited(DACN, [ALL_ISSUERS]), (set(), _lacking(DACN))),  # "*" 開出沒有範本的上手
+        (REGISTRY, _edited("Range Accrual", [ALL_ISSUERS]), (set(), _lacking("Range Accrual"))),  # 沒有任何範本
     ],
-    ids=["toml-missing", "registry-missing", "toml-extra", "detect-only", "fcn-not-everywhere", "express-subset"],
+    ids=[
+        "toml-missing",
+        "registry-missing",
+        "toml-extra",
+        "detect-only",
+        "fcn-not-everywhere",
+        "express-subset",
+        "star-extra",
+        "star-unknown-product",
+    ],
 )
 def test_registry_comparison_names_the_pairs_that_differ(registry, table, want):
     table = table or _toml("issuer_prefixes.toml")["auto_check_products"]
     assert registry_vs_opened(registry, table) == want
+
+
+def test_star_cases_are_not_empty():
+    """上面 `"*"` 的兩個案例真的有該列出的組合（註冊表有上手沒有 DACN 範本），不是空集合對空集合。"""
+    assert _lacking(DACN) and len(_lacking("Range Accrual")) == len(REGISTRY)
 
 
 def test_family_templates_have_product_name_templates():
@@ -201,9 +224,10 @@ def _support_matrix_table() -> dict[str, frozenset[str]]:
     """`docs/checker/support-matrix.md`「開放自動核對的商品種類」表：商品種類 → 上手代號（括號裡的 Issue 編號不看）。"""
     text = (ROOT / "docs" / "checker" / "support-matrix.md").read_text(encoding="utf-8")
     section = text.split("\n## 開放自動核對的商品種類\n", 1)[1].split("\n## ", 1)[0]
-    rows = [
-        [cell.strip() for cell in line.strip("|").split("|")] for line in section.splitlines() if line.startswith("| ")
-    ]
+    lines = section.splitlines()
+    start = next(n for n, line in enumerate(lines) if line.startswith("|"))
+    table = list(takewhile(lambda line: line.startswith("|"), lines[start:]))  # 標題後的第一張表
+    rows = [[cell.strip() for cell in line.strip("|").split("|")] for line in table if not line.startswith("|-")]
     header, *body = rows
     assert header == ["商品種類", "開放的上手"], header
     out: dict[str, frozenset[str]] = {}

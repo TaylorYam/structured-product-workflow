@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import re
+import tomllib
 from decimal import Decimal
 from pathlib import Path
 
@@ -57,6 +58,16 @@ def prefixes_with(tmp_path: Path, pattern: str, new: str) -> Path:
 
 
 # ---------------------------------------------------------------- 設定檔
+
+
+def test_loading_expands_star_and_keeps_the_listed_issuers(tmp_path):
+    """載入結果和設定檔原文一致（`"*"` 展開成上手編號對照的全部上手、其他照列），不寫死目前開放哪些上手。"""
+    issuers = frozenset(CONFIG.issuer_prefixes.values())
+    raw = tomllib.loads(ISSUER_PREFIXES.read_text(encoding="utf-8"))["auto_check_products"]
+    assert CONFIG.auto_check_products == {p: issuers if "*" in cs else frozenset(cs) for p, cs in raw.items()}
+
+    loaded = load_auto_check_products(prefixes_with(tmp_path, EXPRESS_LINE, 'FCN_Express = ["BARC"]'), issuers)
+    assert (loaded["FCN"], loaded["FCN_Express"]) == (issuers, frozenset({"BARC"}))
 
 
 @pytest.mark.parametrize(
