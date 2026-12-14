@@ -41,7 +41,7 @@ from sg_synth import Spec, build_pdf, check
         ),  # 無自動提前出場、CNH quanto、舊版面
         Spec(currency_zh="日圓", ko=Decimal("105.00"), count=4),
         Spec(ko_obs="D", memory=False, ki="AM", count=2, tenor=12, first_callable=4),
-        Spec(ki="AM", count=2, tenor=7, first_callable=6),  # D 型可出場只剩最後一期：按比例條款寫「第7個」（#710）
+        Spec(ki="AM", count=2, tenor=7, first_callable=6),  # D 型只剩末期可出場：寫「第7個」（workflow #710）
         Spec(memory=False, ki="AM", count=1, tenor=9, first_callable=2),  # 單一標的 + KI 到期觀察（workflow #592）
         Spec(autocall=False, ki="none", tenor=12, strike=Decimal("80.00"), single_valuation=True),  # Issue #130
         Spec(autocall=False, ki="AM", tenor=9, single_valuation=True),  # 單一評價日 + KI 到期觀察（workflow #594）
@@ -267,7 +267,7 @@ def test_document_difference_is_reported(tmp_path, change, rule_id, status):
 
 
 def test_single_period_prorate_clause_must_name_the_last_period(tmp_path):
-    """可出場只剩一期時按比例條款寫「第k個」（#710）；寫錯期別照樣不一致。"""
+    """可出場只剩一期時按比例條款寫「第k個」（workflow #710）；寫錯期別照樣不一致。"""
     spec = Spec(ki="AM", count=2, tenor=7, first_callable=6)
     r = check(tmp_path, spec, edits=[Edit("第7個配息週期之任一", "第6個配息週期之任一", "ts.art8")])
     bad = [x for x in rule(r, "schedule.autocall_dates") if x.status == S.MISMATCH]

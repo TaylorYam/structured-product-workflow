@@ -1388,7 +1388,7 @@ def _snowball_scenarios(d: FlowDoc, s: SnowballSpec) -> None:
 
 
 def _prorate_periods(s: Spec) -> str:
-    """D 型按比例條款的期別：可出場只剩最後一期時 SG 寫單一期「第k個」（#710 真實樣本），否則「第k-n個」。"""
+    """D 型按比例條款的期別：可出場只剩最後一期時 SG 寫單一期「第k個」（workflow #710 真實樣本），否則「第k-n個」。"""
     first = s.first_callable + 1
     return str(first) if first == s.tenor else f"{first}-{s.tenor}"
 

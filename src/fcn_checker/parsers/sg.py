@@ -349,7 +349,7 @@ def read(lines: Sequence[Line]) -> SgTermSheet:
     fields.put("currency_art8", art8, rf"以({CCY})為計價單位給付")
     fields["ko_memory"] = ko_memory(t8, art8, has_autocall)
     fields["ko_wording"] = _ko_wording(t8, art8, has_autocall)
-    # 可出場只剩最後一期時 SG 寫單一期「第k個」（#710），讀成 (k, k)
+    # 可出場只剩最後一期時 SG 寫單一期「第k個」（workflow #710），讀成 (k, k)
     prorate = re.search(r"惟若自動提前出場事件發生於第(\d+)(?:-(\d+))?個配息週期", t8.text)
     fields["prorate_range"] = (
         ParsedField.present(
@@ -358,7 +358,9 @@ def read(lines: Sequence[Line]) -> SgTermSheet:
             t8.lines_for(prorate.start(), prorate.end()),
         )
         if prorate
-        else ParsedField.missing("prorate_range", "找不到配息按比例條款「惟若自動提前出場事件發生於第k-n個配息週期」")
+        else ParsedField.missing(
+            "prorate_range", "找不到配息按比例條款「惟若自動提前出場事件發生於第k-n個（或第k個）配息週期」"
+        )
     )
     fields["ki_type"] = ki_type(t8, art8)
     ki = fields["ki_type"]
