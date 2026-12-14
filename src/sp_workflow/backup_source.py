@@ -55,6 +55,7 @@ from fcn_checker.condition_source import ConditionSource
 from fcn_checker.orders.reference import Table
 from sp_workflow.backup_batch import (
     NoTrades,
+    OrderCells,
     Pasted,
     PreparedBatch,
     order_rows,
@@ -312,9 +313,7 @@ class BackupSource:
 # ---------- 回填通用（#616） ----------
 
 
-def later_strikes(
-    orders: Mapping[str, list[tuple[int, dict[str, object]]]], order_file: Path, config: ImportConfig
-) -> dict[str, dt.date | None]:
+def later_strikes(orders: OrderCells, order_file: Path, config: ImportConfig) -> dict[str, dt.date | None]:
     """貼上的起單建檔（原始格子，#683）裡每一檔 → Strike date 和 Trade date 不同時（明日開盤價，#598）的 Strike date，
     其他 None；同資料庫的判斷（`generic_backfill._later_strike`）。Strike date 照起單資料匯入的規則算
     （`backup_batch.order_rows`：交易所假日表）；算不出來（Trade date 空白、同一檔好幾列、假日表沒涵蓋）的那一檔

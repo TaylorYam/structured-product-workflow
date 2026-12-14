@@ -151,23 +151,30 @@ def test_the_batch_tdccs_come_from_the_preparation_list(tmp_path: Path) -> None:
 
 
 def test_the_check_needs_the_backup_the_price_folder_a_batch_and_its_saved_pastes(tmp_path: Path) -> None:
+    """依序說缺什麼：備援檔 → 價格檔資料夾 → 批次資料夾 → 存下來的兩份（前面的缺了，後面的缺不缺都先說前面的）。"""
     book, prices = tmp_path / "備援檔.xlsx", tmp_path / "價格檔"
     batch = prepared(tmp_path / "待核對_1")
     pdfs = [batch.folder / f"{A}_TS.pdf", batch.folder / f"{A}_IIS.pdf"]
+    outside = [tmp_path / f"{A}_TS.pdf"]  # 不在批次資料夾
 
     assert not_ready(lambda: check_inputs(pdfs, None, None)) == ("backup_missing", MISSING_BACKUP)
+    assert not_ready(lambda: check_inputs(outside, None, None)) == ("backup_missing", MISSING_BACKUP)
+    assert not_ready(lambda: check_inputs(outside, None, prices)) == ("backup_missing", MISSING_BACKUP)
     assert not_ready(lambda: check_inputs(pdfs, book, None)) == ("prices_missing", MISSING_PRICES)
+    assert not_ready(lambda: check_inputs(outside, book, None)) == ("prices_missing", MISSING_PRICES)
     assert not_ready(lambda: check_inputs([tmp_path / f"{A}_TS.pdf"], book, prices)) == ("batch_missing", NO_BATCH)
     assert check_inputs(pdfs, book, prices) == (book, prices, batch)
     (batch.folder / ORDER_FILE).unlink()
     assert not_ready(lambda: check_inputs(pdfs, book, prices)) == ("paste_missing", batch.missing())
+    assert not_ready(lambda: check_inputs(pdfs, book, None)) == ("prices_missing", MISSING_PRICES)
 
 
 def test_the_generic_backfill_needs_a_batch_folder_with_saved_pastes_and_a_result_file(tmp_path: Path) -> None:
     batch = prepared(tmp_path / "待核對_1")
     result = batch.folder / "核對結果.xlsx"
 
-    for batch_text, result_text in (("", str(result)), (str(batch.folder), " "), ("", "")):
+    nowhere = str(tmp_path / "沒有存檔的資料夾")  # 沒選核對結果檔時先說要選，不看資料夾裡有沒有檔
+    for batch_text, result_text in (("", str(result)), (str(batch.folder), " "), ("", ""), (nowhere, "")):
         assert not_ready(lambda b=batch_text, r=result_text: generic_inputs(b, r))[1] == GENERIC_NEEDS
     assert generic_inputs(f" {batch.folder} ", f"{result}\n") == (batch, result)
     (batch.folder / TRADE_FILE).unlink()
@@ -175,17 +182,22 @@ def test_the_generic_backfill_needs_a_batch_folder_with_saved_pastes_and_a_resul
 
 
 def test_mail_drafts_read_the_saved_pastes_next_to_the_result_file(tmp_path: Path) -> None:
-    """核對結果檔所在的資料夾就是批次資料夾（準備時存的兩份，#683、#704）；照舊不另外看準備清單。"""
+    """核對結果檔所在的資料夾就是批次資料夾（準備時存的兩份，#683、#704）；照舊不另外看準備清單。
+    依序說缺什麼：核對結果檔 → 備援檔 → 價格檔資料夾 → 存下來的兩份（同 #718 以前的寄信草稿頁）。"""
     book, prices = tmp_path / "備援檔.xlsx", tmp_path / "價格檔"
     folder = tmp_path / "待核對_1"
     write_pasted(folder)
     result = folder / "核對結果.xlsx"
+    elsewhere = tmp_path / "別的" / "核對結果.xlsx"  # 那個資料夾沒有存下來的兩份
 
+    assert not_ready(lambda: mail_inputs("", None, None))[1] == MAIL_NO_RESULT, "什麼都沒選：先說核對結果檔"
     assert not_ready(lambda: mail_inputs(" ", book, prices))[1] == MAIL_NO_RESULT
+    assert not_ready(lambda: mail_inputs(str(result), None, None))[1] == MAIL_NO_BACKUP, "只選了核對結果檔"
+    assert not_ready(lambda: mail_inputs(str(elsewhere), None, None))[1] == MAIL_NO_BACKUP
     assert not_ready(lambda: mail_inputs(str(result), None, prices))[1] == MAIL_NO_BACKUP
     assert not_ready(lambda: mail_inputs(str(result), book, None))[1] == MAIL_NO_PRICES
+    assert not_ready(lambda: mail_inputs(str(elsewhere), book, None))[1] == MAIL_NO_PRICES, "價格檔在存下來的檔之前"
     assert mail_inputs(f"{result} ", book, prices) == (result, book, prices, PreparedBatch(folder))
-    elsewhere = tmp_path / "別的" / "核對結果.xlsx"
     assert not_ready(lambda: mail_inputs(str(elsewhere), book, prices)) == (
         "paste_missing",
         PreparedBatch(elsewhere.parent).missing(),
