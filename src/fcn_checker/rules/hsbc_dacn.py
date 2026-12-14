@@ -22,6 +22,36 @@ from .hsbc_scenario import PROFIT_TOLERANCE
 from .kit import Q2, Check, IssuerContext
 
 ISSUER = hsbc.ISSUER
+GUARANTEED = "coupon_guaranteed_periods"
+PERIODS_RID = "doc.coupon_periods"
+CALC_RID = "doc.scenario_calculations"
+WHERE = "第一章第 18 條"
+RESIDUE_STATUS = S.MISMATCH  # 表後除了範本固定的 `註3：[…]` 以外的方括號：判不一致（同 HSBC BEN）
+
+
+def _count(ctx: IssuerContext) -> list[str]:
+    """標的檔數：2 份樣本都是 4 檔（多標的寫法同 HSBC FCN，但沒有樣本的檔數保守轉人工，待 Yam 確認）。"""
+    uls = ctx.ts.f("underlyings")
+    return [f"{len(uls.value)} 檔標的"] if uls.ok and len(uls.value) != 4 else []
+
+
+SAMPLED = kit.Sampled(
+    item="DACN 型態",
+    summary="HSBC DACN 樣本只有美元計價、KO 每日觀察（記憶式與非記憶式）、4 檔標的、無 KI、保證 1 期 = Non-Call 1",
+    checks=(
+        kit.currency(("USD",)),
+        kit.ko("ko_observation", memory_only=False),
+        _count,
+        # 每期觀察（MKI）另由 kit.monthly_ki 維持人工（#386），不寫「待樣本驗證」
+        kit.ki(("none", "P")),
+        kit.guaranteed((1,), field=GUARANTEED),
+        kit.non_call((1,)),
+    ),
+    manual=(kit.monthly_ki,),
+    not_covered="依規則推得、待樣本驗證（轉人工覆核）：美元以外的計價幣別、KO 每期觀察、有 KI、4 檔以外的標的數、"
+    "保證期數或 Non-Call 不是 1；KI 每期觀察（MKI）維持人工（#386）；寫法和現行版不同的範本不支援（不看交易日早晚）",
+)
+
 NOT_COVERED = [
     *(x for x in hsbc.NOT_COVERED if x["rule_id"] not in ("doc.scenario_complex", "doc.scenario_other_annualized")),
     {
@@ -36,38 +66,8 @@ NOT_COVERED = [
         "同 #575）、提前到期給付金額與情境一、二的損益；情境假設的天數 n/Nt 本身、平均年化報酬率、假設股價、期末匯率、"
         "情境三的交割股數、零股與損益不核對",
     },
-    {
-        "rule_id": "doc.template_variants",
-        "description": "依規則推得、待樣本驗證（轉人工覆核）：美元以外的計價幣別、KO 每期觀察、有 KI、4 檔以外的標的數、"
-        "保證期數或 Non-Call 不是 1；KI 每期觀察（MKI）維持人工（#386）；寫法和現行版不同的範本不支援（不看交易日早晚）",
-    },
+    SAMPLED.entry,
 ]
-GUARANTEED = "coupon_guaranteed_periods"
-PERIODS_RID = "doc.coupon_periods"
-CALC_RID = "doc.scenario_calculations"
-WHERE = "第一章第 18 條"
-RESIDUE_STATUS = S.MISMATCH  # 表後除了範本固定的 `註3：[…]` 以外的方括號：判不一致（同 HSBC BEN）
-
-
-def _count(ctx: IssuerContext) -> list[str]:
-    """標的檔數：2 份樣本都是 4 檔（多標的寫法同 HSBC FCN，但沒有樣本的檔數保守轉人工，待 Yam 確認）。"""
-    uls = ctx.ts.f("underlyings")
-    return [f"{len(uls.value)} 檔標的"] if uls.ok and len(uls.value) != 4 else []
-
-
-SAMPLED = dacn.Sampled(
-    "HSBC DACN 樣本只有美元計價、KO 每日觀察（記憶式與非記憶式）、4 檔標的、無 KI、保證 1 期 = Non-Call 1",
-    (
-        dacn.currency(("USD",)),
-        dacn.ko("ko_observation", memory_only=False),
-        _count,
-        # 每期觀察（MKI）另由 dacn.monthly_ki 維持人工（#386），不寫「待樣本驗證」
-        dacn.ki(("none", "P")),
-        dacn.guaranteed((1,), field=GUARANTEED),
-        dacn.non_call((1,)),
-    ),
-    manual=(dacn.monthly_ki,),
-)
 
 
 def _ev(lines: Iterable[Line]) -> list[Evidence]:
@@ -362,7 +362,7 @@ def run_all(ctx: IssuerContext) -> list[CheckResult]:
         *hsbc.price_headers(ctx),
         *hsbc.schedules(ctx),
         *hsbc.document_info(ctx),
-        dacn.template_variant(ctx, SAMPLED),
+        kit.template_variant(ctx, SAMPLED),
         dacn.guaranteed_periods(
             ctx, "第一章第 11 條(1)", source="配息公式「第1個（第1至g個）計息期間」固定配息率", field=GUARANTEED
         ),

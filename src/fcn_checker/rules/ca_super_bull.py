@@ -14,7 +14,6 @@ from ..parsers.ca_super_bull import WORDS, CaSuperBullTermSheet
 from ..parsers.ca_variants import FX_LINE
 from ..parsers.common import dec
 from ..schema import CheckResult, ParsedField
-from ..schema import CheckStatus as S
 from . import ca, delivery, kit, super_bull
 from .kit import Check, IssuerContext
 from .super_bull import AMOUNT_TOLERANCE, within_tolerance
@@ -26,13 +25,59 @@ RETURN_MESSAGES = super_bull.ReturnMessages(
     "年化報酬率 {annualized}% 應為 {pct}% × 12 ÷ {months} = {expected}%",
 )
 
+# ---------------------------------------------------------------- CA 限定的型態（核對規則 §3.1；CA BEN、Snowball 共用）
+# 境外人民幣轉人工覆核；標的報價幣別和計價幣別不同時，第 16 項要剛好一行匯率 `{標的幣別}/{計價幣別}=R`，同幣別不能有匯率行
+# （不符轉人工覆核，workflow #424）。這兩項維持人工、排在沒有樣本的型態前面；錯訊結尾「；請人工核對」。
+
+WORDING = kit.Wording("、", "：沒有樣本，待樣本驗證", "；請人工核對", manual_first=True)
+
+
+def offshore_cny(ctx: IssuerContext) -> list[str]:
+    cz = ctx.ts.f("currency_zh")
+    return (
+        [f"計價幣別是{cz.value}（境外人民幣轉人工覆核）"] if ctx.std.currency_zh_to_iso.get(cz.value) == "CNH" else []
+    )
+
+
+def fx_lines(ctx: IssuerContext) -> list[str]:
+    """跨幣別的匯率行（`fx_issues`）。"""
+    f = ctx.ts.f
+    return fx_issues(f("currency_zh").value, f("scenario_fx").value, f("underlying_prices"))
+
+
+def unsampled_currency(supported: frozenset[str], *, fx_opens: bool = False) -> kit.Aspect:
+    """沒有樣本的計價幣別（境外人民幣由 `offshore_cny` 報，這裡不報）；`fx_opens` 時跨幣別且匯率行符合也開放（CA BEN，
+    2026-11-02 使用者決定）。"""
+
+    def check(ctx: IssuerContext) -> list[str]:
+        cz, fx = ctx.ts.f("currency_zh"), ctx.ts.f("scenario_fx")
+        iso = ctx.std.currency_zh_to_iso.get(cz.value)
+        if iso == "CNH" or iso in supported or (fx_opens and fx.value and not fx_lines(ctx)):
+            return []
+        return [f"計價幣別是{cz.value}"]
+
+    return check
+
+
+def _ko_rows(ctx: IssuerContext) -> list[str]:
+    """觀察日表各列出場價須等於價格表表頭 KO%（不同轉人工覆核，各列紅利不同由出場紅利歧義處理）。"""
+    table, ko = ctx.ts.f("ko_table"), ctx.ts.f("ko_pct")
+    rows = [str(n) for n, r in enumerate(table.value, start=1) if r["ko"] != ko.value]
+    return [f"觀察日表第 {'、'.join(rows)} 列的自動提前出場價不等於價格表表頭 KO% {ko.value}%"] if rows else []
+
+
+SAMPLED = kit.Sampled(
+    item="Super Bull 型態",
+    needs=("currency_zh", "ko_table", "ko_pct", "scenario_fx"),
+    manual=(offshore_cny, fx_lines, _ko_rows),
+    wording=WORDING,
+    not_covered="只支援現行版範本（舊版轉人工覆核、不能放行）；境外人民幣、跨幣別卻沒有匯率行或匯率行幣別不符、觀察日表"
+    "各列出場價或紅利不同轉人工覆核；跨幣別情境三的假設匯率本身不核對",
+)
+
 NOT_COVERED = [
     *(x for x in ca.NOT_COVERED if x["rule_id"] not in ("doc.scenario_calculations", "doc.template_variants")),
-    {
-        "rule_id": "doc.template_variants",
-        "description": "只支援現行版範本（舊版轉人工覆核、不能放行）；境外人民幣、跨幣別卻沒有匯率行或匯率行幣別不符、觀察日表"
-        "各列出場價或紅利不同轉人工覆核；跨幣別情境三的假設匯率本身不核對",
-    },
+    SAMPLED.entry,
     {
         "rule_id": "doc.super_bull_skipped",
         "description": "第 9 項 (2) 定義段、13.(7)～(10)、自動提前出場日的日期本身（只檢查晚於同列觀察日）、觀察日到出場日與期末"
@@ -46,36 +91,6 @@ def _ts(ctx: IssuerContext) -> CaSuperBullTermSheet:
     if not isinstance(ts, CaSuperBullTermSheet):  # 註冊表只把 Super Bull 讀出結果交給這組規則
         raise TypeError("CA Super Bull 規則需要 Super Bull 說明書的讀出結果")
     return ts
-
-
-# ---------------------------------------------------------------- CA 限定的型態（核對規則 §3.1）
-
-
-def scope(ctx: IssuerContext) -> CheckResult:
-    """境外人民幣轉人工覆核；標的報價幣別和計價幣別不同時，第 16 項要剛好一行匯率 `{標的幣別}/{計價幣別}=R`，同幣別不能
-    有匯率行（不符轉人工覆核，workflow #424）；觀察日表各列出場價須等於價格表表頭 KO%（不同轉人工覆核，各列紅利不同由
-    出場紅利歧義處理）。"""
-    f = ctx.ts.f
-    cz, table, ko, fx = f("currency_zh"), f("ko_table"), f("ko_pct"), f("scenario_fx")
-    check = kit.doc_check(ctx, "doc.template_variant", "template_variant", "Super Bull 型態", cz, table, ko, fx)
-    if (problem := check.blocked) is not None:
-        return problem
-    issues = []
-    if ctx.std.currency_zh_to_iso.get(cz.value) == "CNH":
-        issues.append(f"計價幣別是{cz.value}（境外人民幣轉人工覆核）")
-    issues += fx_issues(cz.value, fx.value, ctx.ts.f("underlying_prices"))
-    rows = [str(n) for n, r in enumerate(table.value, start=1) if r["ko"] != ko.value]
-    if rows:
-        issues.append(f"觀察日表第 {'、'.join(rows)} 列的自動提前出場價不等於價格表表頭 KO% {ko.value}%")
-    return check.compare(
-        None,
-        None,
-        ok=not issues,
-        fail=S.REVIEW_REQUIRED,
-        reason="template_variant_unverified",
-        message="；".join(issues),
-        fail_message="；請人工核對",
-    )
 
 
 def fx_issues(currency: str, lines: list[str], prices: ParsedField) -> list[str]:
@@ -286,7 +301,7 @@ def _best(c: super_bull.Scenario, sc, n: Decimal, tenor: int) -> list[CheckResul
 def run_all(ctx: IssuerContext) -> list[CheckResult]:
     """說明書內部規則：只用讀出結果與審查標準（不讀參考條件表）。"""
     return [
-        scope(ctx),
+        kit.template_variant(ctx, SAMPLED),
         *ca.document_info(ctx),
         *ca.periods(ctx),
         *no_coupon(ctx),

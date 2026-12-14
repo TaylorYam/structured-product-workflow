@@ -15,7 +15,7 @@ from ..parsers.ca_super_bull import WORDS
 from ..schema import CheckResult, ParsedField
 from ..schema import CheckStatus as S
 from . import ca, delivery, kit, super_bull
-from .ca_super_bull import RETURN_MESSAGES, fx_issues, scenario_fx
+from .ca_super_bull import RETURN_MESSAGES, WORDING, fx_lines, offshore_cny, scenario_fx, unsampled_currency
 from .kit import Check, IssuerContext
 from .super_bull import AMOUNT_TOLERANCE, within_tolerance
 
@@ -28,14 +28,28 @@ SAMPLED_CURRENCIES = frozenset({"USD"})
 SAMPLED_TENORS = frozenset({12})
 SAMPLED_NON_CALLS = frozenset({1})
 
+# 沒有樣本的型態（核對規則 §3.1）：境外人民幣與跨幣別的匯率行同 CA Super Bull；標的數、計價幣別、天期、Non-Call（讀得到時）
+# 不在 `SAMPLED_*` 轉人工覆核（待樣本驗證）
+SAMPLED = kit.Sampled(
+    item="Snowball 型態",
+    needs=("currency_zh", "underlyings", "tenor_months", "scenario_fx"),
+    checks=(
+        unsampled_currency(SAMPLED_CURRENCIES),
+        kit.underlyings(SAMPLED_UNDERLYINGS),
+        kit.tenor(SAMPLED_TENORS),
+        kit.non_call(SAMPLED_NON_CALLS),
+    ),
+    manual=(fx_lines, offshore_cny),
+    passed="記憶式、KI 期末觀察、KO% 每期固定往下降",
+    wording=WORDING,
+    not_covered="只支援現行版範本（舊版、非記憶式、KI 不是期末觀察、KO% 不是每期固定往下降 → 範本不支援）；境外人民幣、"
+    "標的報價幣別和計價幣別不同轉人工覆核；3 檔以外的標的數、非美元、12 個月以外的天期、Non-Call ≠ 1 轉人工覆核"
+    "（待樣本驗證）",
+)
+
 NOT_COVERED = [
     *(x for x in ca.NOT_COVERED if x["rule_id"] not in ("doc.scenario_calculations", "doc.template_variants")),
-    {
-        "rule_id": "doc.template_variants",
-        "description": "只支援現行版範本（舊版、非記憶式、KI 不是期末觀察、KO% 不是每期固定往下降 → 範本不支援）；境外人民幣、"
-        "標的報價幣別和計價幣別不同轉人工覆核；3 檔以外的標的數、非美元、12 個月以外的天期、Non-Call ≠ 1 轉人工覆核"
-        "（待樣本驗證）",
-    },
+    SAMPLED.entry,
     {
         "rule_id": "doc.snowball_skipped",
         "description": "第 9 項 KO 表每列的自動提前出場紅利（累積紅利）不另外重算（2026-12-03 Yam 決定不算每期累積紅利；"
@@ -50,43 +64,6 @@ def _ts(ctx: IssuerContext) -> CaSnowballTermSheet:
     if not isinstance(ts, CaSnowballTermSheet):  # 註冊表只把 Snowball 讀出結果交給這組規則
         raise TypeError("CA Snowball 規則需要 Snowball 說明書的讀出結果")
     return ts
-
-
-# ---------------------------------------------------------------- 沒有樣本的型態（核對規則 §3.1）
-
-
-def scope(ctx: IssuerContext) -> CheckResult:
-    """境外人民幣轉人工覆核；跨幣別的匯率行同 CA Super Bull（`ca_super_bull.fx_issues`）；標的數、計價幣別、天期、
-    Non-Call（讀得到時）不在 `SAMPLED_*` 轉人工覆核（待樣本驗證）。"""
-    f = ctx.ts.f
-    cz, uls, tenor, fx = f("currency_zh"), f("underlyings"), f("tenor_months"), f("scenario_fx")
-    check = kit.doc_check(ctx, "doc.template_variant", "template_variant", "Snowball 型態", cz, uls, tenor, fx)
-    if (problem := check.blocked) is not None:
-        return problem
-    iso = ctx.std.currency_zh_to_iso.get(cz.value)
-    issues = fx_issues(cz.value, fx.value, f("underlying_prices"))
-    unsampled = []
-    if iso == "CNH":
-        issues.append(f"計價幣別是{cz.value}（境外人民幣轉人工覆核）")
-    elif iso not in SAMPLED_CURRENCIES:
-        unsampled.append(f"計價幣別是{cz.value}")
-    if len(uls.value) not in SAMPLED_UNDERLYINGS:
-        unsampled.append(f"有 {len(uls.value)} 檔標的")
-    if tenor.value not in SAMPLED_TENORS:
-        unsampled.append(f"天期 {tenor.value} 個月")
-    if (nc := f("first_callable_period")).ok and nc.value not in SAMPLED_NON_CALLS:
-        unsampled.append(f"Non-Call {nc.value}")
-    if unsampled:
-        issues.append("、".join(unsampled) + "：沒有樣本，待樣本驗證")
-    return check.compare(
-        None,
-        None,
-        ok=not issues,
-        fail=S.REVIEW_REQUIRED,
-        reason="template_variant_unverified",
-        message="；".join(issues) or "記憶式、KI 期末觀察、KO% 每期固定往下降",
-        fail_message="；請人工核對",
-    )
 
 
 # ---------------------------------------------------------------- 沒有配息、出場公式、到期紅利（核對規則 §3.2～§3.3）
@@ -293,7 +270,7 @@ def _maturity(c: super_bull.Scenario, sc, n: Decimal, annual: Decimal, bonus: De
 def run_all(ctx: IssuerContext) -> list[CheckResult]:
     """說明書內部規則：只用讀出結果與審查標準（不讀參考條件表）。"""
     return [
-        scope(ctx),
+        kit.template_variant(ctx, SAMPLED),
         *ca.document_info(ctx),
         *ca.periods(ctx),
         *ca.memory(ctx),

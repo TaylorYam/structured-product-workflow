@@ -17,6 +17,23 @@ from .kit import IssuerContext
 ISSUER = ubs.ISSUER
 REFERENCE_FIELDS = ubs.REFERENCE_FIELDS
 ART8 = "商品基本資料八"
+SAMPLED = kit.Sampled(
+    item="DACN 型態",
+    summary="UBS DACN 樣本只有美元計價、多標的、KO 每日觀察（記憶式或非記憶式）、無 KI、配息表保證 1 期、Non-Call 1",
+    checks=(
+        kit.currency(("USD",)),
+        kit.baskets,
+        kit.ko("ko_observation", memory_only=False),
+        kit.ki(("none", "P")),  # 每期觀察（MKI）另由 `kit.monthly_ki` 維持人工
+        kit.guaranteed((1,), field="coupon_guaranteed_periods"),
+        kit.non_call((1,)),
+    ),
+    manual=(kit.monthly_ki,),
+    not_covered="依規則推得、待樣本驗證（轉人工覆核）：美元以外的幣別、單一標的、有 KI、配息表保證期數或 Non-Call 不是 1；"
+    "KI 每期觀察（MKI）維持人工（workflow #386）；寫法和現行版不同的範本不支援（不看交易日早晚），KO 每期觀察的配息觀察日表"
+    "沒有 DACN 配息表公式，也是不支援的範本版本",
+)
+
 NOT_COVERED = [
     *(x for x in ubs.NOT_COVERED if x["rule_id"] not in ("doc.template_variants", "doc.scenario_calculations")),
     {
@@ -30,25 +47,8 @@ NOT_COVERED = [
         "股數、剩餘金額與所有情境的平均年化報酬率不核對（依計息天數假設算出）；設定參數、情境價格表（含區間下限價欄）、"
         "算式代入的每單位面額與配息率、金額幣別要等於正式條款",
     },
-    {
-        "rule_id": "doc.template_variants",
-        "description": "依規則推得、待樣本驗證（轉人工覆核）：美元以外的幣別、單一標的、有 KI、配息表保證期數或 Non-Call 不是 1；"
-        "KI 每期觀察（MKI）維持人工（workflow #386）；寫法和現行版不同的範本不支援（不看交易日早晚），KO 每期觀察的配息觀察日表"
-        "沒有 DACN 配息表公式，也是不支援的範本版本",
-    },
+    SAMPLED.entry,
 ]
-SAMPLED = dacn.Sampled(
-    "UBS DACN 樣本只有美元計價、多標的、KO 每日觀察（記憶式或非記憶式）、無 KI、配息表保證 1 期、Non-Call 1",
-    (
-        dacn.currency(("USD",)),
-        dacn.baskets,
-        dacn.ko("ko_observation", memory_only=False),
-        dacn.ki(("none", "P")),  # 每期觀察（MKI）另由 `dacn.monthly_ki` 維持人工
-        dacn.guaranteed((1,), field="coupon_guaranteed_periods"),
-        dacn.non_call((1,)),
-    ),
-    manual=(dacn.monthly_ki,),
-)
 SCOPE = {
     "all": "所有連結標的股票收盤價皆高於或等於區間下限價",
     "single": "連結標的股票收盤價高於或等於區間下限價",
@@ -116,7 +116,7 @@ def accrual_scope(ctx: IssuerContext) -> list[CheckResult]:
 def run_all(ctx: IssuerContext) -> list[CheckResult]:
     """說明書內部規則：只用讀出結果與審查標準。"""
     return [
-        dacn.template_variant(ctx, SAMPLED),
+        kit.template_variant(ctx, SAMPLED),
         dacn.guaranteed_periods(ctx, ART8, source="配息表「固定配息率」", field="coupon_guaranteed_periods"),
         *coupon_barrier(ctx),
         min_coupon_guarantee(ctx),

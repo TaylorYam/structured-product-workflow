@@ -11,7 +11,6 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from ..parsers.bnp_super_bull import WORDS, SuperBullTermSheet
 from ..schema import CheckResult, Item
-from ..schema import CheckStatus as S
 from . import bnp, bnp_scenario, kit, super_bull
 from .bnp_scenario import _Case, _worse
 from .kit import Check, IssuerContext
@@ -24,13 +23,31 @@ RETURN_MESSAGES = super_bull.ReturnMessages(
     "年化報酬率 {annualized}% 應為 {pct}% × 12 ÷ {months} = {expected}%（四捨五入到文件位數）",
 )
 
+# ---------------------------------------------------------------- 型態範圍（核對規則 §3.1 BNP 限定）
+# 現行版範本沒有樣本的型態轉人工覆核：非美元計價、只有 1 檔標的、KO% ≠ K%（範本規格 §4.3）；每項自己寫明為什麼沒有樣本
+
+
+def _single(ctx: IssuerContext) -> list[str]:
+    return ["只有 1 檔標的（現行版沒有單一標的的樣本）"] if len(ctx.ts.f("underlyings").value) < 2 else []
+
+
+def _ko_strike(ctx: IssuerContext) -> list[str]:
+    ko, k = ctx.ts.f("ko_pct"), ctx.ts.f("strike_pct")
+    return [f"KO% {ko.value} 不等於 K% {k.value}（BNP Super Bull 樣本都相同）"] if ko.value != k.value else []
+
+
+SAMPLED = kit.Sampled(
+    item="Super Bull 型態",
+    needs=("currency_zh", "underlyings", "ko_pct", "strike_pct"),
+    checks=(kit.currency(("USD",), say="計價幣別是{}（現行版只有美元計價的樣本）"), _single, _ko_strike),
+    wording=kit.Wording("；", "；寫法未經樣本驗證", "，請人工核對"),
+    not_covered="只支援 2026-06 起的現行版範本（舊版轉人工覆核）；非美元計價、單一標的、KO% ≠ K% 現行版沒有樣本，"
+    "轉人工覆核；2 檔標的、其他天期與評價日月數依規則推得、待樣本驗證",
+)
+
 NOT_COVERED = [
     *(x for x in bnp.NOT_COVERED if x["rule_id"] != "doc.template_variants"),
-    {
-        "rule_id": "doc.template_variants",
-        "description": "只支援 2026-06 起的現行版範本（舊版轉人工覆核）；非美元計價、單一標的、KO% ≠ K% 現行版沒有樣本，"
-        "轉人工覆核；2 檔標的、其他天期與評價日月數依規則推得、待樣本驗證",
-    },
+    SAMPLED.entry,
     {
         "rule_id": "doc.super_bull_skipped",
         "description": "第一章第 14 項 (8) 以後的營業日等定義、自動提前贖回日的日期本身（只檢查晚於同列評價日）、"
@@ -44,34 +61,6 @@ def _ts(ctx: IssuerContext) -> SuperBullTermSheet:
     if not isinstance(ts, SuperBullTermSheet):  # 註冊表只把 Super Bull 讀出結果交給這組規則
         raise TypeError("BNP Super Bull 規則需要 Super Bull 說明書的讀出結果")
     return ts
-
-
-# ---------------------------------------------------------------- 型態範圍（核對規則 §3.1 BNP 限定）
-
-
-def scope(ctx: IssuerContext) -> CheckResult:
-    """現行版範本沒有樣本的型態轉人工覆核：非美元計價、只有 1 檔標的、KO% ≠ K%（範本規格 §4.3）。"""
-    f = ctx.ts.f
-    cz, und, ko, k = f("currency_zh"), f("underlyings"), f("ko_pct"), f("strike_pct")
-    check = kit.doc_check(ctx, "doc.template_variant", "template_variant", "Super Bull 型態", cz, und, ko, k)
-    if (problem := check.blocked) is not None:
-        return problem
-    issues = []
-    if ctx.std.currency_zh_to_iso.get(cz.value) != "USD":
-        issues.append(f"計價幣別是{cz.value}（現行版只有美元計價的樣本）")
-    if len(und.value) < 2:
-        issues.append("只有 1 檔標的（現行版沒有單一標的的樣本）")
-    if ko.value != k.value:
-        issues.append(f"KO% {ko.value} 不等於 K% {k.value}（BNP Super Bull 樣本都相同）")
-    return check.compare(
-        None,
-        None,
-        ok=not issues,
-        fail=S.REVIEW_REQUIRED,
-        reason="template_variant_unverified",
-        message="；".join(issues),
-        fail_message="；寫法未經樣本驗證，請人工核對",
-    )
 
 
 # ---------------------------------------------------------------- 出場紅利、沒有配息、到期公式（核對規則 §3.3、§3.5）
@@ -306,7 +295,7 @@ def _worse_assumed(c: _Case, item: Item) -> CheckResult:
 def run_all(ctx: IssuerContext) -> list[CheckResult]:
     """說明書內部規則：只用讀出結果與審查標準（不讀參考條件表）。"""
     return [
-        scope(ctx),
+        kit.template_variant(ctx, SAMPLED),
         *bnp.document_info(ctx),
         *bnp.periods(ctx),
         *bnp.ko_terms(ctx),

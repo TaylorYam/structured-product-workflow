@@ -15,7 +15,7 @@ from ..parsers.ca_variants import worst_row
 from ..schema import CheckResult
 from ..schema import CheckStatus as S
 from . import ben, ca, delivery, kit, super_bull
-from .ca_super_bull import NAMES, RETURN_MESSAGES, fx_issues, scenario_fx
+from .ca_super_bull import NAMES, RETURN_MESSAGES, WORDING, fx_lines, offshore_cny, scenario_fx, unsampled_currency
 from .kit import Check, IssuerContext
 from .super_bull import AMOUNT_TOLERANCE, within_tolerance
 
@@ -31,13 +31,23 @@ SAMPLED_CURRENCIES = frozenset({"USD"})
 # BEN-377-05：情境報酬率行重寫的金額 ≠ 到期給付金額 → 不一致（作業人員確認後人工放行）
 RETURN_AMOUNT_STATUS = S.MISMATCH
 
+# CA 限定的型態（核對規則 §3.1）：境外人民幣與跨幣別的匯率行同 CA Super Bull（workflow #428）；沒有樣本的型態（標的數、同幣別
+# 時計價幣別不在 `SAMPLED_*`）轉人工覆核（待樣本驗證）；跨幣別且匯率行符合時直接開放（2026-11-02 使用者決定）；K% 不限
+# （BEN-377-07）
+SAMPLED = kit.Sampled(
+    item="BEN 型態",
+    needs=("currency_zh", "underlyings", "scenario_fx"),
+    checks=(unsampled_currency(SAMPLED_CURRENCIES, fx_opens=True), kit.underlyings(SAMPLED_UNDERLYINGS)),
+    manual=(fx_lines, offshore_cny),
+    passed="Bonus",
+    wording=WORDING,
+    not_covered="只支援現行版 Bonus 範本（KO 價欄版、早期版、Digital 轉人工覆核、不能放行）；境外人民幣、標的報價幣別和"
+    "計價幣別不同轉人工覆核；1 檔或 3 檔以上標的、非美元轉人工覆核（待樣本驗證）",
+)
+
 NOT_COVERED = [
     *(x for x in ca.NOT_COVERED if x["rule_id"] not in ("doc.scenario_calculations", "doc.template_variants")),
-    {
-        "rule_id": "doc.template_variants",
-        "description": "只支援現行版 Bonus 範本（KO 價欄版、早期版、Digital 轉人工覆核、不能放行）；境外人民幣、標的報價幣別和"
-        "計價幣別不同轉人工覆核；1 檔或 3 檔以上標的、非美元轉人工覆核（待樣本驗證）",
-    },
+    SAMPLED.entry,
     {
         "rule_id": "doc.ben_skipped",
         "description": "第 9 項 (1) 到期開頭句、(2) 定義段與注意段、13.(7)～(9)、15.(1)～(3)、期末訂價日到到期日的天數、情境的"
@@ -51,41 +61,6 @@ def _ts(ctx: IssuerContext) -> CaBenTermSheet:
     if not isinstance(ts, CaBenTermSheet):  # 註冊表只把 BEN 讀出結果交給這組規則
         raise TypeError("CA BEN 規則需要 BEN 說明書的讀出結果")
     return ts
-
-
-# ---------------------------------------------------------------- CA 限定的型態（核對規則 §3.1）
-
-
-def scope(ctx: IssuerContext) -> CheckResult:
-    """境外人民幣轉人工覆核；跨幣別的匯率行同 CA Super Bull（`ca_super_bull.fx_issues`，workflow #428）；沒有樣本的型態
-    （標的數、同幣別時計價幣別不在 `SAMPLED_*`）轉人工覆核（待樣本驗證）；跨幣別且匯率行符合時直接開放（2026-11-02
-    使用者決定）；K% 不限（BEN-377-07）。"""
-    f = ctx.ts.f
-    cz, uls, fx = f("currency_zh"), f("underlyings"), f("scenario_fx")
-    check = kit.doc_check(ctx, "doc.template_variant", "template_variant", "BEN 型態", cz, uls, fx)
-    if (problem := check.blocked) is not None:
-        return problem
-    issues, unsampled = [], []
-    iso = ctx.std.currency_zh_to_iso.get(cz.value)
-    fx_problems = fx_issues(cz.value, fx.value, f("underlying_prices"))
-    issues += fx_problems
-    if iso == "CNH":
-        issues.append(f"計價幣別是{cz.value}（境外人民幣轉人工覆核）")
-    elif iso not in SAMPLED_CURRENCIES and not (fx.value and not fx_problems):
-        unsampled.append(f"計價幣別是{cz.value}")
-    if len(uls.value) not in SAMPLED_UNDERLYINGS:
-        unsampled.append(f"有 {len(uls.value)} 檔標的")
-    if unsampled:
-        issues.append("、".join(unsampled) + "：沒有樣本，待樣本驗證")
-    return check.compare(
-        None,
-        None,
-        ok=not issues,
-        fail=S.REVIEW_REQUIRED,
-        reason="template_variant_unverified",
-        message="；".join(issues) or "Bonus",
-        fail_message="；請人工核對",
-    )
 
 
 # ---------------------------------------------------------------- 紅利、參與率、沒有 KO／配息、無 KI、到期公式（§3.3、§3.4）
@@ -268,7 +243,7 @@ def _bonus_case(
 def run_all(ctx: IssuerContext) -> list[CheckResult]:
     """說明書內部規則：只用讀出結果與審查標準（不讀參考條件表）。"""
     return [
-        scope(ctx),
+        kit.template_variant(ctx, SAMPLED),
         *ca.document_info(ctx),
         *ca.periods(ctx),
         no_autocall(ctx),

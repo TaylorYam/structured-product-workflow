@@ -21,6 +21,22 @@ from .kit import IssuerContext
 
 ISSUER = barc.ISSUER
 REFERENCE_FIELDS = barc.REFERENCE_FIELDS
+SAMPLED = kit.Sampled(
+    item="DACN 型態",
+    summary="BARC DACN 樣本只有美元計價、多標的、KO 每日觀察＋記憶式、KI 無或到期觀察、配息公式保證 1 期、Non-Call 1",
+    checks=(
+        kit.currency(("USD",)),
+        kit.baskets,
+        kit.ko("ko_observation"),
+        kit.ki(("none", "AM")),
+        kit.guaranteed((1,), field="coupon_guaranteed_periods"),
+        kit.non_call((1,)),
+    ),
+    not_covered="依規則推得、待樣本驗證（轉人工覆核）：美元以外的幣別、單一標的、KO 每期觀察或非記憶式、KI 每日觀察、"
+    "KI 每期觀察（MKI，維持人工，workflow #386）、配息公式保證期數或 Non-Call 不是 1；寫法和現行版不同的範本不支援"
+    "（不看交易日早晚）",
+)
+
 NOT_COVERED = [
     *(x for x in barc.NOT_COVERED if x["rule_id"] not in ("field.monthly_ki", "doc.scenario_other_returns")),
     {
@@ -38,24 +54,8 @@ NOT_COVERED = [
         "description": "最差情況的交付股數、畸零股數、剩餘金額與每單位最終實物贖回權益等值本身（取決於假設最終價格；總報酬率算式"
         "裡的等值要等於該段寫的等值）",
     },
-    {
-        "rule_id": "doc.template_variants",
-        "description": "依規則推得、待樣本驗證（轉人工覆核）：美元以外的幣別、單一標的、KO 每期觀察或非記憶式、KI 每日觀察、"
-        "KI 每期觀察（MKI，維持人工，workflow #386）、配息公式保證期數或 Non-Call 不是 1；寫法和現行版不同的範本不支援"
-        "（不看交易日早晚）",
-    },
+    SAMPLED.entry,
 ]
-SAMPLED = dacn.Sampled(
-    "BARC DACN 樣本只有美元計價、多標的、KO 每日觀察＋記憶式、KI 無或到期觀察、配息公式保證 1 期、Non-Call 1",
-    (
-        dacn.currency(("USD",)),
-        dacn.baskets,
-        dacn.ko("ko_observation"),
-        dacn.ki(("none", "AM")),
-        dacn.guaranteed((1,), field="coupon_guaranteed_periods"),
-        dacn.non_call((1,)),
-    ),
-)
 FAVOURABLE = (barc.SCENARIOS[0],)  # 一般情況改由 scenario_calculations 用文件寫的 n/N 驗算（核對規則 §3.9）
 CALC_RID = "doc.scenario_calculations"
 # 一般、最差情況（讀出欄位, 結果欄位前綴, 情境名稱, 總報酬率算式的另一個加數）
@@ -268,7 +268,7 @@ def scenario_calculations(ctx: IssuerContext) -> list[CheckResult]:
 def run_all(ctx: IssuerContext) -> list[CheckResult]:
     """月配息率推算（參考條件表年利率與天期），再加上說明書內部規則。"""
     return [
-        dacn.template_variant(ctx, SAMPLED),
+        kit.template_variant(ctx, SAMPLED),
         dacn.guaranteed_periods(
             ctx, 14, source="配息率 t 公式第 1 段", name="配息公式保證期數", field="coupon_guaranteed_periods"
         ),

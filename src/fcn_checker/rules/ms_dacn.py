@@ -17,6 +17,32 @@ from .kit import IssuerContext
 
 ISSUER = ms.ISSUER
 REFERENCE_FIELDS = ms.REFERENCE_FIELDS
+
+
+def at_most_four(ctx: IssuerContext) -> list[str]:
+    """標的最多 4 檔（5 檔以上沒有樣本，範本規格 §4.5）。"""
+    uls = ctx.ts.f("underlyings")
+    return [f"{len(uls.value)} 檔標的"] if uls.ok and len(uls.value) > 4 else []
+
+
+SAMPLED = kit.Sampled(
+    item="DACN 型態",
+    summary="MS DACN 樣本只有美元計價、2～4 檔標的、KO 每日觀察＋記憶式、KI 到期觀察、保證 1 期、Non-Call 1",
+    checks=(
+        kit.currency(("USD",)),
+        kit.baskets,
+        at_most_four,
+        kit.ko("ko_observation"),
+        kit.ki(("AM", "P")),  # 每期觀察（MKI）另由 `kit.monthly_ki` 維持人工
+        kit.guaranteed((1,), field="coupon_guaranteed_periods"),
+        kit.non_call((1,)),
+    ),
+    manual=(kit.monthly_ki,),
+    not_covered="依規則推得、待樣本驗證（轉人工覆核）：美元以外的幣別、單一標的、5 檔以上標的、KO 非記憶式或每期觀察、"
+    "無 KI、KI 每日觀察、保證期數或 Non-Call 不是 1；KI 每期觀察（MKI）在 MS 的不支援樣態清單，整批停止條件核對"
+    "（workflow #386）；寫法和現行版不同的範本不支援（不看交易日早晚）",
+)
+
 NOT_COVERED = [
     *(x for x in ms.NOT_COVERED if x["rule_id"] != "doc.template_variants"),
     {
@@ -30,34 +56,8 @@ NOT_COVERED = [
         "（只拿來驗算區間計息每期配息與損益加總，workflow #578）；展開到一半、左邊是文字的中間步驟不比對；沒有區間計息的"
         "情境照 MS FCN",
     },
-    {
-        "rule_id": "doc.template_variants",
-        "description": "依規則推得、待樣本驗證（轉人工覆核）：美元以外的幣別、單一標的、5 檔以上標的、KO 非記憶式或每期觀察、"
-        "無 KI、KI 每日觀察、保證期數或 Non-Call 不是 1；KI 每期觀察（MKI）在 MS 的不支援樣態清單，整批停止條件核對"
-        "（workflow #386）；寫法和現行版不同的範本不支援（不看交易日早晚）",
-    },
+    SAMPLED.entry,
 ]
-
-
-def at_most_four(ctx: IssuerContext) -> list[str]:
-    """標的最多 4 檔（5 檔以上沒有樣本，範本規格 §4.5）。"""
-    uls = ctx.ts.f("underlyings")
-    return [f"{len(uls.value)} 檔標的"] if uls.ok and len(uls.value) > 4 else []
-
-
-SAMPLED = dacn.Sampled(
-    "MS DACN 樣本只有美元計價、2～4 檔標的、KO 每日觀察＋記憶式、KI 到期觀察、保證 1 期、Non-Call 1",
-    (
-        dacn.currency(("USD",)),
-        dacn.baskets,
-        at_most_four,
-        dacn.ko("ko_observation"),
-        dacn.ki(("AM", "P")),  # 每期觀察（MKI）另由 `dacn.monthly_ki` 維持人工
-        dacn.guaranteed((1,), field="coupon_guaranteed_periods"),
-        dacn.non_call((1,)),
-    ),
-    manual=(dacn.monthly_ki,),
-)
 
 
 def scenario_guaranteed_periods(ctx: IssuerContext) -> list[CheckResult]:
@@ -103,7 +103,7 @@ def scenario_guaranteed_periods(ctx: IssuerContext) -> list[CheckResult]:
 def run_all(ctx: IssuerContext) -> list[CheckResult]:
     """說明書內部規則：只用讀出結果、審查標準與宣告的參考條件表欄位（年利率）。"""
     return [
-        dacn.template_variant(ctx, SAMPLED),
+        kit.template_variant(ctx, SAMPLED),
         dacn.guaranteed_periods(ctx, 15, source="(2)「每單位配息金額(1)」固定配息", field="coupon_guaranteed_periods"),
         *scenario_guaranteed_periods(ctx),
         *ms.run_all(ctx, accrual=True),

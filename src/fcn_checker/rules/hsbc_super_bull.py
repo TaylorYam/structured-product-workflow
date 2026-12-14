@@ -13,18 +13,44 @@ from decimal import Decimal
 
 from ..parsers.hsbc_super_bull import OLD, WORDS, HsbcSuperBullTermSheet, Version
 from ..schema import CheckResult, FieldStatus, Item
-from ..schema import CheckStatus as S
 from . import delivery, hsbc, kit, super_bull
 from .kit import Check, IssuerContext
 from .super_bull import annualized_of, annualized_of_pnl, cents, pnl_check, within_tolerance
 
+# ---------------------------------------------------------------- HSBC 限定的型態（核對規則 §3.1）
+# 沒有樣本的型態轉人工覆核（待樣本驗證）：新版、過渡版單一標的（舊版有樣本，#640）、承作幣別不是美元、KO% ≠ K%、提前贖回表
+# 2 列以上；錯訊用該版的字樣。
+
+
+def _single(ctx: IssuerContext) -> list[str]:
+    v, uls = _ts(ctx).version, ctx.ts.f("underlyings")
+    return [f"{v.label}只有 1 檔標的"] if len(uls.value) == 1 and v is not OLD else []
+
+
+def _ko_strike(ctx: IssuerContext) -> list[str]:
+    f = ctx.ts.f
+    ko, strike = f("ko_pct"), f("strike_pct")
+    return [f"{_ts(ctx).version.term}價 {ko.value}% 不等於執行價 {strike.value}%"] if ko.value != strike.value else []
+
+
+def _decision_dates(ctx: IssuerContext) -> list[str]:
+    table = ctx.ts.f("ko_table")
+    n = len(table.value)
+    return [f"{_ts(ctx).version.table_name}有 {n} 列（多個決定日）"] if n > 1 else []
+
+
+SAMPLED = kit.Sampled(
+    item="Super Bull 型態",
+    needs=("underlyings", "currency_zh", "ko_pct", "strike_pct", "ko_table"),
+    checks=(_single, kit.currency(("USD",), say="計價幣別是{}"), _ko_strike, _decision_dates),
+    wording=kit.NO_SAMPLE,
+    not_covered="只支援舊版、新版與過渡版範本（寫法不同或混用轉人工覆核、不能放行）；新版與過渡版單一標的、非美元、"
+    "KO% ≠ K%、多個決定日轉人工覆核（待樣本驗證）",
+)
+
 NOT_COVERED = [
     *(x for x in hsbc.NOT_COVERED if x["rule_id"] not in ("doc.scenario_complex", "doc.scenario_other_annualized")),
-    {
-        "rule_id": "doc.template_variants",
-        "description": "只支援舊版、新版與過渡版範本（寫法不同或混用轉人工覆核、不能放行）；新版與過渡版單一標的、非美元、"
-        "KO% ≠ K%、多個決定日轉人工覆核（待樣本驗證）",
-    },
+    SAMPLED.entry,
     {
         "rule_id": "doc.super_bull_skipped",
         "description": "第 11 條(1) 頻率句與新版付款日句、(2) 定義段、第 15 條 (4)(7) 以後、付款日的日期本身（只檢查順序）、"
@@ -43,40 +69,6 @@ def _ts(ctx: IssuerContext) -> HsbcSuperBullTermSheet:
 def _fixed(ctx: IssuerContext, rid: str, field: str, name: str) -> CheckResult:
     """固定寫法（核對規則 §3.3、§3.5）。"""
     return super_bull.fixed(rid, field, name, ctx.ts.f(field), ctx.document)
-
-
-# ---------------------------------------------------------------- HSBC 限定的型態（核對規則 §3.1）
-
-
-def scope(ctx: IssuerContext) -> CheckResult:
-    """沒有樣本的型態轉人工覆核（待樣本驗證）：新版、過渡版單一標的（舊版有樣本，#640）、承作幣別不是美元、KO% ≠ K%、
-    提前贖回表 2 列以上。"""
-    f = ctx.ts.f
-    uls, cz, ko, strike, table = (f(x) for x in ("underlyings", "currency_zh", "ko_pct", "strike_pct", "ko_table"))
-    check = kit.doc_check(
-        ctx, "doc.template_variant", "template_variant", "Super Bull 型態", uls, cz, ko, strike, table
-    )
-    if (problem := check.blocked) is not None:
-        return problem
-    issues = []
-    v = _ts(ctx).version
-    if len(uls.value) == 1 and v is not OLD:
-        issues.append(f"{v.label}只有 1 檔標的")
-    if ctx.std.currency_zh_to_iso.get(cz.value) != "USD":
-        issues.append(f"計價幣別是{cz.value}")
-    if ko.value != strike.value:
-        issues.append(f"{v.term}價 {ko.value}% 不等於執行價 {strike.value}%")
-    if len(table.value) > 1:
-        issues.append(f"{v.table_name}有 {len(table.value)} 列（多個決定日）")
-    return check.compare(
-        None,
-        None,
-        ok=not issues,
-        fail=S.REVIEW_REQUIRED,
-        reason="template_variant_unverified",
-        message="；".join(issues),
-        fail_message="：沒有樣本，待樣本驗證，請人工核對",
-    )
 
 
 # ---------------------------------------------------------------- 價格表表頭（核對規則 §3.5）
@@ -260,7 +252,7 @@ def _best(c: super_bull.Scenario, sc, n: Decimal, tenor: int) -> list[CheckResul
 def run_all(ctx: IssuerContext) -> list[CheckResult]:
     """說明書內部規則：只用讀出結果與審查標準（不讀參考條件表）。"""
     return [
-        scope(ctx),
+        kit.template_variant(ctx, SAMPLED),
         *price_headers(ctx),
         *hsbc.document_info(ctx),
         *no_coupon(ctx),

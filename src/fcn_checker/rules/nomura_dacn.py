@@ -14,6 +14,22 @@ from . import dacn, kit, nomura
 from .kit import IssuerContext
 
 ISSUER = nomura.ISSUER
+Q2 = Decimal("0.01")
+SAMPLED = kit.Sampled(
+    item="DACN 型態",
+    summary="Nomura DACN 樣本只有 KO 每日觀察＋記憶式、多標的、無 KI 或到期觀察、美元、Non-Call 1",
+    checks=(
+        kit.ko(kind=lambda v: v[0]),
+        kit.baskets,
+        kit.ki(("none", "AM")),
+        kit.currency(("USD",)),
+        kit.guaranteed((1,)),
+        kit.non_call((1,)),
+    ),
+    not_covered="依規則推得、待樣本驗證（轉人工覆核）：KO 每期觀察、非記憶式、單一標的、KI 每日／每期觀察、非美元計價、"
+    "保證期數或 Non-Call 不是 1；寫法和現行版不同的範本不支援（不看交易日早晚）",
+)
+
 NOT_COVERED = [
     *(x for x in nomura.NOT_COVERED if x["rule_id"] not in ("doc.template_variants", "doc.scenario_calculations")),
     {
@@ -25,24 +41,8 @@ NOT_COVERED = [
         "description": "第 14 項情境三、四（假設價格、股數、利息、剩餘金額、損失率）與基本假設的 Actual/360 不核對；"
         "情境三金額旁的幣別仍要核對（Issue #316）",
     },
-    {
-        "rule_id": "doc.template_variants",
-        "description": "依規則推得、待樣本驗證（轉人工覆核）：KO 每期觀察、非記憶式、單一標的、KI 每日／每期觀察、非美元計價、"
-        "保證期數或 Non-Call 不是 1；寫法和現行版不同的範本不支援（不看交易日早晚）",
-    },
+    SAMPLED.entry,
 ]
-Q2 = Decimal("0.01")
-SAMPLED = dacn.Sampled(
-    "Nomura DACN 樣本只有 KO 每日觀察＋記憶式、多標的、無 KI 或到期觀察、美元、Non-Call 1",
-    (
-        dacn.ko(kind=lambda v: v[0]),
-        dacn.baskets,
-        dacn.ki(("none", "AM")),
-        dacn.currency(("USD",)),
-        dacn.guaranteed((1,)),
-        dacn.non_call((1,)),
-    ),
-)
 
 
 def coupon_mentions(ctx: IssuerContext) -> list[CheckResult]:
@@ -92,7 +92,7 @@ def scenario_return(ctx: IssuerContext) -> CheckResult:
 def run_all(ctx: IssuerContext) -> list[CheckResult]:
     """說明書內部規則：只用讀出結果與審查標準。"""
     return [
-        dacn.template_variant(ctx, SAMPLED),
+        kit.template_variant(ctx, SAMPLED),
         *coupon_mentions(ctx),
         dacn.guaranteed_periods(ctx, 7),
         scenario_return(ctx),

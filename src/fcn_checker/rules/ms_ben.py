@@ -30,13 +30,30 @@ SAMPLED_CURRENCIES = frozenset({"USD"})
 # BEN-376-07：回顧結束日要是共同交易日；交易所假日表沒涵蓋（或標的交易所不在假日表）→ 這個狀態
 LOOKBACK_CALENDAR_UNKNOWN = S.REVIEW_REQUIRED
 
+
+def _count(ctx: IssuerContext) -> list[str]:
+    """標的數依種類（`SAMPLED_UNDERLYINGS`）。"""
+    kind, uls = ctx.ts.f("ben_kind"), ctx.ts.f("underlyings")
+    return (
+        [f"{KIND_LABEL[kind.value]}有 {len(uls.value)} 檔標的"]
+        if len(uls.value) not in SAMPLED_UNDERLYINGS[kind.value]
+        else []
+    )
+
+
+SAMPLED = kit.Sampled(  # MS BEN 限定的型態（核對規則 §3.1）
+    item="BEN 型態",
+    needs=("ben_kind", "underlyings", "currency_zh"),
+    checks=(_count, kit.currency(SAMPLED_CURRENCIES, say="計價幣別是{}")),
+    passed=lambda ctx: KIND_LABEL[ctx.ts.f("ben_kind").value],
+    wording=kit.NO_SAMPLE,
+    not_covered="只支援現行版範本（一般 BEN、Digital，各有 lookback；寫法不同轉人工覆核、不能放行）；一般 BEN 1 檔或 4 檔以上"
+    "標的、Digital 2 檔以上標的、非美元轉人工覆核（待樣本驗證）",
+)
+
 NOT_COVERED = [
     *(x for x in ms.NOT_COVERED if x["rule_id"] not in ("doc.scenario_worse_details", "doc.template_variants")),
-    {
-        "rule_id": "doc.template_variants",
-        "description": "只支援現行版範本（一般 BEN、Digital，各有 lookback；寫法不同轉人工覆核、不能放行）；一般 BEN 1 檔或 4 檔以上"
-        "標的、Digital 2 檔以上標的、非美元轉人工覆核（待樣本驗證）",
-    },
+    SAMPLED.entry,
     {
         "rule_id": "doc.ben_skipped",
         "description": "§15 定義段的轉換匯率、最終實物贖回權益與共同預定交易日說明、§14(6)～(8)、§17～§28、期末定價日到到期日的"
@@ -56,8 +73,8 @@ def _ts(ctx: IssuerContext) -> MsBenTermSheet:
 
 
 def scope(ctx: IssuerContext) -> list[CheckResult]:
-    """型態一致（名稱、§10(a)、§15(1)(a)、§15(3) 參與率）、lookback 一致（五處一起有或沒有）、沒有樣本的型態（待樣本驗證）：
-    不成立都轉人工覆核。"""
+    """型態一致（名稱、§10(a)、§15(1)(a)、§15(3) 參與率）、lookback 一致（五處一起有或沒有）、沒有樣本的型態（待樣本驗證，
+    `SAMPLED`）：不成立都轉人工覆核。"""
     f = _ts(ctx).f
     rid = "doc.template_variant"
     kind, formulas, rate = f("ben_kind"), f("formula_kinds"), f("participation_pct")
@@ -89,26 +106,7 @@ def scope(ctx: IssuerContext) -> list[CheckResult]:
             None, None, ok=True, message="有 lookback" if lookback.ok and lookback.value else "沒有 lookback"
         )
     )
-    uls, cz = f("underlyings"), f("currency_zh")
-    check = kit.doc_check(ctx, rid, "template_variant", "BEN 型態", kind, uls, cz)
-    if (problem := check.blocked) is not None:
-        return [*out, problem]
-    issues = []
-    if len(uls.value) not in SAMPLED_UNDERLYINGS[kind.value]:
-        issues.append(f"{KIND_LABEL[kind.value]}有 {len(uls.value)} 檔標的")
-    if ctx.std.currency_zh_to_iso.get(cz.value) not in SAMPLED_CURRENCIES:
-        issues.append(f"計價幣別是{cz.value}")
-    out.append(
-        check.compare(
-            None,
-            None,
-            ok=not issues,
-            fail=S.REVIEW_REQUIRED,
-            reason="template_variant_unverified",
-            message="；".join(issues) or KIND_LABEL[kind.value],
-            fail_message="：沒有樣本，待樣本驗證，請人工核對",
-        )
-    )
+    out.append(kit.template_variant(ctx, SAMPLED))
     return out
 
 

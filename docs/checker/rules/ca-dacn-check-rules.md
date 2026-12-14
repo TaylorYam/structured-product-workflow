@@ -29,7 +29,7 @@
 | 開放 | `[auto_check_products]` 的 `DACN` 加 `CA`；沒開放的上手照不支援樣態轉人工 |
 | 範本版本 | 寫法和現行版不同 → 不支援的範本版本（`template.detect`，原因 `template_unsupported`），錯訊列出缺的特徵；不看交易日 |
 | 商品種類一致 | 辨識到的範本商品家族 ≠ Product → 轉人工覆核（共用 `template.product_family`）；Product 空白視為 FCN |
-| 沒有樣本的型態 | 說明書讀出的型態不是「美元計價、多標的（2 檔以上）、KO 每日＋記憶式、KI 無或到期觀察、保證 1 期、Non-Call 1」→ 轉人工覆核（`doc.template_variant`，DACN 共用 `dacn.template_variant`），錯訊寫出哪一項「待樣本驗證」；KI 每期觀察（MKI）由 CA 的不支援樣態清單先擋（§1） |
+| 沒有樣本的型態 | 說明書讀出的型態不是「美元計價、多標的（2 檔以上）、KO 每日＋記憶式、KI 無或到期觀察、保證 1 期、Non-Call 1」→ 轉人工覆核（`doc.template_variant`，共用 `kit.template_variant`），錯訊寫出哪一項「待樣本驗證」；KI 每期觀察（MKI）由 CA 的不支援樣態清單先擋（§1） |
 
 多標的：3 份樣本都是 3 檔，但標的數不影響 DACN 特有的寫法（n 數的是「所有連結標的」），照 Barclays、BNP、Natixis DACN 的前例只把單一標的列為待樣本驗證（§9）。
 
