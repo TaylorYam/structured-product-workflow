@@ -18,6 +18,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import TYPE_CHECKING, TypeVar
 
 from fcn_checker.ui import (
+    BACKGROUND,
     CODE_FONT,
     DANGER,
     SURFACE,
@@ -57,14 +58,69 @@ COPY_HINT = "按右鍵可以只複製一格或一列；Ctrl+A 全選、Ctrl+C �
 CELL_COPY_HINT = "按右鍵可以只複製一格或一列"  # 人工維護的檢查結果表（Canvas，不能用 Ctrl+A／Ctrl+C）
 
 
+class ScrollPage(ttk.Frame):
+    """可以上下捲的分頁（#706）：內容 `content` 放在 Canvas 裡。視窗夠高時內容撐滿整頁（同一般分頁，有 weight 的列
+    吃掉多的高度）；不夠高時照內容要的高度排，用右邊的捲軸或滾輪往下捲，下面的東西不會被切掉。
+    滾輪停在表格、文字框上時照舊捲那個表格；停在其他地方捲整頁。
+
+    內容的大小改變（例：做完後出現重點數字）時要重排：`follow` 登記內容裡的區塊，它們大小一變就重排。"""
+
+    OWN_WHEEL = frozenset({"Treeview", "Text", "Listbox", "TCombobox", "Canvas"})  # 滾輪捲自己的元件
+
+    def __init__(self, parent: tk.Misc, padding: tuple[int, int]) -> None:
+        super().__init__(parent)
+        self.rowconfigure(0, weight=1)
+        self.columnconfigure(0, weight=1)
+        self.canvas = tk.Canvas(self, highlightthickness=0, borderwidth=0, background=BACKGROUND)
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        self.bar = Scrollbar(self, orient=tk.VERTICAL, command=self.canvas.yview)
+        self.bar.grid(row=0, column=1, sticky="ns")  # 不用捲時把手藏起來，位置照留著（版面不跳動）
+        self.canvas.configure(yscrollcommand=self.bar.set)
+        self.content = ttk.Frame(self.canvas, padding=padding)
+        self._window = self.canvas.create_window(0, 0, window=self.content, anchor="nw")
+        self._job: str | None = None
+        self.canvas.bind("<Configure>", self._schedule, add="+")
+        self.winfo_toplevel().bind("<MouseWheel>", self._wheel, add="+")
+
+    def follow(self, *widgets: tk.Misc) -> None:
+        """`widgets` 大小一變就重排（內容要的高度可能變了）。"""
+        for widget in widgets:
+            widget.bind("<Configure>", self._schedule, add="+")
+
+    def _schedule(self, _event: object = None) -> None:
+        if self._job is None:
+            self._job = self.after_idle(self._fit)
+
+    def _fit(self) -> None:
+        """內容寬度跟著頁面；高度取頁面與內容要的高度較大的那個，比頁面高時才捲得動。"""
+        self._job = None
+        if not self.winfo_exists():
+            return
+        width, height = self.canvas.winfo_width(), self.canvas.winfo_height()
+        tall = max(height, self.content.winfo_reqheight())
+        self.canvas.itemconfigure(self._window, width=width, height=tall)
+        self.canvas.configure(scrollregion=(0, 0, width, tall))
+
+    def _wheel(self, event: tk.Event) -> None:
+        widget = event.widget
+        if not isinstance(widget, tk.Misc) or not str(widget).startswith(f"{self}."):
+            return  # 別頁、別的視窗
+        if widget is not self.canvas and widget.winfo_class() in self.OWN_WHEEL:
+            return
+        self.canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
+
+
 class Tab:
     """一個分頁（#83、#85 版面）：頁首、白色輸入卡片（按鈕、完成後的重點數字與結果條）、下方結果表。
 
     子類別依序用 page_header、（要從上一步帶入 TDCC 時）tdcc_hint、card（卡片裡用 tdcc_column、field、result_area 放內容）
-    與 place_table 排版；
+    與 place_table 排版；內容可能比視窗高的分頁設 `SCROLLS`（#706），整頁放進 `ScrollPage`：`page` 是放進 notebook 的
+    那一頁（切頁用它），`frame` 是排版的內容（不捲的分頁兩個是同一個）；
     動作用 `runner`（`ActionRunner`）在背景執行，處理中停用哪些按鈕寫在 `_busy`；做完用 finish 顯示重點數字並把
     狀態列變成綠色結果條，重新開始用 restart。
     """
+
+    SCROLLS = False
 
     def __init__(
         self,
@@ -77,8 +133,12 @@ class Tab:
         self.master = notebook.winfo_toplevel()
         self.db = db
         self.background = background(self.master)
-        self.frame = ttk.Frame(notebook, padding=(32, 24))
-        notebook.add(self.frame, text=title)
+        if self.SCROLLS:
+            self.page: ttk.Frame = ScrollPage(notebook, padding=(32, 24))
+            self.frame = self.page.content
+        else:
+            self.page = self.frame = ttk.Frame(notebook, padding=(32, 24))
+        notebook.add(self.page, text=title)
         self.frame.columnconfigure(0, weight=1)
         self.status_var = tk.StringVar()
         self.runner = ActionRunner(db, self.background, self.status_var, self._busy, reset=self._reset)
@@ -243,9 +303,10 @@ class Tab:
         body.bind("<Configure>", lambda event: self.status_label.configure(wraplength=max(300, event.width - 20)))
 
     def place_table(self, row: int) -> None:
-        """結果表與上下、左右捲軸放在第 row 列，並讓它佔滿剩下的高度。
+        """結果表與上下、左右捲軸放在第 row 列，並讓它佔滿剩下的高度（排版的最後一步）。
 
-        欄位比畫面寬時用下方的捲軸左右捲動，看得到最右邊的欄（#179）。
+        欄位比畫面寬時用下方的捲軸左右捲動，看得到最右邊的欄（#179）。可以捲的分頁（`SCROLLS`）從這裡開始跟著
+        頁首、卡片與結果表的大小重排（#706）。
         """
         self.frame.rowconfigure(row, weight=1)
         self.table_area.grid(row=row, column=0, columnspan=2, sticky="nsew", pady=(20, 0))
@@ -255,6 +316,8 @@ class Tab:
         self.hbar = Scrollbar(self.table_area.card, orient=tk.HORIZONTAL, command=self.table.xview)
         self.hbar.grid(row=1, column=0, sticky="ew")
         self.table.configure(yscrollcommand=scroll.set, xscrollcommand=self.hbar.set)
+        if isinstance(self.page, ScrollPage):
+            self.page.follow(*self.frame.winfo_children())
 
     def selected_item(self) -> str | None:
         """選取的列裡作業人員點的那一列；Ctrl+A 全選時不換（#121）。沒點過時是第一個選取的列。"""

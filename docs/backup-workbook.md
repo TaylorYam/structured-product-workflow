@@ -56,7 +56,7 @@
 
 讀取在 `sp_workflow.price_files`：只讀檔、不連資料庫。平常的每日匯入（資料庫、`BBG_Data`）不用它，也沒有改。
 
-- **資料夾**：公槽上每天早上更新的價格檔資料夾，一天一份、檔名 `YYYYMMDD.xlsx`。作業人員**只選資料夾、不選檔**（備援視窗最上方的「價格檔資料夾」，選了記在每個人本機的設定，同 #633；指令版 `fcn-batch --backup … --price-folder <資料夾>`）。程式不帶任何預設路徑。檔名不是八位數日期加 `.xlsx` 的（例如 Excel 開著時的 `~$…`）不看。
+- **資料夾**：公槽上每天早上更新的價格檔資料夾，一天一份、檔名 `YYYYMMDD.xlsx`。作業人員**只選資料夾、不選檔**（備援視窗最上方的「價格檔資料夾」，選了記在每個人本機的設定，同 #633；指令版 `fcn-batch --backup … --price-folder <資料夾>`）。還沒選過時帶入公槽上的預設資料夾 `G:\Bond Data\PM事項\0.常用工具\SN-Price`（#706）。檔名不是八位數日期加 `.xlsx` 的（例如 Excel 開著時的 `~$…`）不看。
 - **格式**：第一張工作表（目前叫「工作表1」），第 1 列表頭：BBG Code、公司名稱_中文、公司名稱_英文、主要交易所、類型、昨日價格日期、昨日收盤價、昨日開盤價、今日價格日期、今日開盤價、200日波動率、市值(USD/百萬)。依欄名找欄、位置不拘；讀 BBG Code、昨日價格日期、昨日收盤價、昨日開盤價、今日價格日期、今日開盤價、200日波動率，缺任何一欄時那一份不能用。中間的區段標題列（`US_Index_Component`、`JP_HK_Index_Component`、`US_LISTED_ADR`、`US_LISTED_ETF`、`JP&HK_LISTED_ETF`）只有第一格有字，略過。代碼寫法同起單建檔（`AAPL UW`、`7203 JT`），只去頭尾空白。每一列有自己的日期；日股才有今日價格日期與今日開盤價，港股沒有。檔內沒有指數。
 - **取哪一份、哪一欄**（使用者 2026-12-11 定案；不用「今天」或「最新一份」：晚幾天才核對時，最新那份的昨日收盤已經不是 Strike date 的收盤）：
 
@@ -136,7 +136,7 @@ The official sheet names are those in the first column above, as printed on the 
 
 `sp_workflow.price_files` reads them without touching the database. The regular daily import (database, `BBG_Data`) does not use it and is unchanged.
 
-- **Folder**: the price folder on the shared drive updated every morning, one file per day named `YYYYMMDD.xlsx`. Operators **choose only the folder, never a file** (「價格檔資料夾」 at the top of the backup window, remembered in each person's local settings as in #633; on the command line `fcn-batch --backup … --price-folder <folder>`). The program carries no default path. Names other than an eight-digit date plus `.xlsx` (such as Excel's `~$…` lock files) are ignored.
+- **Folder**: the price folder on the shared drive updated every morning, one file per day named `YYYYMMDD.xlsx`. Operators **choose only the folder, never a file** (「價格檔資料夾」 at the top of the backup window, remembered in each person's local settings as in #633; on the command line `fcn-batch --backup … --price-folder <folder>`). Before one is chosen, the default folder on the shared drive, `G:\Bond Data\PM事項\0.常用工具\SN-Price`, is prefilled (#706). Names other than an eight-digit date plus `.xlsx` (such as Excel's `~$…` lock files) are ignored.
 - **Format**: the first worksheet (currently 「工作表1」), row 1 headers: BBG Code、公司名稱_中文、公司名稱_英文、主要交易所、類型、昨日價格日期、昨日收盤價、昨日開盤價、今日價格日期、今日開盤價、200日波動率、市值(USD/百萬). Columns are found by name in any position; BBG Code, 昨日價格日期, 昨日收盤價, 昨日開盤價, 今日價格日期, 今日開盤價, and 200日波動率 are read, and a file missing any of them is unusable. Section title rows in between (`US_Index_Component`, `JP_HK_Index_Component`, `US_LISTED_ADR`, `US_LISTED_ETF`, `JP&HK_LISTED_ETF`) have text only in the first cell and are skipped. Codes are written as in the order sheet (`AAPL UW`, `7203 JT`) and only trimmed. Each row carries its own dates; only Japanese stocks have 今日價格日期 and 今日開盤價, Hong Kong stocks do not. The files hold no indices.
 - **Which file and column** (decided by the user on 2026-12-11; never "today" or "the latest file": when checking days later, the latest file's previous close is no longer the Strike date's close):
 
