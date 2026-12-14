@@ -13,9 +13,9 @@ from fcn_checker.config import load_exchange_holidays
 from sp_workflow.import_config import ImportConfig
 from sp_workflow.mailbox import Mailbox, Person
 from sp_workflow.order_terms import NOT_FOUND, PENDING, READ, TDCC_FIELD, OrderRow
-from sp_workflow.product_terms import Draft, draft_from, read
+from sp_workflow.product_terms import Draft, Opened, open_stored, read
 from sp_workflow.status import OrderReview
-from sp_workflow.trade_rows import TradeRowDraft, TradeRowsDraft, trade_product
+from sp_workflow.trade_rows import TradeRowDraft, TradeRowsDraft, load_trade_rows, trade_product
 
 A = "029199990001"  # BARC
 B = "037199990002"  # SG
@@ -83,9 +83,10 @@ def maintenance_draft(status: str = OrderReview.UNLOCKED, tdcc: str = A, issuer:
     return Draft(row, dict(values), dict(values), dict(values), database_checked=True)
 
 
-def open_terms(conn, tdcc: str, config: ImportConfig = CONFIG) -> Draft:
-    """人工維護打開一檔（同 `window_actions.open_product`，不讀交易明細、不檢查兩邊都沒有）。"""
-    return draft_from(tdcc, read(conn, tdcc), config, trade_product=trade_product(conn, tdcc))
+def open_terms(conn, tdcc: str, config: ImportConfig = CONFIG, *, trades: bool = False) -> Opened:
+    """人工維護打開一檔（同 `window_actions.open_product`，不檢查兩邊都沒有）；`trades` 時連交易明細一起打開。"""
+    rows = load_trade_rows(conn, tdcc) if trades else None
+    return open_stored(tdcc, read(conn, tdcc), config, trades=rows, trade_product=trade_product(conn, tdcc))
 
 
 # 資料庫裡一列交易明細（表頭 → 值），同 db_synth.trade 匯入後的樣子

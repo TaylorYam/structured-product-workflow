@@ -389,11 +389,12 @@ def test_the_lookback_end_cannot_change_after_it_was_used(pg) -> None:
     seed(pg, locked=False)
     write_closes(pg, END, {MIDDLE: "70"})
     observe_all(pg, CALENDAR, user="tester")
-    draft = open_terms(pg, T1)
+    opened = open_terms(pg, T1)
+    draft = opened.draft
     draft.values["Lookback end date"] = END - dt.timedelta(days=1)
 
     with pytest.raises(TermsError, match="已經算出回顧期初價格、重算了執行價，不能再改"):
-        write(pg, draft, CONFIG, user="tester")
+        write(pg, opened, user="tester")
 
 
 @pytest.mark.db

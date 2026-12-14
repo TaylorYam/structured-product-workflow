@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import datetime as dt
 import tkinter as tk
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
@@ -13,9 +13,7 @@ from fcn_checker.check_config import ConfigPaths
 from fcn_checker.fields import LOOKBACK_FIELD
 from fcn_checker.ui import NUMBER_FONT, Background, CopyArea, WrapLabel
 from sp_workflow.after_write import AfterWrite
-from sp_workflow.check_terms import is_vwap
 from sp_workflow.database import ConnectionSettings
-from sp_workflow.import_config import ImportConfig
 from sp_workflow.local_settings import FolderMemory
 from sp_workflow.manual_check import (
     BLANK_SLOT,
@@ -23,7 +21,6 @@ from sp_workflow.manual_check import (
     AutocallReceipt,
     ManualCheck,
     ManualCheckReceipt,
-    by_period,
     filled,
     parse_correction,
     parse_entry,
@@ -33,9 +30,9 @@ from sp_workflow.order_terms import format_field
 from sp_workflow.preparation import parse_tdccs
 from sp_workflow.product_export import ExportReceipt, summary_name
 from sp_workflow.product_record import LISTED as REQUIRED_LISTED
-from sp_workflow.product_record import PRICING_FIELD, UNDERLYINGS, product_rule
-from sp_workflow.product_store import Stored, lookback_text
-from sp_workflow.product_terms import Draft, MissingProduct, Receipt
+from sp_workflow.product_record import product_rule
+from sp_workflow.product_store import lookback_text
+from sp_workflow.product_terms import Draft, MissingProduct, Opened, Receipt
 from sp_workflow.status import OrderReview, Pricing
 from sp_workflow.tabs.base import (
     CELL_COPY_HINT,
@@ -53,7 +50,6 @@ from sp_workflow.tabs.recalc import calc_status
 from sp_workflow.trade_rows import TradeRowsDraft
 from sp_workflow.window_actions import (
     Checked,
-    Opened,
     check_missing,
     correct_autocall_dates,
     export_product_summary,
@@ -101,8 +97,7 @@ class MaintenanceTab(Tab):
         super().__init__(notebook, "人工維護", (), db, background)
         self.memory = memory
         self.config_paths = config_paths
-        self.config: ImportConfig | None = None  # 最近一次檢查或打開時讀的設定
-        self.stored: Stored | None = None  # 打開時資料庫存的這檔（人工核對帶出已有的 ISIN、比價日）
+        self.opened: Opened | None = None  # 打開的這檔：存檔、人工核對完成、更正比價日都交給它（#727）
         self.checked: dict[str, MissingProduct] = {}  # 最近一次檢查的結果（依 TDCC 排）
         self.status_var.set(self.READY_TEXT)
 
@@ -146,7 +141,7 @@ class MaintenanceTab(Tab):
         side.bind("<Configure>", lambda event: intro.configure(wraplength=max(240, event.width - 20)))
         self.editor = OrderEditor(
             side,
-            lambda: self.config,
+            lambda: None if self.opened is None else self.opened.config,
             self._edited,
             placeholder="點左邊的商品，或輸入 TDCC 打開",
         )
@@ -184,9 +179,10 @@ class MaintenanceTab(Tab):
         has_draft = state if self.editor.draft is not None else tk.DISABLED
         for widget in (self.save_button, self.reason_entry):
             widget.configure(state=has_draft)
-        review = None if self.editor.draft is None else self.editor.draft.review
-        self.manual_check_button.configure(state=state if review == OrderReview.UNLOCKED else tk.DISABLED)
-        self.autocall_button.configure(state=state if review == OrderReview.LOCKED else tk.DISABLED)
+        opened = self.opened
+        self.manual_check_button.configure(state=state if opened is not None and opened.can_check else tk.DISABLED)
+        can_correct = opened is not None and opened.can_correct_autocall
+        self.autocall_button.configure(state=state if can_correct else tk.DISABLED)
 
     def has_unsaved(self) -> bool:
         """有改過、還沒存檔的內容（先把編輯區還沒解讀的輸入解讀掉），包括交易明細。"""
@@ -217,7 +213,8 @@ class MaintenanceTab(Tab):
         )
 
     def _checked(self, result: Checked) -> None:
-        self.config = result.config
+        if self.opened is not None:  # 打開的這檔也換成最新設定：畫面標紅和寫入用同一份（#727）
+            self.opened.config = result.config
         self.checked = {product.tdcc: product for product in result.products}
         self._fill_cells()
         found = len(self.checked)
@@ -329,8 +326,7 @@ class MaintenanceTab(Tab):
             self.cells.select(self._current_tdcc())
 
     def _opened(self, result: Opened) -> None:
-        self.config = result.config
-        self.stored = result.stored
+        self.opened = result
         self.tdcc_var.set(result.draft.tdcc)  # 從檢查結果點開的也填上，存檔被擋時再按「打開」就重讀這一檔（#558）
         self._show(result.draft, result.trades)
         if shown := lookback_text(result.stored):  # 回顧期初價格由比價寫入，只顯示（#374）
@@ -355,27 +351,27 @@ class MaintenanceTab(Tab):
     # ---------- 存檔 ----------
 
     def save(self) -> None:
-        draft, trades, config = self.editor.draft, self.trade_editor.trades, self.config
-        if self.working or draft is None or config is None:
+        opened = self.opened
+        if self.working or opened is None:
             return
         self.editor.commit()
         self.trade_editor.commit()
         reason = self.reason_var.get()
         self.runner.run_action(  # 出錯時畫面上的值不動，可以改好再存，或再按「打開」重讀
-            lambda settings: save_product(settings, draft, config, trades=trades, reason=reason),
-            f"存檔中…（{draft.tdcc}）",
+            lambda settings: save_product(settings, opened, reason=reason),
+            f"存檔中…（{opened.tdcc}）",
             self._saved,
             clear=False,
             before=lambda: self.mark_done(False),
         )
 
     def _saved(self, result: Receipt) -> None:
-        draft = self.editor.draft
-        if result.saved and draft is not None:
-            # 已換成資料庫存的值：黃色的差異清掉，只有交易明細的新增了商品條件時變成未鎖住
-            self._show(draft, self.trade_editor.trades)
-        if result.correction_id is not None and draft is not None:
-            self._update_checked(result, draft)
+        opened = self.opened
+        if result.saved and opened is not None:
+            # 已換成資料庫存的值（`Opened.reopen`）：黃色的差異清掉，只有交易明細的新增了商品條件時變成未鎖住
+            self._show(opened.draft, opened.trades)
+        if result.correction_id is not None and opened is not None:
+            self._update_checked(result, opened.draft)
         self.status_var.set(correction_text(result))
         self.mark_done(result.saved)
 
@@ -396,26 +392,23 @@ class MaintenanceTab(Tab):
 
     def manual_check(self) -> None:
         """還沒鎖住的商品：自己核對完說明書後輸入 ISIN、比價日（VWAP 加進場價），寫入、鎖住、比價。"""
-        draft, config = self.editor.draft, self.config
-        if self.working or draft is None or config is None or draft.review != OrderReview.UNLOCKED:
+        opened = self.opened
+        if self.working or opened is None or not opened.can_check:
             return
         if self.has_unsaved():
             messagebox.showerror(TITLE, "有改過、還沒存檔的內容，請先存檔再人工核對。", parent=self.master)
             return
-        stored = self.stored if self.stored is not None and self.stored.tdcc == draft.tdcc else None
-        vwap = is_vwap(draft.values.get(PRICING_FIELD))
-        underlyings = [(n, str(code)) for n, name in enumerate(UNDERLYINGS, 1) if (code := draft.values.get(name))]
+        draft = opened.draft
         final = draft.values.get("Final valuation date")
         rule = product_rule(draft.values.get("Product"))  # 有回顧期間的商品種類（BEN）提醒先填回顧結束日
         form = ManualCheckForm(
             self.master,
             draft.tdcc,
-            isin=(stored.isin if stored else None) or "",
-            autocall=by_period(stored.autocall or {}) if stored else [],
+            isin=opened.isin,
+            autocall=opened.autocall,
             final=final if isinstance(final, dt.date) else None,
-            vwap=underlyings if vwap else (),
+            vwap=opened.vwap,
             reason=self.reason_var.get(),
-            seen=draft.stored,
             lookback=rule is not None and rule.has_term(LOOKBACK_FIELD),
         )
         entry = ask_form(form)
@@ -436,7 +429,7 @@ class MaintenanceTab(Tab):
         ):
             return
         self.runner.run_action(
-            lambda settings: manual_check(settings, entry, config),
+            lambda settings: manual_check(settings, opened, entry),
             f"人工核對寫入中…（{draft.tdcc}）",
             self._manual_checked,
             clear=False,
@@ -466,28 +459,25 @@ class MaintenanceTab(Tab):
 
     def correct_autocall(self) -> None:
         """已鎖住的商品：照期別重新輸入比價日，寫入改了的格子、留紀錄、比價；商品維持鎖住。"""
-        draft, config, stored = self.editor.draft, self.config, self.stored
-        if self.working or draft is None or config is None or draft.review != OrderReview.LOCKED:
-            return
-        if stored is None or stored.tdcc != draft.tdcc:
+        opened = self.opened
+        if self.working or opened is None or not opened.can_correct_autocall:
             return
         if self.has_unsaved():
             messagebox.showerror(TITLE, "有改過、還沒存檔的內容，請先存檔再更正比價日。", parent=self.master)
             return
-        before = stored.autocall or {}
+        draft = opened.draft
         final = draft.values.get("Final valuation date")
         form = AutocallForm(
             self.master,
             draft.tdcc,
-            autocall=by_period(before),
+            autocall=opened.autocall,
             final=final if isinstance(final, dt.date) else None,
             reason=self.reason_var.get(),
-            seen=draft.stored,
         )
         entry = ask_form(form)
         if not isinstance(entry, AutocallCorrection):
             return
-        changes = slot_changes(before, entry.autocall)
+        changes = slot_changes(dict(enumerate(opened.autocall, 1)), entry.autocall)
         if not changes:
             self.status_var.set(f"{draft.tdcc} 沒有改任何比價日，沒有寫入。")
             return
@@ -501,7 +491,7 @@ class MaintenanceTab(Tab):
         ):
             return
         self.runner.run_action(
-            lambda settings: correct_autocall_dates(settings, entry, config),
+            lambda settings: correct_autocall_dates(settings, opened, entry),
             f"更正比價日中…（{draft.tdcc}）",
             self._autocall_corrected,
             clear=False,
@@ -568,11 +558,10 @@ class ManualCheckForm(_DatesForm):
         final: dt.date | None,
         vwap: Sequence[tuple[int, str]],
         reason: str,
-        seen: Mapping[str, object] | None = None,
         lookback: bool = False,
     ) -> None:
         super().__init__(parent, f"人工核對完成：{tdcc}")
-        self.tdcc, self.reason, self.seen = tdcc, reason, seen
+        self.tdcc, self.reason = tdcc, reason
         self.note(
             "自己核對完說明書後，照說明書輸入下面的值。按確定會先檢查，再問一次才寫入、鎖住（跳過自動核對），接著比價。"
         )
@@ -596,7 +585,6 @@ class ManualCheckForm(_DatesForm):
             self.dates.get("1.0", tk.END),
             {seq: var.get() for seq, var in self.prices.items()},
             self.reason,
-            self.seen,
         )
 
 
@@ -611,10 +599,9 @@ class AutocallForm(_DatesForm):
         autocall: Sequence[dt.date | None],
         final: dt.date | None,
         reason: str,
-        seen: Mapping[str, object] | None = None,
     ) -> None:
         super().__init__(parent, f"更正比價日：{tdcc}")
-        self.tdcc, self.reason, self.seen, self.opened = tdcc, reason, seen, tuple(autocall)
+        self.tdcc, self.reason = tdcc, reason
         self.note(
             "已鎖住的商品：照說明書把比價日放到正確的期別。按確定會先檢查，再列出改了哪幾格問一次才寫入；"
             "商品維持鎖住、核對結果不動，接著比價。"
@@ -623,7 +610,7 @@ class AutocallForm(_DatesForm):
         self.finish_layout()
 
     def read(self) -> AutocallCorrection:
-        return parse_correction(self.tdcc, self.dates.get("1.0", tk.END), self.reason, self.seen, self.opened)
+        return parse_correction(self.tdcc, self.dates.get("1.0", tk.END), self.reason)
 
 
 def autocall_text(result: AfterWrite[AutocallReceipt]) -> str:

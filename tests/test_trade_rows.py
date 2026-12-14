@@ -160,8 +160,9 @@ def import_product(pg, tmp_path, *, locked: bool = False) -> None:
         pg.execute("UPDATE workflow.product SET locked_at = now() WHERE tdcc = %s", (A,))
 
 
-def opened(pg, tdcc: str = A):
-    return open_terms(pg, tdcc, CONFIG), load_trade_rows(pg, tdcc)
+def open_both(pg, tdcc: str = A):
+    """人工維護打開一檔，商品條件與交易明細一起（同 `window_actions.open_product`）。"""
+    return open_terms(pg, tdcc, CONFIG, trades=True)
 
 
 def allocation(pg, tdcc: str = A):
@@ -214,10 +215,11 @@ def test_trade_rows_open_in_row_order_with_the_mailbox(pg, tmp_path) -> None:
 def test_saving_trade_rows_updates_them_records_and_recalculates_the_allocation(pg, tmp_path) -> None:
     import_product(pg, tmp_path)
     assert allocation(pg) == [("台北", Decimal(100000)), ("台中", Decimal(50000))]
-    draft, trades = opened(pg)
+    opened = open_both(pg)
+    trades = opened.trades
     trades.rows[1].values.update({"金額": Decimal(70000), "分公司": "台北", "募集": "Y"})
 
-    receipt = write(pg, draft, CONFIG, trades=trades, reason="Excel 後來改了", user="operator1")
+    receipt = write(pg, opened, reason="Excel 後來改了", user="operator1")
 
     assert receipt.correction_id is None, "商品條件沒改，不寫商品條件的紀錄"
     assert receipt.trade_correction_id is not None and receipt.saved and not receipt.locked
@@ -240,11 +242,12 @@ def test_saving_trade_rows_updates_them_records_and_recalculates_the_allocation(
 @pytest.mark.db
 def test_terms_and_trade_rows_are_saved_together(pg, tmp_path) -> None:
     import_product(pg, tmp_path)
-    draft, trades = opened(pg)
+    opened = open_both(pg)
+    draft, trades = opened.draft, opened.trades
     draft.values["Coupon p.a. (%)"] = Decimal(11)
     trades.rows[0].values["募集"] = "Y"
 
-    receipt = write(pg, draft, CONFIG, trades=trades, user="operator1")
+    receipt = write(pg, opened, user="operator1")
 
     assert receipt.correction_id is not None and receipt.trade_correction_id is not None
     assert [changes for _, changes, _ in term_records(pg)] == [[["Coupon p.a. (%)", "12.5", "11"]]]
@@ -261,12 +264,13 @@ def test_terms_and_trade_rows_are_saved_together(pg, tmp_path) -> None:
 )
 def test_trade_problems_block_the_whole_save(pg, tmp_path, changes, message) -> None:
     import_product(pg, tmp_path)
-    draft, trades = opened(pg)
+    opened = open_both(pg)
+    draft, trades = opened.draft, opened.trades
     draft.values["Coupon p.a. (%)"] = Decimal(11)
     trades.rows[1].values.update(changes)
 
     with pytest.raises(TermsError, match=f"沒有存檔：{message}"):
-        write(pg, draft, CONFIG, trades=trades, user="operator1")
+        write(pg, opened, user="operator1")
 
     assert records(pg) == [] and term_records(pg) == []
     assert stored_trades(pg)[1] == (2, Decimal(50000), "台中", "N")
@@ -276,19 +280,20 @@ def test_trade_problems_block_the_whole_save(pg, tmp_path, changes, message) -> 
 @pytest.mark.db
 def test_a_mistyped_cell_blocks_the_save(pg, tmp_path) -> None:
     import_product(pg, tmp_path)
-    draft, trades = opened(pg)
+    opened = open_both(pg)
+    trades = opened.trades
     trades.rows[0].input_errors["金額"] = "「abc」不是數字"
 
     with pytest.raises(TermsError, match="交易明細第 1 列 金額：「abc」不是數字"):
-        write(pg, draft, CONFIG, trades=trades, user="operator1")
+        write(pg, opened, user="operator1")
 
 
 @pytest.mark.db
 def test_nothing_changed_writes_nothing(pg, tmp_path) -> None:
     import_product(pg, tmp_path)
-    draft, trades = opened(pg)
+    opened = open_both(pg)
 
-    receipt = write(pg, draft, CONFIG, trades=trades, user="operator1")
+    receipt = write(pg, opened, user="operator1")
 
     assert not receipt.saved and receipt.trade_changes == ()
     assert records(pg) == [] and term_records(pg) == []
@@ -297,12 +302,13 @@ def test_nothing_changed_writes_nothing(pg, tmp_path) -> None:
 @pytest.mark.db
 def test_trade_rows_changed_after_opening_block_the_save(pg, tmp_path) -> None:
     import_product(pg, tmp_path)
-    draft, trades = opened(pg)
+    opened = open_both(pg)
+    trades = opened.trades
     trades.rows[0].values["募集"] = "Y"
     pg.execute("UPDATE workflow.trade_row SET checker = 'Pat' WHERE tdcc = %s AND row_seq = 2", (A,))
 
     with pytest.raises(TermsError, match="交易明細在打開之後改過了"):
-        write(pg, draft, CONFIG, trades=trades, user="operator1")
+        write(pg, opened, user="operator1")
 
     assert records(pg) == []
 
@@ -311,7 +317,8 @@ def test_trade_rows_changed_after_opening_block_the_save(pg, tmp_path) -> None:
 def test_a_trade_row_added_after_opening_blocks_the_save(pg, tmp_path) -> None:
     """例如打開之後重新匯入、多了一列：畫面上的列和資料庫對不上，不寫入。"""
     import_product(pg, tmp_path)
-    draft, trades = opened(pg)
+    opened = open_both(pg)
+    trades = opened.trades
     trades.rows[0].values["募集"] = "Y"
     pg.execute(
         "INSERT INTO workflow.trade_row (tdcc, row_seq, trade_date, product, currency, amount, fc_name, branch,"
@@ -322,7 +329,7 @@ def test_a_trade_row_added_after_opening_blocks_the_save(pg, tmp_path) -> None:
     )
 
     with pytest.raises(TermsError, match="交易明細在打開之後改過了"):
-        write(pg, draft, CONFIG, trades=trades, user="operator1")
+        write(pg, opened, user="operator1")
 
     assert records(pg) == [] and stored_trades(pg)[0] == (1, Decimal(100000), "台北", "N")
 
@@ -330,10 +337,11 @@ def test_a_trade_row_added_after_opening_blocks_the_save(pg, tmp_path) -> None:
 @pytest.mark.db
 def test_a_trade_only_tdcc_can_have_its_rows_fixed_without_creating_terms(pg, tmp_path) -> None:
     import_trades(pg, tmp_path, daily_rows(B))
-    draft, trades = opened(pg, B)
+    opened = open_both(pg, B)
+    draft, trades = opened.draft, opened.trades
     trades.rows[0].values["金額"] = Decimal(90000)
 
-    receipt = write(pg, draft, CONFIG, trades=trades, user="operator1")
+    receipt = write(pg, opened, user="operator1")
 
     assert receipt.trade_correction_id is not None and receipt.correction_id is None and receipt.calc is None
     assert pg.execute("SELECT count(*) FROM workflow.product").fetchone()[0] == 0, "商品條件沒填，不新增"
@@ -351,16 +359,17 @@ def test_a_locked_product_stays_locked_and_recalculates_only_for_check_term_fiel
     )
     locked_at = pg.execute("SELECT locked_at FROM workflow.product").fetchone()[0]
     before = calculated_at(pg)
-    draft, trades = opened(pg)
+    opened = open_both(pg)
+    draft, trades = opened.draft, opened.trades
     assert draft.row.status == OrderReview.LOCKED
     trades.rows[0].values["募集"] = "Y"
 
-    receipt = write(pg, draft, CONFIG, trades=trades, user="operator1")
+    receipt = write(pg, opened, user="operator1")
 
     assert receipt.locked and receipt.calc is None and calculated_at(pg) == before, "募集不影響核對條件，不重算"
 
     trades.rows[1].values["金額"] = Decimal(70000)
-    receipt = write(pg, draft, CONFIG, trades=trades, user="operator1")
+    receipt = write(pg, opened, user="operator1")
 
     assert receipt.calc is not None and calculated_at(pg) > before
     assert allocation(pg) == [("台北", Decimal(100000)), ("台中", Decimal(70000))]
@@ -372,11 +381,12 @@ def test_a_locked_product_stays_locked_and_recalculates_only_for_check_term_fiel
 @pytest.mark.db
 def test_trade_problems_block_a_locked_product_too(pg, tmp_path) -> None:
     import_product(pg, tmp_path, locked=True)
-    draft, trades = opened(pg)
+    opened = open_both(pg)
+    trades = opened.trades
     trades.rows[1].values["分公司"] = None
 
     with pytest.raises(TermsError, match="沒有更正：交易明細第 2 列 分公司：必填"):
-        write(pg, draft, CONFIG, trades=trades, user="operator1")
+        write(pg, opened, user="operator1")
 
     assert records(pg) == [] and stored_trades(pg)[1] == (2, Decimal(50000), "台中", "N")
 
@@ -384,10 +394,11 @@ def test_trade_problems_block_a_locked_product_too(pg, tmp_path) -> None:
 @pytest.mark.db
 def test_an_unmatched_fc_name_is_saved_and_reported(pg, tmp_path) -> None:
     import_product(pg, tmp_path)
-    draft, trades = opened(pg)
+    opened = open_both(pg)
+    trades = opened.trades
     trades.rows[1].values["FC1"] = "Zed"
 
-    receipt = write(pg, draft, CONFIG, trades=trades, user="operator1")
+    receipt = write(pg, opened, user="operator1")
 
     assert receipt.trade_correction_id is not None and receipt.unmatched == ("Zed",)
 
@@ -403,9 +414,10 @@ def test_the_daily_import_shows_existing_once_the_database_matches_excel(pg, tmp
         {"募集": "Y", "TS/IIS 核對": "V", "核對TS/IIS人員": "Pat", "金額": 50000.5, "FC2": "Amy", "新加坡": "Y"}
     )
     assert [line.kind for line in import_trades(pg, tmp_path, later, "later.xlsx").lines] == [DIFFERENT]
-    draft, trades = opened(pg)
+    opened = open_both(pg)
+    trades = opened.trades
     typed = {"募集": "Y", "TS/IIS 核對": "V", "核對TS/IIS人員": "Pat", "金額": "50,000.50", "FC2": "Amy", "新加坡": "Y"}
     trades.rows[1].values.update({name: trade_value(name, text) for name, text in typed.items()})
-    write(pg, draft, CONFIG, trades=trades, user="operator1")
+    write(pg, opened, user="operator1")
 
     assert [line.kind for line in import_trades(pg, tmp_path, later, "again.xlsx").lines] == [UNCHANGED]

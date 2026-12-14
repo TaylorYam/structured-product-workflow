@@ -37,6 +37,7 @@ from sp_workflow.product_store import Stored, read_many
 from sp_workflow.product_terms import (
     Draft,
     Mode,
+    Opened,
     draft_from,
     drafts_from,
     locked,
@@ -675,25 +676,30 @@ def test_mail_draft_waits_for_the_issue_date(pg, tmp_path: Path) -> None:
 EDITING = (Mode.CORRECT, Mode.MAINTAIN)  # 資料庫已有這檔、打開來改
 
 
-def opened(pg, tmp_path, mode: Mode) -> Draft:
-    """依模式準備資料庫裡的 A，回傳作業人員打開（讀取）的這檔；草稿的 `mode` 就是要測的模式。"""
+def opened(pg, tmp_path, mode: Mode) -> Draft | Opened:
+    """依模式準備資料庫裡的 A，回傳作業人員打開（讀取）的這檔：起單資料是草稿，更正與人工維護是打開的這檔
+    （`Opened`）；草稿的 `mode` 就是要測的模式。"""
     if mode is Mode.CREATE:
         import_daily(write_daily(tmp_path / "d.xlsx", [trade(A, "Amy", "台北", 100000)], [price("AAA UW")]), pg)
-        draft = open_terms(pg, A)
+        found: Draft | Opened = open_terms(pg, A)
     else:
         write_batch(pg, drafts_from([order_row()], CONFIG, pg), CONFIG, user="tester")
         if mode is Mode.CORRECT:
             pg.execute("UPDATE workflow.product SET locked_at = now() WHERE tdcc = %s", (A,))
-        (draft,) = drafts_from([order_row()], CONFIG, pg) if mode is Mode.IMPORT else (open_terms(pg, A),)
-    assert draft.mode is mode
-    return draft
+        found = opened_again(pg, mode)
+    assert editing_draft(found).mode is mode
+    return found
 
 
-def save(pg, draft: Draft):
+def editing_draft(found: Draft | Opened) -> Draft:
+    return found if isinstance(found, Draft) else found.draft
+
+
+def save(pg, found: Draft | Opened):
     """起單資料整批匯入（這一檔的結果），更正與人工維護存一檔。"""
-    if draft.mode is Mode.IMPORT:
-        return write_batch(pg, [draft], CONFIG, user="tester").lines[0]
-    return write(pg, draft, CONFIG, user="tester")
+    if isinstance(found, Draft):
+        return write_batch(pg, [found], CONFIG, user="tester").lines[0]
+    return write(pg, found, user="tester")
 
 
 def column(pg, name: str):
@@ -718,10 +724,10 @@ def term_records(pg) -> list[tuple]:
 def test_issuer_and_denomination_stay_unless_importing(pg, tmp_path, mode, issuer, denomination) -> None:
     opened(pg, tmp_path, mode)
     pg.execute("UPDATE workflow.product SET issuer = 'Barclays Bank PLC', denomination = 5000 WHERE tdcc = %s", (A,))
-    draft = opened_again(pg, mode)
-    draft.values["Coupon p.a. (%)"] = Decimal(11)
+    found = opened_again(pg, mode)
+    editing_draft(found).values["Coupon p.a. (%)"] = Decimal(11)
 
-    save(pg, draft)
+    save(pg, found)
 
     assert (column(pg, "coupon_pct"), column(pg, "issuer"), column(pg, "denomination")) == (
         Decimal(11),
@@ -730,7 +736,7 @@ def test_issuer_and_denomination_stay_unless_importing(pg, tmp_path, mode, issue
     )
 
 
-def opened_again(pg, mode: Mode) -> Draft:
+def opened_again(pg, mode: Mode) -> Draft | Opened:
     if mode is Mode.IMPORT:
         (draft,) = drafts_from([order_row()], CONFIG, pg)
         return draft
@@ -742,10 +748,10 @@ def opened_again(pg, mode: Mode) -> Draft:
 def test_a_new_currency_takes_its_default_denomination(pg, tmp_path, mode) -> None:
     opened(pg, tmp_path, mode)
     pg.execute("UPDATE workflow.product SET denomination = 5000 WHERE tdcc = %s", (A,))
-    draft = opened_again(pg, mode)
-    draft.values["Currency"] = "JPY"
+    found = opened_again(pg, mode)
+    editing_draft(found).values["Currency"] = "JPY"
 
-    save(pg, draft)
+    save(pg, found)
 
     assert (column(pg, "currency"), column(pg, "denomination")) == ("JPY", Decimal(1000000))
 
@@ -753,10 +759,10 @@ def test_a_new_currency_takes_its_default_denomination(pg, tmp_path, mode) -> No
 @pytest.mark.db
 @pytest.mark.parametrize("mode", [Mode.IMPORT, *EDITING])
 def test_nothing_changed_writes_nothing(pg, tmp_path, mode) -> None:
-    draft = opened(pg, tmp_path, mode)
+    found = opened(pg, tmp_path, mode)
     import_id = column(pg, "order_import_id")
 
-    result = save(pg, draft)
+    result = save(pg, found)
 
     if mode is Mode.IMPORT:
         assert result.result == ImportResult.SAME
@@ -768,13 +774,14 @@ def test_nothing_changed_writes_nothing(pg, tmp_path, mode) -> None:
 @pytest.mark.db
 @pytest.mark.parametrize("mode", list(Mode))
 def test_every_write_leaves_a_record_with_the_previous_columns(pg, tmp_path, mode) -> None:
-    draft = opened(pg, tmp_path, mode)
+    found = opened(pg, tmp_path, mode)
+    draft = editing_draft(found)
     if mode is Mode.CREATE:
         draft.values.update({"Currency": "USD", "Coupon p.a. (%)": Decimal(11)})
     else:
         draft.values["Coupon p.a. (%)"] = Decimal(11)
 
-    result = save(pg, draft)
+    result = save(pg, found)
 
     if mode is Mode.IMPORT:
         assert result.result == ImportResult.OVERWRITTEN

@@ -59,7 +59,8 @@ def corrections(pg):
 def test_a_locked_product_opens_with_the_database_values(pg) -> None:
     import_locked(pg)
 
-    draft = open_terms(pg, A, CONFIG)
+    opened = open_terms(pg, A, CONFIG)
+    draft = opened.draft
 
     assert draft.tdcc == A and draft.issuer == "BARC"
     assert draft.values["Coupon p.a. (%)"] == Decimal("12.5")
@@ -80,7 +81,7 @@ def test_a_locked_product_opens_with_the_database_values(pg) -> None:
 def test_only_locked_products_are_opened_for_correction(pg, setup, mode) -> None:
     setup(pg)
 
-    assert open_terms(pg, A, CONFIG).mode is mode
+    assert open_terms(pg, A, CONFIG).draft.mode is mode
 
 
 # ---------- 寫入 ----------
@@ -94,11 +95,12 @@ def test_a_correction_updates_the_terms_keeps_the_lock_and_records_who_and_why(p
         " checked_by) VALUES (%s, '說明書', 'a.pdf', '通過', 'PASS', false, true, 'r.xlsx', 'checker')",
         (A,),
     )
-    draft = open_terms(pg, A, CONFIG)
+    opened = open_terms(pg, A, CONFIG)
+    draft = opened.draft
     draft.values["Coupon p.a. (%)"] = Decimal(11)
     draft.values["KO Type"] = "Period End"
 
-    receipt = write(pg, draft, CONFIG, reason="Order 抄錯", user="operator1")
+    receipt = write(pg, opened, reason="Order 抄錯", user="operator1")
 
     assert receipt.correction_id is not None
     assert receipt.changes == (("KO Type", "Daily Memory", "Period End"), ("Coupon p.a. (%)", Decimal("12.5"), 11))
@@ -119,10 +121,11 @@ def test_a_correction_updates_the_terms_keeps_the_lock_and_records_who_and_why(p
 
 def test_the_reason_is_optional(pg) -> None:
     import_locked(pg)
-    draft = open_terms(pg, A, CONFIG)
+    opened = open_terms(pg, A, CONFIG)
+    draft = opened.draft
     draft.values["Tenor (m)"] = 12
 
-    write(pg, draft, CONFIG, user="operator1")
+    write(pg, opened, user="operator1")
 
     assert corrections(pg)[0][2] is None
 
@@ -130,7 +133,7 @@ def test_the_reason_is_optional(pg) -> None:
 def test_nothing_changed_writes_nothing(pg) -> None:
     import_locked(pg)
 
-    receipt = write(pg, open_terms(pg, A, CONFIG), CONFIG, user="operator1")
+    receipt = write(pg, open_terms(pg, A, CONFIG), user="operator1")
 
     assert receipt.correction_id is None and receipt.changes == ()
     assert corrections(pg) == []
@@ -138,67 +141,60 @@ def test_nothing_changed_writes_nothing(pg) -> None:
 
 def test_problems_block_the_correction(pg) -> None:
     import_locked(pg)
-    draft = open_terms(pg, A, CONFIG)
+    opened = open_terms(pg, A, CONFIG)
+    draft = opened.draft
     draft.values["Maturity date"] = None
     draft.values["Coupon p.a. (%)"] = Decimal(11)
 
     with pytest.raises(TermsError, match="Maturity date：必填"):
-        write(pg, draft, CONFIG, user="operator1")
+        write(pg, opened, user="operator1")
 
     assert column(pg, "coupon_pct") == Decimal("12.5") and corrections(pg) == []
 
 
 def test_mistyped_fields_block_the_correction(pg) -> None:
     import_locked(pg)
-    draft = open_terms(pg, A, CONFIG)
+    opened = open_terms(pg, A, CONFIG)
+    draft = opened.draft
     draft.input_errors["Tenor (m)"] = "要填整數"
 
     with pytest.raises(TermsError, match="Tenor \\(m\\)：要填整數"):
-        write(pg, draft, CONFIG, user="operator1")
+        write(pg, opened, user="operator1")
 
 
 def test_the_issue_date_comes_from_the_ts_and_cannot_be_corrected(pg) -> None:
     import_locked(pg)
-    draft = open_terms(pg, A, CONFIG)
+    opened = open_terms(pg, A, CONFIG)
+    draft = opened.draft
     draft.values["Issue date"] = dt.date(2026, 10, 23)
 
     with pytest.raises(TermsError, match="Issue date：TS 回填"):
-        write(pg, draft, CONFIG, user="operator1")
-
-
-def test_a_product_changed_after_opening_must_be_reloaded(pg) -> None:
-    import_locked(pg)
-    draft = open_terms(pg, A, CONFIG)
-    draft.values["Coupon p.a. (%)"] = Decimal(11)
-    pg.execute("UPDATE workflow.product SET tenor_months = 12 WHERE tdcc = %s", (A,))  # 別人在這之間改過
-
-    with pytest.raises(TermsError, match="重讀這一檔"):
-        write(pg, draft, CONFIG, user="operator1")
-
-    assert column(pg, "coupon_pct") == Decimal("12.5")
+        write(pg, opened, user="operator1")
 
 
 def test_a_product_unlocked_after_opening_is_not_corrected(pg) -> None:
     import_locked(pg)
-    draft = open_terms(pg, A, CONFIG)
+    opened = open_terms(pg, A, CONFIG)
+    draft = opened.draft
     draft.values["Coupon p.a. (%)"] = Decimal(11)
     pg.execute("UPDATE workflow.product SET locked_at = NULL WHERE tdcc = %s", (A,))
 
     with pytest.raises(TermsError, match="還沒鎖住"):
-        write(pg, draft, CONFIG, user="operator1")
+        write(pg, opened, user="operator1")
 
 
 def test_a_new_currency_takes_its_default_denomination(pg) -> None:
     import_locked(pg)
     pg.execute("UPDATE workflow.product SET denomination = 2000 WHERE tdcc = %s", (A,))  # 放行時改成 TS 的值
     same = open_terms(pg, A, CONFIG)
-    same.values["Coupon p.a. (%)"] = Decimal(11)
-    write(pg, same, CONFIG, user="operator1")
+    same.draft.values["Coupon p.a. (%)"] = Decimal(11)
+    write(pg, same, user="operator1")
     assert column(pg, "denomination") == Decimal(2000), "幣別沒改時面額不動"
 
-    draft = open_terms(pg, A, CONFIG)
+    opened = open_terms(pg, A, CONFIG)
+    draft = opened.draft
     draft.values["Currency"] = "JPY"
-    receipt = write(pg, draft, CONFIG, user="operator1")
+    receipt = write(pg, opened, user="operator1")
 
     assert column(pg, "denomination") == Decimal(1000000)
     assert receipt.changes == (("Currency", "USD", "JPY"), ("單位面額", Decimal("2000.0000"), Decimal("1000000.0000")))
@@ -225,10 +221,11 @@ def insert_old_product(pg, tdcc: str, *, issuer: str = "Barclays", ko_freq: str 
 
 def test_an_old_inventory_product_is_corrected_without_recalculation(pg) -> None:
     insert_old_product(pg, B)
-    draft = open_terms(pg, B, CONFIG)
+    opened = open_terms(pg, B, CONFIG)
+    draft = opened.draft
     draft.values["Strike (%)"] = Decimal(75)
 
-    receipt = write(pg, draft, CONFIG, user="operator1")
+    receipt = write(pg, opened, user="operator1")
 
     assert receipt.calc is None and column(pg, "strike_pct", B) == Decimal(75)
     assert column(pg, "source", B) == "清單更新" and column(pg, "isin", B) == "XS0000000001"
@@ -241,10 +238,11 @@ def test_an_old_inventory_product_is_corrected_without_recalculation(pg) -> None
 def test_prices_are_recalculated_and_recorded(pg, tmp_path) -> None:
     import_with_prices(pg, tmp_path)
     before = prices(pg)
-    draft = open_terms(pg, A, CONFIG)
+    opened = open_terms(pg, A, CONFIG)
+    draft = opened.draft
     draft.values["Strike (%)"] = Decimal(75)
 
-    receipt = write(pg, draft, CONFIG, user="operator1")
+    receipt = write(pg, opened, user="operator1")
 
     assert receipt.calc is not None and receipt.calc.status == DONE
     assert [p[3] for p in prices(pg)] == [Decimal("75.3750"), Decimal("75.3750")]
@@ -258,10 +256,11 @@ def test_prices_are_recalculated_and_recorded(pg, tmp_path) -> None:
 
 def test_a_new_cross_check_difference_shows_on_the_correction(pg, tmp_path) -> None:
     import_with_prices(pg, tmp_path)
-    draft = open_terms(pg, A, CONFIG)
+    opened = open_terms(pg, A, CONFIG)
+    draft = opened.draft
     draft.values["Upfront / NotePrice (%)"] = Decimal(98)
 
-    receipt = write(pg, draft, CONFIG, user="operator1")
+    receipt = write(pg, opened, user="operator1")
 
     assert receipt.calc is not None and receipt.calc.status == TO_CONFIRM
     assert "UF" in receipt.calc.reason
@@ -281,10 +280,11 @@ def vwap_backfilled(pg, tmp_path, **changes):
 
 def test_vwap_prices_from_the_ts_are_kept_and_only_changed_percentages_recalculated(pg, tmp_path) -> None:
     vwap_backfilled(pg, tmp_path)
-    draft = open_terms(pg, A, CONFIG)
+    opened = open_terms(pg, A, CONFIG)
+    draft = opened.draft
     draft.values["Strike (%)"] = Decimal(75)
 
-    write(pg, draft, CONFIG, user="operator1")
+    write(pg, opened, user="operator1")
 
     assert prices(pg) == [
         (1, "AAA UW", Decimal(101), Decimal("75.7500"), Decimal(66), Decimal(101)),
@@ -294,12 +294,13 @@ def test_vwap_prices_from_the_ts_are_kept_and_only_changed_percentages_recalcula
 
 def test_vwap_prices_of_a_changed_underlying_are_blank(pg, tmp_path) -> None:
     vwap_backfilled(pg, tmp_path)
-    draft = open_terms(pg, A, CONFIG)
+    opened = open_terms(pg, A, CONFIG)
+    draft = opened.draft
     draft.values["BBG Code 2"] = "CCC UN"
     draft.values["Barrier Type"] = "NONE"
     draft.values["KI Barrier (%)"] = None
 
-    receipt = write(pg, draft, CONFIG, user="operator1")
+    receipt = write(pg, opened, user="operator1")
 
     assert prices(pg) == [
         (1, "AAA UW", Decimal(101), Decimal(81), None, Decimal(101)),
@@ -311,10 +312,11 @@ def test_vwap_prices_of_a_changed_underlying_are_blank(pg, tmp_path) -> None:
 
 def test_switching_to_vwap_does_not_keep_close_prices(pg, tmp_path) -> None:
     import_with_prices(pg, tmp_path)
-    draft = open_terms(pg, A, CONFIG)
+    opened = open_terms(pg, A, CONFIG)
+    draft = opened.draft
     draft.values["期初價格"] = "VWAP"
 
-    write(pg, draft, CONFIG, user="operator1")
+    write(pg, opened, user="operator1")
 
     assert [p[2:] for p in prices(pg)] == [(None, None, None, None)] * 2
 
@@ -323,22 +325,24 @@ def test_the_issuer_is_kept_even_when_its_mapping_is_gone(pg) -> None:
     insert_old_product(pg, "999199990001")  # 前三碼不在上手編號對照：用發行機構寫法反查
     insert_old_product(pg, "998199990001", issuer="已併購的上手")  # 寫法也查不到：上手不改，照樣可以更正
     for tdcc in ("999199990001", "998199990001"):
-        draft = open_terms(pg, tdcc, CONFIG)
+        opened = open_terms(pg, tdcc, CONFIG)
+        draft = opened.draft
         draft.values["Coupon p.a. (%)"] = Decimal(11)
 
-        write(pg, draft, CONFIG, user="operator1")
+        write(pg, opened, user="operator1")
 
-    assert open_terms(pg, "999199990001", CONFIG).issuer == "BARC"
+    assert open_terms(pg, "999199990001", CONFIG).draft.issuer == "BARC"
     assert column(pg, "issuer", "998199990001") == "已併購的上手"
     assert column(pg, "coupon_pct", "998199990001") == Decimal(11)
 
 
 def test_derived_codes_rewritten_without_an_edit_are_recorded(pg) -> None:
     insert_old_product(pg, B, ko_freq="P")  # 舊資料的代碼和 KO Type（Daily Memory）的換算不同
-    draft = open_terms(pg, B, CONFIG)
+    opened = open_terms(pg, B, CONFIG)
+    draft = opened.draft
     draft.values["Coupon p.a. (%)"] = Decimal(11)
 
-    receipt = write(pg, draft, CONFIG, user="operator1")
+    receipt = write(pg, opened, user="operator1")
 
     assert receipt.changes == (("Coupon p.a. (%)", Decimal("12.5"), 11), ("ko_freq", "P", "D"))
 
@@ -347,10 +351,11 @@ def test_fields_that_do_not_affect_the_check_terms_do_not_recalculate(pg, tmp_pa
     import_with_prices(pg, tmp_path)
     before = prices(pg)
     pg.execute("DELETE FROM workflow.daily_price")  # 之後股價檔不見了，也不會把原本的價格算掉
-    draft = open_terms(pg, A, CONFIG)
+    opened = open_terms(pg, A, CONFIG)
+    draft = opened.draft
     draft.values["Coupon p.a. (%)"] = Decimal(11)
 
-    receipt = write(pg, draft, CONFIG, user="operator1")
+    receipt = write(pg, opened, user="operator1")
 
     assert receipt.calc is None and receipt.changes == (("Coupon p.a. (%)", Decimal("12.5"), 11),)
     assert prices(pg) == before

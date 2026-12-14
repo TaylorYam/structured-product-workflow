@@ -9,8 +9,10 @@
 - `problems`：畫面標紅的問題 {欄位: 問題}；擋寫入的是同一套（人工維護空著的必填欄只標紅、不擋）。
 - `write_batch`：起單資料整批匯入（`BatchReceipt`），整次一個 transaction，每次與每檔都在 `workflow.order_import`
   留紀錄；重算核對條件、重讀資料庫的值由呼叫端另外做（ADR 0012）。
-- `write`：更正與人工維護存一檔（`Receipt`），自己一個 transaction；這檔的交易明細（`trade_rows`，#116、ADR 0018）
-  一起存，商品條件、交易明細各在 `workflow.term_correction`、`workflow.trade_row_correction` 留紀錄。
+- `open_stored`／`Opened`：人工維護打開的一檔，也是存檔、人工核對完成、更正比價日三種寫入共用的憑證（#727）：
+  帶著打開時資料庫的這檔，「打開之後改過了」只在 `Opened.stale` 判斷；這檔可以做什麼、表單預填也問它。
+- `write`：更正與人工維護存打開的一檔（`Opened` → `Receipt`），自己一個 transaction；這檔的交易明細（`trade_rows`，
+  #116、ADR 0018）一起存，商品條件、交易明細各在 `workflow.term_correction`、`workflow.trade_row_correction` 留紀錄。
 - `backfill`／`lock_checked`：核對寫回寫一格並記 `workflow.backfill_log`（`log_backfill`）、核對通過鎖住這檔。
 - `create_backfilled`：回補既有的 FCN 以外商品（#303，`product_backfill`）建立一檔鎖住的商品條件，來源「歷史回補」。
 - `missing_products`：人工維護「檢查」列出的商品。設定 `ImportConfig`／`load_import_config` 在 `import_config`（#493）。
@@ -48,7 +50,7 @@ from fcn_checker.backfill_values import (
 from fcn_checker.fields import NON_CALL_FIELD
 from fcn_checker.products import PRODUCT_RULES, SUPPORTED_PRODUCTS, product_name
 from sp_workflow import import_run
-from sp_workflow.check_terms import CalcLine, recalculate, recalculate_corrected
+from sp_workflow.check_terms import CalcLine, is_vwap, recalculate, recalculate_corrected
 from sp_workflow.database import OperatorError, require_in_transaction
 from sp_workflow.import_config import ImportConfig
 from sp_workflow.order_terms import TDCC_FIELD, OrderRow, describe, unknown_issuer
@@ -298,6 +300,20 @@ def drafts_from(rows: Sequence[OrderRow], config: ImportConfig, conn: psycopg.Co
     ]
 
 
+def open_stored(
+    tdcc: str,
+    stored: Stored | None,
+    config: ImportConfig,
+    *,
+    trades: TradeRowsDraft | None = None,
+    trade_product: str | None = None,
+) -> Opened:
+    """人工維護打開一檔（`draft_from(tdcc, …)`）：`stored` 是 `read` 讀到的這檔（沒有商品條件時 None），`trades` 是
+    `trade_rows.load_trade_rows` 讀到的交易明細（不改交易明細時 None）。兩邊都沒有這檔時擋下是呼叫端的事
+    （`window_actions.open_product`）。"""
+    return Opened(draft_from(tdcc, stored, config, trade_product=trade_product), config, trades, stored)
+
+
 def _maintenance_draft(tdcc: str, stored: Stored | None, config: ImportConfig, trade_product: str | None) -> Draft:
     if stored is not None:
         fields = stored.fields
@@ -307,6 +323,116 @@ def _maintenance_draft(tdcc: str, stored: Stored | None, config: ImportConfig, t
     values: dict[str, object] = {**dict.fromkeys(FIELDS), "Product": trade_product}
     row = OrderRow(tdcc, OrderReview.TRADES_ONLY, config.issuer_prefixes.get(tdcc[:3], ""), dict(values))
     return Draft(row, dict(values), _default_participation(dict(values)), dict(values), database_checked=True)
+
+
+# ---------- 人工維護打開的一檔（#727） ----------
+
+
+@dataclass
+class Opened:
+    """人工維護打開的一檔（#115），也是三種寫入共用的憑證：存檔（`write`）、人工核對完成（`manual_check.confirm`，#527）、
+    更正比價日（`manual_check.correct_autocall`，#650）都收它。
+
+    帶著打開時資料庫的這檔（`stored`：商品條件、比價日；交易明細打開時的值在 `trades` 每一列的 `stored`）：
+    - 「打開之後資料庫改過了」只在 `stale` 判斷，三種寫入鎖住這檔之後都問它（訊息照舊，ADR 0014、0017、0018、0032）。
+    - 這檔現在可以做什麼：`can_check`（人工核對完成）、`can_correct_autocall`（更正比價日）。
+    - 表單預填：`isin`、`autocall`（照期別）、`vwap`（要輸入進場價的標的，同人工核對的檢查）。
+    存檔後 `write` 把它換成資料庫存的值（`reopen`），同一檔可以接著改、再存；人工核對、更正比價日寫入後由畫面重新打開。
+    """
+
+    draft: Draft
+    config: ImportConfig  # 打開時讀的設定；之後按「檢查」換成新讀的，寫入和畫面標紅用同一份
+    trades: TradeRowsDraft | None = None
+    stored: Stored | None = None  # 打開時（存檔後是存檔後）資料庫的這檔；還沒有商品條件時 None
+
+    @property
+    def tdcc(self) -> str:
+        return self.draft.tdcc
+
+    @property
+    def review(self) -> OrderReview:
+        """打開時這檔的狀態：已鎖住、未鎖住、只有交易明細（`Draft.review`）。"""
+        return self.draft.review
+
+    @property
+    def can_check(self) -> bool:
+        """可以人工核對完成（#527）：還沒鎖住的商品；只有交易明細的要先存成商品條件。"""
+        return self.review == OrderReview.UNLOCKED
+
+    @property
+    def can_correct_autocall(self) -> bool:
+        """可以更正比價日（#650）：已鎖住的商品；還沒鎖住的比價日由核對或人工核對完成寫入。"""
+        return self.review == OrderReview.LOCKED
+
+    @property
+    def isin(self) -> str:
+        """打開時資料庫的 ISIN（人工核對完成帶出）；沒有時空字串。"""
+        return (None if self.stored is None else self.stored.isin) or ""
+
+    @property
+    def autocall(self) -> tuple[dt.date | None, ...]:
+        """打開時資料庫的比價日，照期別（`by_period`）；沒有時空的。"""
+        return () if self.stored is None else tuple(by_period(self.stored.autocall or {}))
+
+    @property
+    def vwap(self) -> tuple[tuple[int, str], ...]:
+        """人工核對要輸入進場價的標的（序號, 代碼）：同人工核對的檢查（`needs_initial`）。"""
+        return () if self.stored is None else needs_initial(self.stored)
+
+    def stale(
+        self,
+        now: Stored | None,
+        *,
+        dates: bool = False,
+        rows: Mapping[int, Mapping[str, object]] | None = None,
+        again: str = "",
+    ) -> str:
+        """打開之後資料庫裡這檔改過了：給作業人員看的原因（請再按一次「打開」重讀）；沒改過時空字串。
+
+        `now` 是寫入時鎖住讀到的這檔，比商品條件（改過時原因接 `again`，更正是「後再更正」）；None 是還沒有商品條件
+        （只有交易明細的新建），不比。`dates` 時再比比價日（更正比價日）。`rows` 是存檔時鎖住讀到的交易明細列
+        （`trade_rows.read_rows`），和打開時的列比：多了、少了列或值改過。
+        """
+        if now is not None:
+            seen = {} if self.stored is None else self.stored.fields
+            if any(not same_value(now.fields[name], seen.get(name)) for name in now.fields):
+                return _changed_after_opening("條件") + again
+            if dates and tuple(by_period(now.autocall or {})) != self.autocall:
+                return _changed_after_opening("比價日")
+        if rows is not None and self.trades is not None:
+            if rows != {row.seq: row.stored for row in self.trades.rows}:
+                return _changed_after_opening("交易明細")
+        return ""
+
+    def reopen(self, saved: Stored | None, rows: Mapping[int, Mapping[str, object]] | None) -> None:
+        """存檔後當成重新打開：畫面與打開時的值都換成資料庫存的值（百分比存成小數 6 位），同一檔接著改、再存時才不會
+        誤判成打開之後有別人改過。`saved` 是 None 時（只改了交易明細、還沒有商品條件）商品條件不動；只有交易明細的
+        新建了商品條件後是未鎖住。"""
+        if saved is not None:
+            draft = self.draft
+            draft.values, draft.original, draft.stored = dict(saved.fields), dict(saved.fields), dict(saved.fields)
+            if draft.mode is not Mode.CORRECT:
+                draft.row = replace(draft.row, status=OrderReview.UNLOCKED)
+            self.stored = saved
+        if self.trades is not None and rows is not None:
+            self.trades.reopen(rows)
+
+
+def _changed_after_opening(what: str) -> str:
+    return f"資料庫裡這檔的{what}在打開之後改過了，{REOPEN}"
+
+
+def by_period(autocall: Mapping[int, dt.date | None]) -> list[dt.date | None]:
+    """資料庫的比價日（格 → 日期）→ 照期別的輸入（第 n 個是比價日_n，空白的期別 None），到最後一個有填的格為止。"""
+    last = max((slot for slot, day in autocall.items() if day is not None), default=0)
+    return [autocall.get(slot) for slot in range(1, last + 1)]
+
+
+def needs_initial(stored: Stored) -> tuple[tuple[int, str], ...]:
+    """期初定價是 VWAP 時人工核對要輸入進場價的標的（序號, 代碼）；不是 VWAP 時空的（價格由核對條件算好了）。"""
+    if not is_vwap(stored.columns["initial_pricing"]):
+        return ()
+    return tuple((p.seq, p.code) for p in stored.prices)
 
 
 def _default_participation(values: dict[str, object]) -> dict[str, object]:
@@ -571,7 +697,8 @@ def _import_one(conn: psycopg.Connection, draft: Draft, config: ImportConfig, im
     `draft.values` 補上匯入時保留的資料庫值（畫面跟資料庫一致）。承作金額以交易明細為準，不寫 `order_amount`（#97）。
     """
     tdcc = draft.tdcc
-    stored, reason = _guard(conn, draft, None, Mode.IMPORT)  # 匯入當下重新看一次，不用畫面打開時的狀態
+    stored = read(conn, tdcc, lock=True)  # 匯入當下重新看一次，不用畫面打開時的狀態
+    reason = _import_refused(draft, stored)
     previous = None if stored is None else stored.columns
     if reason:
         result = ImportResult.LOCKED if locked(stored) else ImportResult.SKIPPED
@@ -640,33 +767,27 @@ def _keep_database_values(draft: Draft, stored: Stored | None) -> dict[str, obje
 # ---------- 更正與人工維護 ----------
 
 
-def write(
-    conn: psycopg.Connection,
-    draft: Draft,
-    config: ImportConfig,
-    *,
-    trades: TradeRowsDraft | None = None,
-    reason: str = "",
-    user: str | None = None,
-) -> Receipt:
-    """更正（已鎖住，`Mode.CORRECT`）或人工維護（`Mode.MAINTAIN`／`Mode.CREATE`）存一檔；整次在同一個 transaction 裡。
+def write(conn: psycopg.Connection, opened: Opened, *, reason: str = "", user: str | None = None) -> Receipt:
+    """更正（已鎖住，`Mode.CORRECT`）或人工維護（`Mode.MAINTAIN`／`Mode.CREATE`）存打開的一檔（`Opened`）；
+    整次在同一個 transaction 裡。設定用 `Opened.config`（和畫面標紅同一份）。
 
     更正：維持鎖住、核對結果不動，有核對條件的重算價格；照起單資料匯入的規則檢查，上手、發行日不改。人工維護：
     必填欄可以空白（格式錯的擋），寫入後重算核對條件；只有交易明細的新建商品條件（來源「人工維護」）。單位面額只有
-    幣別改了時換成新幣別的預設值。`trades` 是這檔的交易明細（#116）：改了的格子一起寫入，在
+    幣別改了時換成新幣別的預設值。`Opened.trades` 是這檔的交易明細（#116）：改了的格子一起寫入，在
     `workflow.trade_row_correction` 另外留一筆；更正時改到核對條件會用到的欄（分公司配置、交叉比對）條件沒改也重算。
     商品條件改了在 `workflow.term_correction` 留一筆，這檔已出場時結果另外寫出存續事件（`Receipt.exited`，#169）。
-    沒改任何欄時不寫入；打開之後這檔被改過、鎖住狀態不對、
-    建立了商品條件或交易明細沒了，丟 `TermsError`、不寫入。寫入後 `draft`、`trades` 換成資料庫存的值（同重新打開）。
+    沒改任何欄時不寫入；打開之後這檔被改過（`Opened.stale`）、鎖住狀態不對、
+    建立了商品條件或交易明細沒了，丟 `TermsError`、不寫入。寫入後 `opened` 換成資料庫存的值（`Opened.reopen`，同重新打開）。
     起單資料的草稿整批匯入，用 `write_batch`。
     """
+    draft, trades, config = opened.draft, opened.trades, opened.config
     mode = draft.mode
     if mode is Mode.IMPORT:
         raise ValueError("起單資料的草稿用 write_batch 整批匯入")
     tdcc, values = draft.tdcc, draft.values
     locked_product = mode is Mode.CORRECT  # 已鎖住的商品：存檔照更正（ADR 0014）
     with conn.transaction():
-        stored, refused = _guard(conn, draft, trades, mode)
+        stored, refused = _guard(conn, opened, mode)
         if refused:
             raise TermsError(f"{tdcc}：{refused}")
         found = _blocking(draft, config, mode)
@@ -708,14 +829,7 @@ def write(
             )
         saved = read(conn, tdcc) if exists else None
         saved_trades = None if trades is None else read_rows(conn, tdcc)
-    if saved is not None:
-        # 存檔後當成重新打開：畫面與打開時的值都換成資料庫存的值（百分比存成小數 6 位），
-        # 同一檔接著改、再存時才不會誤判成打開之後有別人改過
-        draft.values, draft.original, draft.stored = dict(saved.fields), dict(saved.fields), dict(saved.fields)
-        if not locked_product:
-            draft.row = replace(draft.row, status=OrderReview.UNLOCKED)
-    if trades is not None and saved_trades is not None:
-        trades.reopen(saved_trades)
+    opened.reopen(saved, saved_trades)  # 存檔後當成重新打開
     return Receipt(
         tdcc,
         correction_id,
@@ -743,49 +857,43 @@ def exited_event(conn: psycopg.Connection, tdcc: str) -> str:
     return " ".join(str(p) for p in (latest.event, latest.underlying, when) if p)
 
 
-def _guard(
-    conn: psycopg.Connection, draft: Draft, trades: TradeRowsDraft | None, mode: Mode
-) -> tuple[Stored | None, str]:
-    """鎖住這檔的商品條件與交易明細列，回傳 (現況, 不能寫入的原因)；原因是空字串就可以寫。
+def _guard(conn: psycopg.Connection, opened: Opened, mode: Mode) -> tuple[Stored | None, str]:
+    """更正與人工維護：鎖住這檔的商品條件與交易明細列，回傳 (現況, 不能寫入的原因)；原因是空字串就可以寫。
 
-    起單資料匯入：已鎖住的不寫；讀取時沒連資料庫的不覆蓋。更正與人工維護：鎖住狀態和打開時不同、
-    打開之後商品條件或交易明細被改過、只有交易明細的已經建了商品條件或交易明細沒了，都不寫。
+    鎖住狀態和打開時不同、只有交易明細的已經建了商品條件或交易明細沒了、打開之後商品條件或交易明細被改過
+    （`Opened.stale`），都不寫。
     """
-    stored = read(conn, draft.tdcc, lock=True)
-    reason = _stale(conn, draft, stored, mode)
-    if not reason and trades is not None:
-        opened = {row.seq: row.stored for row in trades.rows}
-        if read_rows(conn, trades.tdcc, lock=True) != opened:
-            reason = f"資料庫裡這檔的交易明細在打開之後改過了，{REOPEN}"
-    return stored, reason
+    stored = read(conn, opened.tdcc, lock=True)
+    reason = _state_problem(conn, opened.tdcc, stored, mode)
+    if reason:
+        return stored, reason
+    trades = opened.trades
+    rows = None if trades is None else read_rows(conn, trades.tdcc, lock=True)
+    return stored, opened.stale(stored, rows=rows, again="後再更正" if mode is Mode.CORRECT else "")
 
 
-def _stale(conn: psycopg.Connection, draft: Draft, stored: Stored | None, mode: Mode) -> str:
-    if mode is Mode.IMPORT:
-        if locked(stored):
-            assert stored is not None
-            return stored.locked_reason
-        if stored is not None and not draft.database_checked:
-            return "讀取時沒有連上資料庫，看不到資料庫裡這檔的值；請重新讀取後再確認"
-        return ""
+def _state_problem(conn: psycopg.Connection, tdcc: str, stored: Stored | None, mode: Mode) -> str:
+    """更正與人工維護：資料庫裡這檔現在的狀態不能照打開時的規則寫入的原因；可以時空字串。"""
     if mode is Mode.CREATE:
         if stored is not None:
             return _ALREADY_CREATED
-        return "" if _has_trade_rows(conn, draft.tdcc) else "交易明細已經沒有這檔，不能新增商品條件"
-    if stored is None and mode is Mode.MAINTAIN:
-        return f"資料庫已經沒有這檔商品，{REOPEN}"
-    if mode is Mode.CORRECT:
-        if stored is None:
-            return "資料庫沒有這檔商品"
-        if not locked(stored):
-            return f"還沒鎖住（還沒核對通過），不用更正；{REOPEN}"
-    assert stored is not None
+        return "" if _has_trade_rows(conn, tdcc) else "交易明細已經沒有這檔，不能新增商品條件"
+    if stored is None:
+        return f"資料庫已經沒有這檔商品，{REOPEN}" if mode is Mode.MAINTAIN else "資料庫沒有這檔商品"
+    if mode is Mode.CORRECT and not locked(stored):
+        return f"還沒鎖住（還沒核對通過），不用更正；{REOPEN}"
     if mode is Mode.MAINTAIN and locked(stored):
         return f"打開之後已經鎖住了（核對通過），{REOPEN}"
-    seen = draft.stored or {}
-    if any(not same_value(stored.fields[name], seen.get(name)) for name in stored.fields):
-        again = "後再更正" if mode is Mode.CORRECT else ""
-        return f"資料庫裡這檔的條件在打開之後改過了，{REOPEN}{again}"
+    return ""
+
+
+def _import_refused(draft: Draft, stored: Stored | None) -> str:
+    """起單資料匯入不寫這檔的原因：已鎖住的不寫；讀取時沒連資料庫的不覆蓋。可以寫時空字串。"""
+    if locked(stored):
+        assert stored is not None
+        return stored.locked_reason
+    if stored is not None and not draft.database_checked:
+        return "讀取時沒有連上資料庫，看不到資料庫裡這檔的值；請重新讀取後再確認"
     return ""
 
 

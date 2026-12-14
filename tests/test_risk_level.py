@@ -634,10 +634,10 @@ def test_maintenance_edits_to_underlyings_recalculate_the_risk_level(pg, tmp_pat
     import_prices(pg, tmp_path, OCT_15, [vol_price("AAA UW", 20), vol_price("BBB UN", 40), vol_price("CCC UN", 90)])
     import_order(pg)
     recalculate(pg, CONFIG)
-    draft = open_terms(pg, A)
-    draft.values["BBG Code 3"] = "CCC UN"
+    opened = open_terms(pg, A)
+    opened.draft.values["BBG Code 3"] = "CCC UN"
 
-    receipt = write(pg, draft, CONFIG, user="operator1")
+    receipt = write(pg, opened, user="operator1")
 
     assert receipt.calc is not None and receipt.calc.risk is not None
     # 平均 50（4 分）、3 檔（3 分）：2 + 0.2 + 1.4 + 0.26 = 3.86 → RR4
