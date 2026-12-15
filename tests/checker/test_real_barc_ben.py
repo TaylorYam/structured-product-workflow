@@ -5,27 +5,21 @@
 其他上手的 BEN 樣本都不會被 Barclays BEN 範本認領；BARC 其他商品家族的樣本由 `test_real_samples.py` 等既有測試涵蓋。
 """
 
-import fitz
 import pytest
 
-from fcn_checker.extraction import extract_lines
 from fcn_checker.issuers import BARC_BEN, detect, detect_iis
 from fcn_checker.parsers import barc_ben
+from harness import pdf_lines
 from real_data import BEN, requires
 
 pytestmark = [pytest.mark.real_samples, requires(BEN / "029*_TS.pdf")]
-
-
-def _lines(path):
-    with fitz.open(path) as doc:
-        return extract_lines(doc)
 
 
 def test_barclays_ben_samples_are_recognised_and_go_to_manual_review():
     paths = sorted(BEN.glob("029*.pdf"))
     assert {p.stem.endswith("_IIS") for p in paths} == {False, True}
     for path in paths:
-        got, result = (detect_iis if path.stem.endswith("_IIS") else detect)(_lines(path))
+        got, result = (detect_iis if path.stem.endswith("_IIS") else detect)(pdf_lines(path))
         assert got is None and result.reason_code == "template_unsupported", (path.stem[-3:], result.message)
         assert result.message.startswith(barc_ben.DETECT_ONLY)
 
@@ -35,5 +29,5 @@ def test_other_issuers_ben_samples_are_not_claimed():
     assert others
     for path in others:
         detector = BARC_BEN.iis.detect if path.stem.endswith("_IIS") else BARC_BEN.detect
-        d = detector(_lines(path))
+        d = detector(pdf_lines(path))
         assert not (d.matched or d.unsupported or d.claimed), path.stem[-3:]

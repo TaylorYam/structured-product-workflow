@@ -10,13 +10,11 @@ docs/checker/rules/natixis-dacn-check-rules.md §5）：7 份說明書與 7 份�
 from collections import Counter
 from decimal import ROUND_HALF_UP, Decimal
 
-import fitz
 import pytest
 
-from fcn_checker.extraction import extract_lines
-from fcn_checker.issuers import NATIXIS, NATIXIS_DACN, detect, detect_iis
-from fcn_checker.schema import CheckStatus as S
+from fcn_checker.issuers import NATIXIS, NATIXIS_DACN
 from fcn_checker.schema import FieldStatus
+from harness import read_samples
 from real_data import DACN, requires
 
 pytestmark = [pytest.mark.real_samples, requires(DACN / "328*_TS.pdf")]
@@ -24,24 +22,10 @@ READ = (FieldStatus.PRESENT, FieldStatus.NOT_APPLICABLE)
 NO_KI = {"ki_day_rule", "ki_def_pct"}  # 無 KI 的說明書沒有觸及事件判定日與界限價格定義（同 Natixis FCN）
 
 
-def _lines(path):
-    with fitz.open(path) as doc:
-        return extract_lines(doc)
-
-
 @pytest.fixture(scope="module")
 def documents():
     """每份樣本：（商品代號, 是否投資人須知, 辨識到的上手, 辨識結果, 讀出結果或 None）。"""
-    out = []
-    for path in sorted(DACN.glob("328*.pdf")):
-        iis = path.stem.endswith("_IIS")
-        lines = _lines(path)
-        issuer, result = (detect_iis if iis else detect)(lines)
-        sheet = None
-        if issuer is NATIXIS_DACN and result.status == S.PASS:
-            sheet = (NATIXIS_DACN.iis.read if iis else NATIXIS_DACN.read)(lines)
-        out.append((path.stem[:12], iis, issuer, result, sheet))
-    return out
+    return [(d.code, d.iis, d.template, d.result, d.sheet) for d in read_samples(DACN, "328", NATIXIS_DACN)]
 
 
 def test_samples_are_current_natixis_dacn(documents):

@@ -12,17 +12,15 @@
 import datetime as dt
 from collections import Counter
 
-import fitz
 import openpyxl
 import pytest
 
-from fcn_checker.extraction import extract_lines
 from fcn_checker.issuers import SG, detect, detect_iis
 from fcn_checker.panel_workflow import PanelSession
 from fcn_checker.schema import CheckStatus as S
 from fcn_checker.standard_fields import Occurrence
 from fcn_checker.text import squash
-from harness import REVIEW_STANDARD, ROOT, STANDARD, check_all, registry_of
+from harness import REVIEW_STANDARD, ROOT, STANDARD, check_all, pdf_lines, registry_of
 from real_data import CHECK_FORMAT, TERM_SHEETS, pdfs, rated_check_format, requires
 
 pytestmark = [
@@ -128,20 +126,12 @@ def test_term_sheets_that_pass_are_filled_with_their_investor_sheets(tmp_path, i
     filled = {str(r[head["TDCC Code"]]): r for r in rows[2:] if str(r[head["TDCC Code"]]).startswith("037")}
     assert set(filled) == {ts.term_sheet.name[:12] for ts in passed}
     for code, row in filled.items():
-        sheet = SG.iis.read(_lines(next(p for p in pdfs(f"{code}_IIS.pdf"))))
+        sheet = SG.iis.read(pdf_lines(next(p for p in pdfs(f"{code}_IIS.pdf"))))
         assert row[head["TS/IIS完成檢核"]] == "V"
         assert row[head["ISIN Code"]] == sheet.f("isin").value  # 回填的 ISIN 也等於投資人須知
         assert row[head["發行日"]].date() == sheet.f("issue_date").value
     errors = {r[1] for r in wb["錯誤清單"].iter_rows(min_row=2, values_only=True) if str(r[1]).startswith("037")}
     assert len(errors) == 4  # 舊範本與 2025 年那 2 檔的說明書與投資人須知（一條錯訊一列，依 PDF 檔名算）
-
-
-def _lines(path):
-    doc = fitz.open(path)
-    try:
-        return extract_lines(doc)
-    finally:
-        doc.close()
 
 
 SAME_AS_TERM_SHEET = (  # 投資人須知欄位 → 同商品說明書欄位（探勘結論：6 份全部相同）
@@ -172,7 +162,7 @@ def test_every_iis_field_is_read_and_matches_the_term_sheet():
     assert len(pairs) == 6
     forbidden, warnings = [], []
     for iis_pdf, ts_pdf in pairs:
-        sheet, ts = SG.iis.read(_lines(iis_pdf)), SG.read(_lines(ts_pdf))
+        sheet, ts = SG.iis.read(pdf_lines(iis_pdf)), SG.read(pdf_lines(ts_pdf))
         for name in sheet.provided:
             f = sheet.f(name)
             assert f.ok, (iis_pdf.name, name, f.note)
@@ -208,7 +198,7 @@ def test_no_other_sample_is_detected_as_an_sg_investor_sheet():
     others = [p for p in pdfs() if p.name not in sg_iis]
     assert len(others) > 40
     for path in others:
-        issuer, _ = detect_iis(_lines(path), registry_of(SG))
+        issuer, _ = detect_iis(pdf_lines(path), registry_of(SG))
         assert issuer is None, path.name
 
 
@@ -219,5 +209,5 @@ def test_no_other_sample_is_detected_as_an_sg_term_sheet(items):
     others = [p for p in pdfs() if p.name not in sg]
     assert len(others) > 40
     for path in others:
-        issuer, _ = detect(_lines(path), registry_of(SG))
+        issuer, _ = detect(pdf_lines(path), registry_of(SG))
         assert issuer is None, path.name

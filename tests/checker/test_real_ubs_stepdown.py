@@ -11,37 +11,22 @@ KO%（half-up 4 位）；每日型比價日每一期都列。投資人須知由 
 from collections import Counter
 from decimal import ROUND_HALF_UP, Decimal
 
-import fitz
 import pytest
 
-from fcn_checker.extraction import extract_lines
-from fcn_checker.issuers import UBS, UBS_DACN, UBS_STEPDOWN, detect, detect_iis
+from fcn_checker.issuers import UBS, UBS_DACN, UBS_STEPDOWN
 from fcn_checker.parsers import ubs_stepdown
 from fcn_checker.schema import CheckStatus as S
+from harness import read_samples
 from real_data import STEPDOWN, requires
 
 pytestmark = [pytest.mark.real_samples, requires(STEPDOWN / "092*_TS.pdf")]
 Q4 = Decimal("0.0001")
 
 
-def _lines(path):
-    with fitz.open(path) as doc:
-        return extract_lines(doc)
-
-
 @pytest.fixture(scope="module")
 def documents():
     """每份樣本：（是否投資人須知, 原始行, 辨識到的範本, 辨識結果, 讀出結果或 None）。"""
-    out = []
-    for path in sorted(STEPDOWN.glob("092*.pdf")):
-        iis = path.stem.endswith("_IIS")
-        lines = _lines(path)
-        template, result = (detect_iis if iis else detect)(lines)
-        sheet = None
-        if template is not None and result.status == S.PASS:
-            sheet = (template.iis.read if iis else template.read)(lines)
-        out.append((iis, lines, template, result, sheet))
-    return out
+    return [(d.iis, d.lines, d.template, d.result, d.sheet) for d in read_samples(STEPDOWN, "092")]
 
 
 def test_term_sheets_stay_in_the_stepdown_template(documents):

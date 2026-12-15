@@ -10,37 +10,21 @@ BEN 或 DACN。都是美元、12 個月、3 檔、每期觀察記憶式、Non-Ca
 from collections import Counter
 from decimal import Decimal
 
-import fitz
 import pytest
 
-from fcn_checker.extraction import extract_lines
-from fcn_checker.issuers import SG_SNOWBALL, detect, detect_iis
-from fcn_checker.schema import CheckStatus as S
+from fcn_checker.issuers import SG_SNOWBALL
 from fcn_checker.schema import FieldStatus
+from harness import read_samples
 from real_data import SNOWBALL, requires
 
 pytestmark = [pytest.mark.real_samples, requires(SNOWBALL / "037*_TS.pdf")]
 READ = (FieldStatus.PRESENT, FieldStatus.NOT_APPLICABLE)
 
 
-def _lines(path):
-    with fitz.open(path) as doc:
-        return extract_lines(doc)
-
-
 @pytest.fixture(scope="module")
 def documents():
     """每份樣本：（商品代號, 是否投資人須知, 辨識到的上手範本, 辨識結果, 讀出結果或 None）。"""
-    out = []
-    for path in sorted(SNOWBALL.glob("037*.pdf")):
-        iis = path.stem.endswith("_IIS")
-        lines = _lines(path)
-        template, result = (detect_iis if iis else detect)(lines)
-        sheet = None
-        if template is SG_SNOWBALL and result.status == S.PASS:
-            sheet = (SG_SNOWBALL.iis.read if iis else SG_SNOWBALL.read)(lines)
-        out.append((path.stem[:12], iis, template, result, sheet))
-    return out
+    return [(d.code, d.iis, d.template, d.result, d.sheet) for d in read_samples(SNOWBALL, "037", SG_SNOWBALL)]
 
 
 def test_samples_are_current_sg_snowball(documents):

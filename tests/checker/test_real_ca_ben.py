@@ -8,38 +8,23 @@ ca-zh-ben-iis.md §5）：5 份說明書是現行版 2、KO 價欄版與早期�
 
 from collections import Counter
 
-import fitz
 import pytest
 
-from fcn_checker.extraction import extract_lines
-from fcn_checker.issuers import CA_BEN, detect, detect_iis
+from fcn_checker.issuers import CA_BEN
 from fcn_checker.parsers import ca_ben
 from fcn_checker.schema import CheckStatus as S
 from fcn_checker.schema import FieldStatus
+from harness import read_samples
 from real_data import BEN, requires
 
 pytestmark = [pytest.mark.real_samples, requires(BEN / "086*_TS.pdf")]
 READ = (FieldStatus.PRESENT, FieldStatus.NOT_APPLICABLE)
 
 
-def _lines(path):
-    with fitz.open(path) as doc:
-        return extract_lines(doc)
-
-
 @pytest.fixture(scope="module")
 def documents():
     """每份樣本：（是否投資人須知, 辨識到的上手, 辨識結果, 讀出結果或 None）。"""
-    out = []
-    for path in sorted(BEN.glob("086*.pdf")):
-        iis = path.stem.endswith("_IIS")
-        lines = _lines(path)
-        issuer, result = (detect_iis if iis else detect)(lines)
-        sheet = None
-        if issuer is CA_BEN and result.status == S.PASS:
-            sheet = (CA_BEN.iis.read if iis else CA_BEN.read)(lines)
-        out.append((iis, issuer, result, sheet))
-    return out
+    return [(d.iis, d.template, d.result, d.sheet) for d in read_samples(BEN, "086", CA_BEN)]
 
 
 def _kind(result) -> str:

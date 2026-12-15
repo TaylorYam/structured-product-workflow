@@ -11,38 +11,23 @@
 from collections import Counter
 from decimal import ROUND_HALF_UP, Decimal
 
-import fitz
 import pytest
 
-from fcn_checker.extraction import extract_lines
-from fcn_checker.issuers import NATIXIS_STEPDOWN, detect, detect_iis
+from fcn_checker.issuers import NATIXIS_STEPDOWN
 from fcn_checker.parsers.natixis_iis import KO_DEF_INITIAL
 from fcn_checker.schema import CheckStatus as S
 from fcn_checker.schema import FieldStatus
+from harness import read_samples
 from real_data import STEPDOWN, requires
 
 pytestmark = [pytest.mark.real_samples, requires(STEPDOWN / "328*_TS.pdf")]
 Q4 = Decimal("0.0001")
 
 
-def _lines(path):
-    with fitz.open(path) as doc:
-        return extract_lines(doc)
-
-
 @pytest.fixture(scope="module")
 def documents():
     """每份樣本：（是否投資人須知, 辨識到的範本, 辨識結果, 讀出結果或 None, 抽出的文字行）。"""
-    out = []
-    for path in sorted(STEPDOWN.glob("328*.pdf")):
-        iis = path.stem.endswith("_IIS")
-        lines = _lines(path)
-        template, result = (detect_iis if iis else detect)(lines)
-        sheet = None
-        if template is NATIXIS_STEPDOWN and result.status == S.PASS:
-            sheet = (NATIXIS_STEPDOWN.iis.read if iis else NATIXIS_STEPDOWN.read)(lines)
-        out.append((iis, template, result, sheet, lines))
-    return out
+    return [(d.iis, d.template, d.result, d.sheet, d.lines) for d in read_samples(STEPDOWN, "328", NATIXIS_STEPDOWN)]
 
 
 def test_term_sheets_are_natixis_stepdown(documents):
