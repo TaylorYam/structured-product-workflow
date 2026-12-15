@@ -161,6 +161,7 @@ class Document:
         self.lines = list(lines)
         self.spec = spec
         self.chapters = self._find_chapters()
+        self._articles: dict[int, dict[int, Span]] = {}  # article_lines 用：各章依序找到的條號
 
     # ---- 章 ----
     def _find_chapters(self) -> dict[int, Span]:
@@ -220,6 +221,13 @@ class Document:
 
     def span_lines(self, sp: Span | None) -> list[Line]:
         return self.lines[sp.start : sp.end] if sp else []
+
+    def article_lines(self, n: int, chapter: int = 1) -> list[Line]:
+        """第 `chapter` 章第 `n` 條的文字行（含條號那一行）；沒有這條時為空。各章的條號只找一次（`articles` 依序找，
+        範本跳號的另外用 `articles(chapter, numbers)`）。"""
+        if chapter not in self._articles:
+            self._articles[chapter] = self.articles(chapter)
+        return self.span_lines(self._articles[chapter].get(n))
 
     # ---- 子項 (n) ----
     def subitems(self, parent: Span | None) -> dict[int, Span]:

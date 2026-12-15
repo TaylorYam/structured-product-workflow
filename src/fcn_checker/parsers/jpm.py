@@ -18,7 +18,17 @@ from ..schema import DetectionResult, Evidence, FieldStatus, Line, ParsedField
 from ..standard_fields import Occurrence, ScenarioParam, ScenarioPrice
 from ..text import squash
 from . import money, price_table, ratings, schedule
-from .common import NUM, Mention, dec, derived, fee_rates_by_pattern, number
+from .common import (
+    NUM,
+    CoverTable,
+    Mention,
+    cover_item,
+    date_field,
+    dec,
+    fee_rates_by_pattern,
+    labelled,
+    number,
+)
 from .fields_builder import FieldsBuilder, ParsedTermSheet
 from .layout import DATE_RE, Document, LayoutSpec, TextIndex, capture, join_text, parse_date
 from .underlying_notes import NameColumn, underlying_notes
@@ -94,7 +104,8 @@ COVER_LABELS = (
 )
 VALUE_X = 150.0  # 封面兩欄表：標籤在左（x < 150）、值在右
 WARNING_HEAD = "商品之投資風險警語"
-NAME_TAIL = re.compile(r"\s*[(（]下稱「本商品」[)）]\s*$")
+COVER = CoverTable(COVER_LABELS, VALUE_X, WARNING_HEAD)
+NAME_ZH = r"(.*?)\s*[(（]下稱「本商品」[)）]\s*"  # 封面中文名稱：去掉結尾的「(下稱「本商品」)」
 TRAILING_PLACE = re.compile(r"\s*[(（]營業活動所在地[)）]\s*$")  # 地址後的「(營業活動所在地)」不屬於地址
 # 價格表：第 9 項價格表（以彭博代碼切列，價格下一行是幣別字）、第 15 項假設價格表（「連結標的n」各一列，以價格切列）
 PRICE_TABLE = price_table.TableSpec(
@@ -194,19 +205,7 @@ def document(lines: Sequence[Line]) -> Document:
 
 def cover_items(lines: Sequence[Line]) -> dict[str, list[Line]]:
     """封面「商品代號：」到「公會審查通過之日期及文號：」的兩欄表：標籤（去空白、去冒號）→ 右欄的值行。"""
-    items: dict[str, list[Line]] = {}
-    current: str | None = None
-    for ln in lines:
-        s = squash(ln.text)
-        if s.startswith(WARNING_HEAD):
-            break
-        label = s.rstrip("：:")
-        if ln.x0 < VALUE_X and label in COVER_LABELS:
-            current = label
-            items.setdefault(label, [])
-        elif current is not None and ln.x0 >= VALUE_X and s:
-            items[current].append(ln)
-    return items
+    return COVER.items(lines)
 
 
 # ---------------------------------------------------------------- 辨識
@@ -276,20 +275,6 @@ class JpmTermSheet(ParsedTermSheet):
     ]  # 年利率的其他出處（D 型第 8 項自動提前出場配息金額；第 15 項情境的交給共用情境規則）
 
 
-def _item(items: dict[str, list[Line]], label: str, name: str, pattern: str | None = None) -> ParsedField:
-    """封面兩欄表某項的值（跨行合併）；`pattern` 取其中一段（第 1 組，在原文上比對，保留英文空白）。"""
-    lns = items.get(label) or []
-    if not lns:
-        return ParsedField.missing(name, f"找不到封面「{label}」")
-    text = join_text(lns).strip()
-    if pattern is None:
-        return ParsedField.present(name, text, lns)
-    m = re.fullmatch(pattern, text, re.S)
-    if not m:
-        return ParsedField.invalid(name, lns, f"封面「{label}」的值格式未知")
-    return ParsedField.present(name, m[1].strip(), lns)
-
-
 def _first_value(items: dict[str, list[Line]], label: str, name: str, pattern: str) -> ParsedField:
     """封面兩欄表某項的第一行（機構名稱與電話在同一行）以 `pattern` 取第 1 組。"""
     lns = (items.get(label) or [])[:1]
@@ -301,29 +286,15 @@ def _first_value(items: dict[str, list[Line]], label: str, name: str, pattern: s
     return ParsedField.present(name, m[1].strip(), lns)
 
 
-def _labelled(name: str, lines: Sequence[Line], label: str, strip: re.Pattern[str] | None = None) -> ParsedField:
-    """以「標籤：值」開頭的那一行（去掉前面的子項標號）的值；標籤比對去空白，`strip` 去掉值結尾的說明。"""
-    hits = []
-    for ln in lines:
-        text = re.sub(r"^\s*(?:[(（]\d{1,2}[)）]\s*)?", "", ln.text)
-        if squash(text).startswith(squash(label)):
-            m = re.match(r"^\s*" + "".join(re.escape(c) + r"\s*" for c in squash(label)) + r"(.*)$", text)
-            value = m[1].strip() if m else ""
-            hits.append((strip.sub("", value) if strip else value, [ln]))
-    return ParsedField.from_hits(name, hits, missing_note=f"找不到「{label}」")
-
-
 def read(lines: Sequence[Line], variant: Variant = FCN) -> JpmTermSheet:
     """讀出標準欄位與 JPM 規則需要的專屬資料（範本辨識另由 `detect` 負責，不在這裡重做）；`variant` 是同骨架商品家族的
     情境寫法差異（JPM FCN 用預設值）。"""
     doc = document(lines)
-    arts = doc.articles(1)
     cover = doc.before_chapter1()
     items = cover_items(cover)
     fields = FieldsBuilder()
 
-    def article(n: int, chapter: int = 1) -> list[Line]:
-        return doc.span_lines((arts if chapter == 1 else doc.articles(chapter)).get(n))
+    article = doc.article_lines
 
     # 封面
     code_lines = items.get("商品代號") or []
@@ -337,20 +308,14 @@ def read(lines: Sequence[Line], variant: Variant = FCN) -> JpmTermSheet:
             )
         else:
             fields[key] = ParsedField.missing(key, "找不到封面「商品代號」")
-    fields["isin"] = _item(items, "國際證券編碼(ISIN)", "isin", r"([A-Z]{2}[A-Z0-9]{10})")
-    zh_lines = items.get("商品中文名稱") or []
-    zh = join_text(zh_lines).strip()
-    fields["name_zh"] = (
-        ParsedField.present("name_zh", NAME_TAIL.sub("", zh), zh_lines)
-        if NAME_TAIL.search(zh)
-        else ParsedField.invalid("name_zh", zh_lines, "商品中文名稱找不到「(下稱「本商品」)」")
-        if zh_lines
-        else ParsedField.missing("name_zh", "找不到封面「商品中文名稱」")
+    fields["isin"] = cover_item(items, "國際證券編碼(ISIN)", "isin", r"([A-Z]{2}[A-Z0-9]{10})")
+    fields["name_zh"] = cover_item(
+        items, "商品中文名稱", "name_zh", NAME_ZH, invalid_note="商品中文名稱找不到「(下稱「本商品」)」"
     )
-    fields["name_en"] = _item(items, "商品英文名稱", "name_en")
-    fields["product_type"] = _item(items, "商品種類", "product_type")
-    fields["currency_zh"] = _item(items, "計價幣別", "currency_zh")
-    fields["issuer_name_cover"] = _item(items, "發行機構註冊地", "issuer_name_cover", r"發行機構為(.+?)，.*")
+    fields["name_en"] = cover_item(items, "商品英文名稱", "name_en")
+    fields["product_type"] = cover_item(items, "商品種類", "product_type")
+    fields["currency_zh"] = cover_item(items, "計價幣別", "currency_zh")
+    fields["issuer_name_cover"] = cover_item(items, "發行機構註冊地", "issuer_name_cover", r"發行機構為(.+?)，.*")
     fields["agent_name_cover"] = _first_value(
         items, "總代理人之名稱、電話及地址", "agent_name_cover", r"(.+?)、電話：.*"
     )
@@ -363,16 +328,11 @@ def read(lines: Sequence[Line], variant: Variant = FCN) -> JpmTermSheet:
     dist = "受託機構之名稱、電話及地址"
     fields["distributor_name_cover"] = _first_value(items, dist, "distributor_name_cover", r"(.+?)、電話：.*")
     fields["distributor_phone_cover"] = _first_value(items, dist, "distributor_phone_cover", r".+?、電話：(.+)")
-    fields["distributor_address_cover"] = _labelled(
-        "distributor_address_cover", items.get(dist) or [], "地址：", TRAILING_PLACE
+    fields["distributor_address_cover"] = labelled(
+        "distributor_address_cover", items.get(dist) or [], "地址：", strip=TRAILING_PLACE
     )
-    approval = _item(items, "受託機構審查通過之日期及文號", "approval_date")
-    value = parse_date(approval.value) if approval.ok else None
-    fields["approval_date"] = (
-        ParsedField("approval_date", FieldStatus.INVALID, evidence=approval.evidence, note="審查通過日期不是日期")
-        if approval.ok and value is None
-        else derived("approval_date", approval, value)
-    )
+    approval = cover_item(items, "受託機構審查通過之日期及文號", "approval_date")
+    fields["approval_date"] = date_field("approval_date", approval, "審查通過日期")
     fields.put("print_date", cover, r"產品說明書刊印日期：" + D, parse_date)
     fields["issuer_name_ch1"] = standard_fields.absent("issuer_name_ch1", "第 I 部分只寫中文的發行機構名稱")
 
@@ -453,15 +413,17 @@ def read(lines: Sequence[Line], variant: Variant = FCN) -> JpmTermSheet:
 
     # 第 II 部分
     ch2 = doc.articles(2)
-    fields["issuer_name_ch2"] = _labelled("issuer_name_ch2", doc.span_lines(ch2.get(1)), "事業名稱：")
-    fields["guarantor_name_ch2"] = _labelled("guarantor_name_ch2", doc.span_lines(ch2.get(2)), "事業名稱：")
+    fields["issuer_name_ch2"] = labelled("issuer_name_ch2", doc.span_lines(ch2.get(1)), "事業名稱：")
+    fields["guarantor_name_ch2"] = labelled("guarantor_name_ch2", doc.span_lines(ch2.get(2)), "事業名稱：")
     blocks = doc.subitems(ch2.get(3))
     agent = _block(doc, blocks, "總代理人")
-    fields["agent_name_ch2"] = _labelled("agent_name_ch2", agent, "事業名稱：")
+    fields["agent_name_ch2"] = labelled("agent_name_ch2", agent, "事業名稱：")
     trustee = _block(doc, blocks, "受託機構")
-    fields["distributor_name_ch2"] = _labelled("distributor_name_ch2", trustee, "事業名稱：")
-    fields["distributor_address_ch2"] = _labelled("distributor_address_ch2", trustee, "營業所在地：", TRAILING_PLACE)
-    fields["chairman"] = _labelled("chairman", trustee, "負責人姓名：")
+    fields["distributor_name_ch2"] = labelled("distributor_name_ch2", trustee, "事業名稱：")
+    fields["distributor_address_ch2"] = labelled(
+        "distributor_address_ch2", trustee, "營業所在地：", strip=TRAILING_PLACE
+    )
+    fields["chairman"] = labelled("chairman", trustee, "負責人姓名：")
     fields["distributor_phone_ch4"] = standard_fields.absent("distributor_phone_ch4", "第 IV 部分受託機構電話")
 
     # 第 IV 部分

@@ -244,11 +244,9 @@ def read(lines: Sequence[Line], variant: Variant = FCN) -> CaTermSheet:
     """讀出標準欄位與 CA 規則需要的專屬資料（範本辨識另由 `detect` 負責，不在這裡重做）；`variant` 是同上手其他商品家族
     讀法不同的地方（預設 FCN）。"""
     doc = document(lines)
-    arts = doc.articles(1)
     fields = FieldsBuilder()
 
-    def article(n: int) -> list[Line]:
-        return doc.span_lines(arts.get(n))
+    article = doc.article_lines
 
     _cover(fields, doc.before_chapter1())
 

@@ -367,8 +367,7 @@ def read(lines: Sequence[Line], variant: Variant = FCN) -> HsbcTermSheet:
     cover = doc.before_chapter1()
     fields = FieldsBuilder()
 
-    def article(n):
-        return doc.span_lines(art.get(n))
+    article = doc.article_lines
 
     def sub(n, k):
         return doc.span_lines(doc.subitems(art.get(n)).get(k))

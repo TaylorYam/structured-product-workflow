@@ -200,11 +200,9 @@ class BbvaTermSheet(ParsedTermSheet):
 def read(lines: Sequence[Line]) -> BbvaTermSheet:
     """讀出標準欄位與 BBVA 規則需要的專屬資料（範本辨識另由 `detect` 負責，不在這裡重做）。"""
     doc = document(lines)
-    arts = doc.articles(1)
     fields = FieldsBuilder()
 
-    def article(n: int) -> list[Line]:
-        return doc.span_lines(arts.get(n))
+    article = doc.article_lines
 
     _cover(fields, doc.before_chapter1())
 

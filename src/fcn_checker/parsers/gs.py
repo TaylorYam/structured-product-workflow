@@ -258,13 +258,10 @@ FCN = Variant(PRICE_TABLE)
 def read(lines: Sequence[Line], variant: Variant = FCN) -> GsTermSheet:
     """讀出標準欄位與 GS 規則需要的專屬資料（範本辨識另由 `detect` 負責，不在這裡重做）。"""
     doc = document(lines)
-    arts = doc.articles(1)
     cover = doc.before_chapter1()
     fields = FieldsBuilder()
 
-    def article(n: int, chapter: int = 1) -> list[Line]:
-        sp = (arts if chapter == 1 else doc.articles(chapter)).get(n)
-        return doc.span_lines(sp)
+    article = doc.article_lines
 
     _cover(fields, cover)
 

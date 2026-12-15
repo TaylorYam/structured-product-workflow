@@ -450,8 +450,7 @@ def read(lines: Sequence[Line]) -> SgSnowballTermSheet:
     fields = dict(base.fields)
     arts = doc.articles(1)
 
-    def article(n: int) -> list[Line]:
-        return doc.span_lines(arts.get(n))
+    article = doc.article_lines
 
     for name in FCN_ONLY:
         fields.pop(name, None)

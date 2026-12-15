@@ -15,7 +15,18 @@ from ..schema import DetectionResult, Evidence, FieldStatus, Line, ParsedField
 from ..standard_fields import ScenarioParam, ScenarioPrice
 from ..text import full_brackets, squash
 from . import money, ms_scenario, ms_tables, ms_wording, price_table, ratings, schedule
-from .common import NO_AUTOCALL_KO_PCT, NUM, Hit, Mention, derived, fee_rates, ko_at_initial, number
+from .common import (
+    NO_AUTOCALL_KO_PCT,
+    NUM,
+    Hit,
+    Mention,
+    date_field,
+    derived,
+    fee_rates,
+    ko_at_initial,
+    number,
+    numbered_item,
+)
 from .fields_builder import FieldsBuilder, ParsedTermSheet, occurrence_of
 from .layout import Document, LayoutSpec, TextIndex, join_text, parse_date
 from .underlying_notes import Markers, underlying_notes
@@ -86,19 +97,6 @@ def cover_items(lines: Sequence[Line]) -> dict[int, CoverItem]:
     return {n: CoverItem(label, join_text(val).strip(), tuple(lns)) for n, (label, val, lns) in parts.items()}
 
 
-def _item(items: dict[int, CoverItem], n: int, name: str, label: str, pattern: str | None = None) -> ParsedField:
-    it = items.get(n)
-    if it is None or it.label != label:
-        return ParsedField.missing(name, f"找不到封面第 {n} 項「{label}」")
-    value = it.value
-    if pattern is not None:
-        m = re.fullmatch(pattern, squash(value))
-        if not m:
-            return ParsedField.invalid(name, list(it.lines), f"封面第 {n} 項「{label}」的值格式未知")
-        value = m[1]
-    return ParsedField.present(name, value, list(it.lines))
-
-
 # ---------------------------------------------------------------- 辨識
 
 
@@ -150,7 +148,9 @@ def detect(lines: Sequence[Line]) -> DetectionResult:
 
 
 def product_code(lines: Sequence[Line]) -> ParsedField:
-    return _item(cover_items(document(lines).before_chapter1()), 1, "product_code", "商品代號", r"(\d{12})")
+    return numbered_item(
+        cover_items(document(lines).before_chapter1()), 1, "product_code", "商品代號", r"(\d{12})", squashed=True
+    )
 
 
 # ---------------------------------------------------------------- 讀出
@@ -202,29 +202,27 @@ def read(lines: Sequence[Line], *, accrual: bool = False) -> MsTermSheet:
     items = cover_items(doc.before_chapter1())
     fields = FieldsBuilder(unify_brackets=True)  # 條款句全形、半形括號混用
 
-    def article(n: int) -> list[Line]:
-        return doc.span_lines(arts.get(n))
+    article = doc.article_lines
 
     def sub(n: int, k: int) -> list[Line]:
         return doc.span_lines(doc.subitems(arts.get(n)).get(k))
 
     # 封面
-    fields["product_code"] = _item(items, 1, "product_code", "商品代號", r"(\d{12})")
-    fields["trustee_product_code"] = _item(items, 2, "trustee_product_code", "受託機構商品代號", r"(\d{12}|)")
-    fields["isin"] = _item(items, 3, "isin", "國際證券編碼ISIN", r"([A-Z]{2}[A-Z0-9]{10})")
-    fields["name_zh"] = _item(items, 4, "name_zh", "商品中文名稱")
-    fields["name_en"] = _item(items, 5, "name_en", "商品英文名稱")
-    fields["product_type"] = _item(items, 6, "product_type", "商品種類", r"(.+)")
-    fields["currency_zh"] = _item(items, 9, "currency_zh", "商品計價幣別", r"(.+?)[(（][A-Z]{3}[)）]")
-    fields["issuer_name_cover"] = _item(items, 10, "issuer_name_cover", "發行機構")
-    approval = _item(items, 15, "approval_date", "受託機構審查通過之日期及文號")
-    approved = parse_date(squash(approval.value)) if approval.ok else None
-    fields["approval_date"] = (
-        ParsedField("approval_date", FieldStatus.INVALID, evidence=approval.evidence, note="審查通過日期不是日期")
-        if approval.ok and approved is None
-        else derived("approval_date", approval, approved)
+    fields["product_code"] = numbered_item(items, 1, "product_code", "商品代號", r"(\d{12})", squashed=True)
+    fields["trustee_product_code"] = numbered_item(
+        items, 2, "trustee_product_code", "受託機構商品代號", r"(\d{12}|)", squashed=True
     )
-    distributor = _item(items, 14, "distributor", "受託機構之名稱、電話及地址")
+    fields["isin"] = numbered_item(items, 3, "isin", "國際證券編碼ISIN", r"([A-Z]{2}[A-Z0-9]{10})", squashed=True)
+    fields["name_zh"] = numbered_item(items, 4, "name_zh", "商品中文名稱")
+    fields["name_en"] = numbered_item(items, 5, "name_en", "商品英文名稱")
+    fields["product_type"] = numbered_item(items, 6, "product_type", "商品種類", r"(.+)", squashed=True)
+    fields["currency_zh"] = numbered_item(
+        items, 9, "currency_zh", "商品計價幣別", r"(.+?)[(（][A-Z]{3}[)）]", squashed=True
+    )
+    fields["issuer_name_cover"] = numbered_item(items, 10, "issuer_name_cover", "發行機構")
+    approval = numbered_item(items, 15, "approval_date", "受託機構審查通過之日期及文號")
+    fields["approval_date"] = date_field("approval_date", approval, "審查通過日期", squashed=True)
+    distributor = numbered_item(items, 14, "distributor", "受託機構之名稱、電話及地址")
     parts = (
         re.fullmatch(
             r"(.+?)\s*[,，]\s*電話\s*[:：]\s*(.+?)\s*[,，]\s*地址\s*[:：]\s*(.+?)\s*(?:[(（]營業活動所在地[)）])?",

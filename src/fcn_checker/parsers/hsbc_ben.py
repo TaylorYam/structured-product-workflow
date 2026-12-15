@@ -499,8 +499,7 @@ def read(lines: Sequence[Line]) -> HsbcBenTermSheet:
     arts = doc.articles(1)
     kind, _ = kind_of(*_names(doc))
 
-    def article(n: int) -> list[Line]:
-        return doc.span_lines(arts.get(n))
+    article = doc.article_lines
 
     def sub(n: int, k: int) -> list[Line]:
         return doc.span_lines(doc.subitems(arts.get(n)).get(k))
