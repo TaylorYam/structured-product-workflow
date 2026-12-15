@@ -1,12 +1,13 @@
 """回填通用（#364）：ELN 通用回補格式以 TDCC 從資料庫回填 ISIN、比價日；期初定價 VWAP 或 Strike date 不是交易日
 （明日開盤價，#598）的列另回填各標的價格。
 
-資料庫測試對真的 PostgreSQL；表、商品、價格與日期全部虛構。
+資料庫測試對真的 PostgreSQL；表、商品、價格與日期全部虛構。每格的決定（`decide_row`，#724）不建工作簿、不連資料庫直接測。
 """
 
 from __future__ import annotations
 
 import datetime as dt
+from decimal import Decimal
 from pathlib import Path
 
 import openpyxl
@@ -15,7 +16,17 @@ import pytest
 from db_synth import check_terms, inventory, seed_products
 from fcn_checker.check_config import ConfigPaths
 from fcn_checker.config import load_reference_format
-from sp_workflow.generic_backfill import NOT_FOUND, GenericBackfillError, backfill_generic
+from sp_workflow.generic_backfill import (
+    NOT_FOUND,
+    CellWrite,
+    FillValues,
+    GenericBackfillError,
+    GenericLine,
+    backfill_generic,
+    decide_row,
+    find_columns,
+)
+from sp_workflow.product_record import UnderlyingPrice
 from sp_workflow.window_actions import fill_generic
 
 CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
@@ -97,6 +108,95 @@ def read_back(path: Path) -> dict[str, dict]:
 
 def lines(receipt) -> dict[str, tuple[int, tuple[str, ...]]]:
     return {line.tdcc: (line.filled, line.reasons) for line in receipt.lines}
+
+
+# ---------- 每格的決定（`decide_row`：不建工作簿，#724） ----------
+
+NAMES = dict(enumerate(HEADERS, 1))  # 欄號 → 欄名
+COLUMNS = find_columns("回補", {name: [column] for column, name in NAMES.items()}, FMT)
+ISIN = "XS0000000001"
+
+
+def at(cells: dict[str, object]) -> dict[int, object]:
+    """{欄名: 值} → {欄號: 值}。"""
+    return {HEADERS.index(name) + 1: value for name, value in cells.items()}
+
+
+def writes(*cells: tuple[str, object]) -> tuple[CellWrite, ...]:
+    return tuple(CellWrite(HEADERS.index(name) + 1, value) for name, value in cells)
+
+
+def test_decide_row_fills_blanks_keeps_different_values_and_overwrites_a_dash() -> None:
+    found = FillValues(ISIN, {n: {1: DAY_1, 6: DAY_6}.get(n) for n in range(1, 13)}, (), None)
+    cells = at(
+        {
+            "Product": " FCN ",
+            "ISIN Code": "XS9999999999",
+            "比價日_1": "-",
+            "比價日_2": "#VALUE!",
+            "比價日_3": "-",
+            "比價日_6": dt.datetime.combine(DAY_6, dt.time()),
+            "比價日_7": "見說明書",
+            "期初定價": "收盤價",
+        }
+    )
+
+    decided = decide_row(cells, A, COLUMNS, NAMES, found, "資料庫", FMT, errors={HEADERS.index("比價日_2") + 1})
+
+    assert decided.line == GenericLine(
+        A,
+        "FCN",
+        9,
+        (
+            "ISIN Code 表上是 XS9999999999、資料庫是 XS0000000001，保留原值",
+            "比價日_7 表上是 見說明書、資料庫是 -，保留原值",
+        ),
+        ("比價日_1 表上是 -，改成資料庫的 2026-11-23",),
+    )
+    assert decided.writes == writes(
+        ("比價日_1", DAY_1),
+        ("比價日_2", "-"),  # 錯誤值算空白
+        ("比價日_4", "-"),
+        ("比價日_5", "-"),
+        *((f"比價日_{n}", "-") for n in range(8, 13)),
+    ), "相同的值（比價日_3 的 -、比價日_6 的日期）不寫"
+    kept = decide_row(cells, A, COLUMNS, NAMES, found, "資料庫", FMT)
+    assert "比價日_2 表上是 #VALUE!、資料庫是 -，保留原值" in kept.line.reasons, "不是錯誤值時照一般的值保留"
+
+
+def test_decide_row_overwrites_prices_matched_by_code_for_vwap() -> None:
+    prices = (
+        UnderlyingPrice(1, " aaa uw", Decimal("101.25"), Decimal("81"), None, Decimal("101.25")),
+        UnderlyingPrice(2, "CCC JT", None, None, None, None),
+    )
+    found = FillValues(ISIN, None, prices, None)
+    cells = at(
+        {
+            "ISIN Code": ISIN,
+            "期初定價": "VWAP",
+            "UL_1": "AAA UW",
+            "UL_1_進場價": 100,
+            "UL_1_執行價": 81.0,
+            "UL_2": "BBB UN",
+            "UL_3": "-",
+        }
+    )
+
+    decided = decide_row(cells, A, COLUMNS, NAMES, found, "核對結果檔", FMT)
+
+    assert decided.line.reasons == ("核對結果檔還沒有比價日", "UL_2 BBB UN 核對結果檔這檔沒有這個標的")
+    assert decided.writes == writes(
+        ("UL_1_進場價", Decimal("101.25")),  # 價格欄已有不同值：以來源覆寫
+        ("UL_1_下限價", "-"),
+        ("UL_1_KO價", Decimal("101.25")),
+    ), "ISIN、執行價相同不寫"
+    assert decided.line.filled == 3
+
+
+def test_decide_row_writes_nothing_when_the_source_has_no_values() -> None:
+    decided = decide_row(at({"Product": "DACN"}), A, COLUMNS, NAMES, NOT_FOUND, "資料庫", FMT)
+
+    assert decided.line == GenericLine(A, "DACN", 0, (NOT_FOUND,)) and decided.writes == ()
 
 
 @pytest.mark.db

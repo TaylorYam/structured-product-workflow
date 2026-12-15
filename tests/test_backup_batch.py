@@ -47,8 +47,6 @@ from sp_workflow.backup_batch import (
 from sp_workflow.backup_paste import PasteError
 from sp_workflow.order_terms import NOT_FOUND
 from sp_workflow.preparation import LIST_NAME
-from sp_workflow.returning import ReturnError
-from test_generic_workbook import preparation_list
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "sp_workflow"
 C = "029199990003"
@@ -137,14 +135,6 @@ def test_a_missing_saved_paste_is_one_message_naming_the_folder_and_both_files(
         "請改用「1 準備」存了這兩份的批次資料夾，或在「1 準備」貼上交易明細與起單建檔後重新準備。"
     )
     assert str(tmp_path) not in message
-
-
-def test_the_batch_tdccs_come_from_the_preparation_list(tmp_path: Path) -> None:
-    batch = PreparedBatch(preparation_list(tmp_path / "待核對_1", [A, B], [C]))
-
-    assert batch.tdccs() == [A, B, C]
-    with pytest.raises(ReturnError, match="找不到準備清單"):
-        PreparedBatch(tmp_path / "沒有").tdccs()
 
 
 # ---------------------------------------------------------------- 三個分頁開始前的檢查

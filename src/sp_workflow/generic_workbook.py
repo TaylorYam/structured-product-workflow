@@ -1,13 +1,16 @@
 """回填通用直接寫回 ELN 通用工作簿（#691）：依這批每檔的交易日找當月 `ELN待建檔_yyyymm` 分頁，以「交易日期＋TDCC Code」
 交叉比對找出這批的列，用 `generic_backfill` 的每格決策回填，安全寫回原檔（`.xlsm`／`.xlsx`）。
 
-正式視窗（`backfill_workbook_from_database`）與備援視窗（#690，`backup_source.fill_generic_workbook`）共用
-`backfill_workbook`：回填值的來源（`ValueSource`）與這批「TDCC → 交易日」都由呼叫端傳入，這裡不問作業人員日期。
+正式視窗（`window_actions.fill_generic_workbook`）與備援視窗（#690，`backup_source.fill_generic_workbook`）都是一次呼叫
+`write_back`（#724）：這批的 TDCC（`batch_products`，批次資料夾的準備清單）、交易日兩邊的來源（`TradeDateSource`）與
+回填值的來源（`ValueSource`）由呼叫端傳入，「取兩邊 → 判斷一致 → 寫回 → 合併說明與無法確認的檔」都在這裡，
+不問作業人員日期。
 
-- 交易日：每檔要交易明細的交易日（每一列）和起單建檔的 Trade date 一致，才用這個日期（`agree_trade_dates`，兩個視窗
-  共用）。有任何一檔兩邊不同：整份不寫、列出是哪幾檔與兩邊各是哪天。缺其中一邊的檔：這檔不回填，列在完成訊息
-  （`notes`）與結果表（`GenericReceipt.unconfirmed`，標成問題），其他檔照做；這批每一檔都缺時才報錯、整份不寫。
-  正式視窗兩邊都取資料庫（`workflow.trade_row`、`workflow.product.trade_date`），備援視窗取批次資料夾存下來的貼上內容。
+- 交易日：每檔要交易明細的交易日（每一列）和起單建檔的 Trade date 一致，才用這個日期。有任何一檔兩邊不同：整份不寫、
+  列出是哪幾檔與兩邊各是哪天。缺其中一邊的檔：這檔不回填，列在完成訊息（`notes`，排在最前面）與結果表
+  （`GenericReceipt.unconfirmed`，標成問題），其他檔照做；這批每一檔都缺時才報錯、整份不寫。交易日來源有兩個實作：
+  正式視窗取資料庫（`DatabaseTradeDates`：`workflow.trade_row`、`workflow.product.trade_date`），備援視窗取批次資料夾
+  存下來的貼上內容（`backup_source.PastedTradeDates`）。
 - 找分頁：這批交易日的年月 → `ELN待建檔_yyyymm`；跨月時每張都處理，缺任何一張整份不寫。其他分頁不讀也不動。
 - 表頭：分頁前 `header_search_rows` 列裡同時有 `TDCC Code`（參考條件表格式的 `key_column`）與 `交易日期` 的那一列，
   不假設在第幾列；表頭以上的列不動。欄位只依欄名對（參考條件表格式的欄名，`generic_backfill.find_columns`），
@@ -15,7 +18,8 @@
 - 選列：`TDCC Code` 是這批的一檔、`交易日期`（日期格、文字或數字，例：2026/12/11、2026-12-11、20261211）是那一檔
   自己的交易日。同一個交易日期＋TDCC 有好幾列（同一張或不同分頁）時都不填，原因寫出來；這批的 TDCC 找不到列、
   交易日期是這批交易日但 TDCC 不是這批那天的列，都列在 `notes`。
-- 每格：`generic_backfill.fill_row`，規則不另訂。表上是公式的格子照樣寫成值（使用者決定，#691），覆寫的格子另外列出。
+- 每格：`generic_backfill.decide_row`（純函式，同舊格式另存的 `fill_row`），規則不另訂；合併儲存格與錯誤值的讀法同
+  openpyxl。表上是公式的格子照樣寫成值（使用者決定，#691），覆寫的格子另外列出。
   共用公式（shared formula）的格子被覆寫時，同一組其他格展開成各自的公式（依位置平移參照），其他列的公式不變；
   有公式被覆寫時拿掉 calcChain（Excel 開檔時自己重建），Excel 才不會要求修復。陣列公式的範圍內不寫，整份不寫。
 
@@ -49,33 +53,32 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import escape, unescape
 
-import openpyxl
+from openpyxl.cell.cell import ERROR_CODES
 from openpyxl.formula.translate import Translator
 from openpyxl.styles.numbers import BUILTIN_FORMATS, is_date_format
 from openpyxl.utils import column_index_from_string, get_column_letter
 from openpyxl.utils.datetime import CALENDAR_MAC_1904, CALENDAR_WINDOWS_1900, from_excel, to_excel
 from openpyxl.worksheet.cell_range import CellRange
-from openpyxl.worksheet.worksheet import Worksheet
 
 from fcn_checker.orders.reference import normalize_cell
-from fcn_checker.result_file import FALLBACK_DATE_FORMAT
 from sp_workflow.check_terms import TradeRow, stored_trades
 from sp_workflow.generic_backfill import (
-    DatabaseValues,
     GenericBackfillError,
     GenericLine,
     GenericReceipt,
     ValueSource,
-    _shown,
-    _text,
-    fill_row,
+    cell_text,
+    decide_row,
     find_columns,
+    shown_value,
 )
+from sp_workflow.preparation import LIST_NAME
 from sp_workflow.product_store import Stored, read_many
+from sp_workflow.returning import ReturnError, batch_tdccs
 
 if TYPE_CHECKING:
     import psycopg
@@ -118,32 +121,44 @@ def has_month_sheets(path: Path) -> bool:
     return any(name.startswith(SHEET_PREFIX) for name in names)
 
 
-def backfill_workbook_from_database(
-    conn: psycopg.Connection, path: Path, tdccs: Sequence[str], fmt: ReferenceFormat
-) -> GenericReceipt:
-    """正式視窗（#691）：這批每檔的交易日取資料庫，回填值取資料庫（`DatabaseValues`）。交易日要交易明細的交易日
-    （`workflow.trade_row`）和起單建檔的 Trade date（`workflow.product.trade_date`）兩邊一致（`agreed_trade_dates`）。"""
-    sides = _database_sides(tdccs, read_many(conn, tdccs), stored_trades(conn, tdccs))
-    batch, notes = agree_trade_dates(sides)
-    receipt = backfill_workbook(DatabaseValues(conn), path, batch, fmt)
-    return replace(receipt, notes=(*notes, *receipt.notes), unconfirmed=unconfirmed_trade_dates(sides))
+def batch_products(folder: Path, *, full_path: bool) -> list[str]:
+    """這批：批次資料夾 `folder` 準備清單上的 TDCC（`returning.batch_tdccs`，兩個視窗相同）。讀不了或沒有 TDCC 時丟
+    `GenericBackfillError`，整份不寫。`full_path` 是準備清單的錯誤訊息怎麼寫：正式視窗照原訊息（`str(exc)`），
+    備援視窗只寫檔名（`ReturnError.brief`，#694）；兩個視窗刻意不同。"""
+    try:
+        tdccs = batch_tdccs(folder)
+    except ReturnError as exc:
+        why = str(exc) if full_path else exc.brief or f"讀不了準備清單 {LIST_NAME}"
+        raise GenericBackfillError(f"{why}；這批的 TDCC 從批次資料夾的準備清單找，整份不寫") from exc
+    if not tdccs:
+        raise GenericBackfillError("批次資料夾的準備清單沒有 TDCC，不知道這批是哪幾檔，整份不寫")
+    return tdccs
 
 
-def agreed_trade_dates(
-    tdccs: Sequence[str], stored: Mapping[str, Stored], trades: Mapping[str, Sequence[TradeRow]]
-) -> tuple[dict[str, dt.date], tuple[str, ...]]:
-    """這批每檔 → 交易明細每一列的交易日和起單建檔的 Trade date 都相同的那個日期，以及給作業人員看的說明。
+class TradeDateSource(Protocol):
+    """這批每檔的交易日兩邊從哪裡來（#724）：`sides` 回傳這批每檔（依順序）→ (起單建檔的 Trade date,
+    交易明細每一列的交易日)，或缺其中一邊時無法確認的原因。正式視窗取資料庫（`DatabaseTradeDates`），
+    備援視窗取批次資料夾存下來的貼上內容（`backup_source.PastedTradeDates`，#690）。"""
 
-    - 有任何一檔兩邊不同（或交易明細的列之間不同）：丟 `GenericBackfillError`，整份不寫。
-    - 缺其中一邊（資料庫沒有這檔、Trade date 空白、還沒有交易明細）：無法確認，這檔不回填，列在說明；
-      每一檔都缺時丟錯。"""
-    return agree_trade_dates(_database_sides(tdccs, stored, trades))
+    def sides(self, tdccs: Sequence[str]) -> TradeDateSides: ...
 
 
-def _database_sides(
+class DatabaseTradeDates:
+    """交易日取資料庫（正式視窗，#691）：交易明細的交易日（`workflow.trade_row`）與起單建檔的 Trade date
+    （`workflow.product.trade_date`）。"""
+
+    def __init__(self, conn: psycopg.Connection) -> None:
+        self.conn = conn
+
+    def sides(self, tdccs: Sequence[str]) -> TradeDateSides:
+        return database_sides(tdccs, read_many(self.conn, tdccs), stored_trades(self.conn, tdccs))
+
+
+def database_sides(
     tdccs: Sequence[str], stored: Mapping[str, Stored], trades: Mapping[str, Sequence[TradeRow]]
 ) -> TradeDateSides:
-    """這批每檔（依順序）→ (資料庫起單建檔的 Trade date, 交易明細每一列的交易日)，或缺其中一邊時的原因。"""
+    """這批每檔（依順序）→ (資料庫起單建檔的 Trade date, 交易明細每一列的交易日)，或缺其中一邊（資料庫沒有這檔、
+    Trade date 空白、還沒有交易明細）時的原因。"""
     found: dict[str, tuple[dt.date, Iterable[dt.date]] | str] = {}
     for tdcc in dict.fromkeys(tdccs):
         product = stored.get(tdcc)
@@ -166,10 +181,22 @@ def _database_sides(
     return found
 
 
-def agree_trade_dates(found: TradeDateSides) -> tuple[dict[str, dt.date], tuple[str, ...]]:
-    """這批每一檔（依順序）→ (起單建檔的 Trade date, 交易明細每一列的交易日)，或缺其中一邊時無法確認的原因：
-    兩邊相同的那個日期，以及給作業人員看的說明。正式視窗（`agreed_trade_dates`，資料庫）與備援視窗
-    （`backup_source.pasted_trade_dates`，批次資料夾存下來的貼上內容，#690）共用這一段判斷。
+def write_back(
+    path: Path, tdccs: Sequence[str], dates: TradeDateSource, values: ValueSource, fmt: ReferenceFormat
+) -> GenericReceipt:
+    """回填通用直接寫回 ELN 通用工作簿 `path`（原檔）一次做完（#724，正式與備援視窗共用）：這批 `tdccs` 每檔的交易日
+    向 `dates` 要兩邊、判斷一致（`_agree_trade_dates`），以一致的日期選列、回填值取 `values`（`_backfill_workbook`），
+    交易日的說明排在完成訊息最前面，缺其中一邊的檔放進 `GenericReceipt.unconfirmed`（#694）。
+
+    有任何一檔兩邊不同、每一檔都缺其中一邊、找不到分頁、表頭、缺欄、檔案被鎖住時丟 `GenericBackfillError`，什麼都不寫。"""
+    sides = dates.sides(tdccs)
+    batch, notes = _agree_trade_dates(sides)
+    receipt = _backfill_workbook(values, path, batch, fmt)
+    return replace(receipt, notes=(*notes, *receipt.notes), unconfirmed=_unconfirmed(sides))
+
+
+def _agree_trade_dates(found: TradeDateSides) -> tuple[dict[str, dt.date], tuple[str, ...]]:
+    """這批每一檔 → 兩邊相同的那個日期，以及給作業人員看的說明。
 
     - 有任何一檔兩邊不同（或交易明細的列之間不同）：丟 `GenericBackfillError`，整份不寫，列出是哪幾檔、兩邊各是哪天。
     - 缺其中一邊：這檔不回填，列在說明；每一檔都缺時丟錯。"""
@@ -206,13 +233,13 @@ def agree_trade_dates(found: TradeDateSides) -> tuple[dict[str, dt.date], tuple[
     return agreed, notes
 
 
-def unconfirmed_trade_dates(found: TradeDateSides) -> tuple[tuple[str, str], ...]:
-    """缺其中一邊、無法確認交易日而沒有回填的檔：(TDCC, 原因)，依順序；放進 `GenericReceipt.unconfirmed`，
-    結果表各列一列、標成問題（#694）。只是列出來，哪幾檔回填不變（`agree_trade_dates`）。"""
+def _unconfirmed(found: TradeDateSides) -> tuple[tuple[str, str], ...]:
+    """缺其中一邊、無法確認交易日而沒有回填的檔：(TDCC, 原因)，依順序；結果表各列一列、標成問題（#694）。
+    只是列出來，哪幾檔回填不變（`_agree_trade_dates`）。"""
     return tuple((tdcc, why) for tdcc, why in found.items() if isinstance(why, str))
 
 
-def backfill_workbook(
+def _backfill_workbook(
     values: ValueSource,
     path: Path,
     batch: Mapping[str, dt.date],
@@ -526,7 +553,6 @@ class _SheetPart:
     header_row: int
     by_header: dict[str, list[int]]
     columns: dict[str, int]
-    snapshot: Worksheet  # 只放這批的列，給 `fill_row` 用（openpyxl 的工作表，不存檔）
     writes: list[_Write] = field(default_factory=list)
     unmerged: set[str] = field(default_factory=set)
     cleared_formulas: bool = False  # 寫回時有公式格被覆寫（`_patch_sheet` 設）
@@ -541,10 +567,8 @@ class _SheetPart:
             header = normalize_cell(cell.value) if r == header_row else None
             if header is not None:
                 by_header.setdefault(str(header), []).append(c)
-        snapshot = openpyxl.Workbook().active
-        snapshot.title = name
-        columns = find_columns(snapshot, by_header, fmt)
-        return cls(package, name, part, grid, header_row, by_header, columns, snapshot)
+        columns = find_columns(name, by_header, fmt)
+        return cls(package, name, part, grid, header_row, by_header, columns)
 
     def dated_rows(self, days: set[dt.date]) -> Iterable[tuple[int, dt.date, str]]:
         """表頭以下 `交易日期` 是 `days` 之一的列：(列號, 交易日, TDCC)，依列號（TDCC 空白時是空字串）。"""
@@ -553,42 +577,49 @@ class _SheetPart:
         for r in rows:
             day = _as_date(self._value(r, date_column), self.package.epoch)
             if day in days:
-                yield r, day, _text(self._value(r, key))
+                yield r, day, cell_text(self._value(r, key))
 
     def product(self, row: int) -> str:
         column = self.columns.get("product")
-        return "" if column is None else _text(self._value(row, column))
+        return "" if column is None else cell_text(self._value(row, column))
 
     def fill(self, row: int, tdcc: str, found: Any, where: str, fmt: ReferenceFormat) -> GenericLine:
-        """以 `fill_row` 回填一列（先在 snapshot 上做），把改到的格子記成要寫的。表上是公式的格子也寫成值（#691 使用者決定），
-        另外列在 `overwritten`。"""
-        sheet = self.snapshot
-        watched = sorted(set(self.columns.values()))
-        for column in watched:
-            cell = self.grid.cells.get((row, column))
-            if cell is not None and cell.value is not None:
-                sheet.cell(row=row, column=column).value = cell.value
-        for ref in self.grid.merges:
-            bounds = CellRange(ref)
-            if bounds.min_row <= row <= bounds.max_row and ref not in {str(m) for m in sheet.merged_cells.ranges}:
-                sheet.merge_cells(ref)
-        before = {column: sheet.cell(row=row, column=column).value for column in watched}
-        merged = {str(m) for m in sheet.merged_cells.ranges}
+        """以 `decide_row` 決定一列，把要改的格子記成要寫的。表上是公式的格子也寫成值（#691 使用者決定），
+        另外列在 `overwritten`。
+
+        合併儲存格同舊格式另存（openpyxl）的讀法：蓋到這一列的合併範圍裡、不是左上角的格子算空白，
+        要寫進這種格子時那一塊拆開（`unmerged`）。Excel 錯誤值的文字（`#VALUE!` 這類）算空白。"""
+        covering = [CellRange(ref) for ref in self.grid.merges]
+        covering = [m for m in covering if m.min_row <= row <= m.max_row]
+
+        def merged_into(column: int) -> CellRange | None:
+            """這一格在哪一塊合併範圍裡、而且不是左上角（openpyxl 的 MergedCell）。"""
+            return next(
+                (m for m in covering if m.min_col <= column <= m.max_col and (row, column) != (m.min_row, m.min_col)),
+                None,
+            )
+
+        cells = {
+            column: None if merged_into(column) else self._value(row, column) for column in set(self.columns.values())
+        }
+        errors = {column for column, value in cells.items() if isinstance(value, str) and value in ERROR_CODES}
         headers = {cols[0]: header for header, cols in self.by_header.items()}
-        line = fill_row(sheet, row, tdcc, self.columns, headers, found, where, fmt, FALLBACK_DATE_FORMAT)
-        self.unmerged |= merged - {str(m) for m in sheet.merged_cells.ranges}
+        decided = decide_row(cells, tdcc, self.columns, headers, found, where, fmt, errors)
         formulas = []
-        for column in watched:
-            after = sheet.cell(row=row, column=column).value
-            if type(after) is type(before[column]) and after == before[column]:
-                continue
-            cell = self.grid.cells.get((row, column))
+        for write in sorted(decided.writes, key=lambda w: w.column):  # 依欄的順序（覆寫公式的說明也照這個順序）
+            hidden = merged_into(write.column)
+            if hidden is not None:
+                self.unmerged.add(hidden.coord)
+            before = cells[write.column]
+            if type(write.value) is type(before) and write.value == before:  # 同舊寫法：表上原值和要寫的完全相同
+                continue  # （例：前後有空白的文字，標準化後和來源不同而要寫）時不寫，格數照 `decide_row`
+            cell = self.grid.cells.get((row, write.column))
             if cell is not None and cell.formula:
-                formulas.append(f"{headers[column]} 原本是公式，改成{where}的 {_shown(after)}")
-            self.writes.append(_Write(row, column, after))
+                formulas.append(f"{headers[write.column]} 原本是公式，改成{where}的 {shown_value(write.value)}")
+            self.writes.append(_Write(row, write.column, write.value))
         if not formulas:
-            return line
-        return replace(line, overwritten=(*line.overwritten, *formulas))
+            return decided.line
+        return replace(decided.line, overwritten=(*decided.line.overwritten, *formulas))
 
     def _value(self, row: int, column: int) -> Any:
         cell = self.grid.cells.get((row, column))

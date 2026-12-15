@@ -20,7 +20,7 @@ transaction（出錯整段不寫、原因放在結果裡），有改到才比價
 transaction 的範圍（#205）：每日匯入、回補股價、歷史收盤價、起單資料匯入、舊商品補資料、其他商品回補（#303）與準備、
 放回、建草稿的步驟紀錄整批一個；進度頁的登記已寄出（含批次）、顧客贖回一檔一個（`_each`），寫不進去只影響那一檔、之前寫好的保留。
 回填通用（#364）只讀資料庫，寫的是作業人員選的 Excel；直接寫回 ELN 通用工作簿（#691）時這批的 TDCC 取批次資料夾的準備清單、
-交易日取資料庫（交易明細和起單建檔要一致，`generic_workbook.backfill_workbook_from_database`）。
+交易日取資料庫（交易明細和起單建檔要一致，`generic_workbook.write_back` 配 `DatabaseTradeDates`）。
 這裡不自己寫 SQL：要判斷進度、查已寄出過的，問 `progress`、`step_records`。
 """
 
@@ -80,8 +80,8 @@ from sp_workflow.exposure import (
     export_hotspots,
     load_choices,
 )
-from sp_workflow.generic_backfill import GenericBackfillError, GenericReceipt, backfill_generic
-from sp_workflow.generic_workbook import backfill_workbook_from_database
+from sp_workflow.generic_backfill import DatabaseValues, GenericBackfillError, GenericReceipt, backfill_generic
+from sp_workflow.generic_workbook import DatabaseTradeDates, batch_products, write_back
 from sp_workflow.import_config import ImportConfig, ImportConfigError, load_import_config
 from sp_workflow.legacy_backfill import BackfillReceipt, LegacyBackfillError, backfill_legacy
 from sp_workflow.lifecycle import (
@@ -140,7 +140,7 @@ from sp_workflow.progress import (
     sent_batch,
     still_pending_mail,
 )
-from sp_workflow.returning import ReturnError, ReturnReceipt, batch_tdccs, return_to_folders
+from sp_workflow.returning import ReturnReceipt, return_to_folders
 from sp_workflow.risk_level import RiskLevel, risk_levels
 from sp_workflow.step_records import (
     SENT_STEP,
@@ -411,14 +411,9 @@ def fill_generic_workbook(
     """回填通用直接寫回 ELN 通用工作簿（#691）：這批是批次資料夾準備清單上的 TDCC，每檔的交易日取資料庫
     （交易明細和起單建檔要一致），回填值取資料庫；寫回原檔。讀不到參考條件表格式或準備清單時整份不寫。只讀資料庫。"""
     fmt = _generic_format(paths)
-    try:
-        tdccs = batch_tdccs(batch)
-    except ReturnError as exc:
-        raise GenericBackfillError(f"{exc}；這批的 TDCC 從批次資料夾的準備清單找，整份不寫") from exc
-    if not tdccs:
-        raise GenericBackfillError("批次資料夾的準備清單沒有 TDCC，不知道這批是哪幾檔，整份不寫")
+    tdccs = batch_products(batch, full_path=True)
     with connect(settings) as conn:
-        return backfill_workbook_from_database(conn, workbook, tdccs, fmt)
+        return write_back(workbook, tdccs, DatabaseTradeDates(conn), DatabaseValues(conn), fmt)
 
 
 def _generic_format(paths: ConfigPaths) -> ReferenceFormat:

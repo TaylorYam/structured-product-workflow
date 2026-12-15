@@ -5,8 +5,9 @@
   （`preparation.prepare_batch`），兩份貼上內容補上表頭後原樣存進新的批次資料夾（`save`：`TRADE_FILE`、`ORDER_FILE`，
   UTF-8）。
 - 準備好的批次（`PreparedBatch`）：資料夾身分（說明書 PDF 都在同一個有準備清單的資料夾，`of_pdfs`）、存下來的兩份
-  （`trade_file`、`order_file`）、缺檔的用語（`missing`：檢查與訊息只有這一處）、讀兩份（`read`）、這批的 TDCC
-  （`tdccs`，讀準備清單）。核對、寄信草稿、回填通用與 `fcn-batch --backup` 都讀這兩份，不讀畫面上的表格。
+  （`trade_file`、`order_file`）、缺檔的用語（`missing`：檢查與訊息只有這一處）、讀兩份（`read`）。核對、寄信草稿、
+  回填通用與 `fcn-batch --backup` 都讀這兩份，不讀畫面上的表格。這批的 TDCC（讀準備清單）是回填通用直接寫回才用，
+  正式與備援視窗同一個入口（`generic_workbook.batch_products`，#724）。
 - 讀存下來的兩份（`read_pasted`、`read_orders_file`）：讀法同貼上時（`backup_paste.read_trades`、`read_orders`）；
   sha256 取自讀進來的內容。內容不能用時丟 `PasteError`（訊息帶檔名）；檔案讀不了時丟 `OSError`。
 - 轉成起單與交易明細紀錄：起單建檔照起單資料匯入的規則（`order_rows`，`order_terms.orders_from`：交易所假日表），
@@ -31,7 +32,6 @@ from sp_workflow.backup_paste import TRADES, PasteError, prepare_list, read_orde
 from sp_workflow.database import OperatorError
 from sp_workflow.file_tools import system_reason
 from sp_workflow.order_terms import OrderRow, orders_from
-from sp_workflow.returning import batch_tdccs
 
 if TYPE_CHECKING:
     from sp_workflow.conversion import Converter
@@ -129,11 +129,6 @@ class PreparedBatch:
     def read(self) -> Pasted:
         """讀存下來的兩份（`read_pasted`）。"""
         return read_pasted(self.trade_file, self.order_file)
-
-    def tdccs(self) -> list[str]:
-        """這批準備清單上的 TDCC（`returning.batch_tdccs`：已準備的依清單順序，再來是跳過的）；找不到或讀不了準備清單時
-        丟 `ReturnError`。"""
-        return batch_tdccs(self.folder)
 
 
 # ---------- 讀存下來的兩份 ----------

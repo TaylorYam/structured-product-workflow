@@ -2,8 +2,10 @@
 以交易日期＋TDCC 選列（每檔自己的交易日）、公式格直接覆蓋（共用公式、calcChain）、VWAP 與明日開盤價的價格、
 安全寫回 `.xlsm`、檔案被鎖住時不寫、交易明細和起單建檔的交易日要一致。
 
-工作簿是測試裡組出來的合成 `.xlsm`（`generic_workbook_synth`）；回填值用假的來源，不連資料庫；最後幾個測試是正式視窗的
-端到端（真的 PostgreSQL）。
+工作簿是測試裡組出來的合成 `.xlsm`（`generic_workbook_synth`）；回填值與交易日都用假的來源，不連資料庫。兩邊交易日的
+一致性判斷與結果合併（`write_back`，#724）只在這裡測一次，正式與備援視窗共用；兩個交易日來源各自只測它給的兩邊
+（`database_sides`、`DatabaseTradeDates`；備援的在 `test_backup_generic_workbook.py`）。最後幾個測試是正式視窗的端到端
+（真的 PostgreSQL）。
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from pathlib import Path
 import openpyxl
 import pytest
 
+import sp_workflow.generic_backfill
 import sp_workflow.generic_workbook
 from db_synth import check_terms, inventory, seed_products, trade_row
 from fcn_checker.check_config import ConfigPaths
@@ -29,6 +32,7 @@ from generic_workbook_synth import (
     HEADERS,
     VBA,
     Array,
+    Error,
     F,
     Shared,
     Sheet,
@@ -43,11 +47,13 @@ from order_synth import CONFIG
 from sp_workflow.check_terms import DONE, ProductTerms, Quote, TradeRow, calculate
 from sp_workflow.generic_backfill import DATABASE, NOT_FOUND, FillValues, GenericBackfillError
 from sp_workflow.generic_workbook import (
+    DatabaseTradeDates,
     WorkbookLockedError,
-    agreed_trade_dates,
-    backfill_workbook,
+    batch_products,
+    database_sides,
     has_month_sheets,
     month_sheet,
+    write_back,
 )
 from sp_workflow.product_record import UnderlyingPrice, derived_prices
 from sp_workflow.window_actions import fill_generic_workbook
@@ -85,6 +91,23 @@ class Source:
         return {t: self.found[t] for t in tdccs if t in self.found}
 
 
+class Sides:
+    """假的交易日來源：直接給這批每檔的兩邊（起單建檔的 Trade date, 交易明細每一列的交易日），或缺一邊的原因。"""
+
+    def __init__(self, found: dict) -> None:
+        self.found = found
+        self.asked: list[list[str]] = []
+
+    def sides(self, tdccs):
+        self.asked.append(list(tdccs))
+        return {t: self.found[t] for t in tdccs}
+
+
+def agreed(batch: dict[str, dt.date]) -> Sides:
+    """每檔兩邊都是 `batch` 那天（規則測試不看交易日一致性）。"""
+    return Sides({tdcc: (day, [day]) for tdcc, day in batch.items()})
+
+
 def table(path: Path, name: str) -> list[dict]:
     """用 openpyxl 讀回一張分頁（找表頭列、依欄名），每一列一個 dict；和寫法無關的獨立讀法。"""
     sheet = openpyxl.load_workbook(path, data_only=True)[name]
@@ -102,7 +125,7 @@ def table(path: Path, name: str) -> list[dict]:
 
 def run(path: Path, batch: dict[str, dt.date], found=None) -> tuple:
     source = Source(found if found is not None else {A: values(), B: values(), C: values()})
-    return backfill_workbook(source, path, batch, FMT), source
+    return write_back(path, list(batch), agreed(batch), source, FMT), source
 
 
 @contextmanager
@@ -427,6 +450,62 @@ def test_dates_reuse_a_date_style_and_merged_cells_are_split(tmp_path: Path) -> 
     assert "<mergeCells" not in members(path)[sheet_part(path, DEC)].decode()
 
 
+def test_a_merged_cell_that_is_not_the_top_left_counts_as_blank_and_is_split(tmp_path: Path) -> None:
+    """合併範圍裡不是左上角的格子：XML 裡有值也算空白（同 openpyxl 的讀法），照填、那一塊拆開。"""
+    merge = f"{column('比價日_1')}3:{column('比價日_2')}3"
+    path = build(tmp_path / "通用.xlsm", {DEC: Sheet([row(A, DAY, 比價日_2="舊值")], merges=[merge])})
+
+    receipt, _ = run(path, {A: DAY})
+
+    assert [(line.filled, line.reasons) for line in receipt.lines] == [(13, ())]
+    out = table(path, DEC)[0]
+    assert out["比價日_1"] == dt.datetime(2027, 1, 11) and out["比價日_2"] == "-"
+    assert not openpyxl.load_workbook(path)[DEC].merged_cells.ranges
+
+
+def test_a_merge_across_two_batch_rows_fills_the_lower_cell_and_is_split(tmp_path: Path) -> None:
+    """跨兩列的合併、下面那格有值、兩列都是這批：下面那格算空白、照填、那一塊拆開（拆成重構前這種情況會出錯、什麼都不寫，#724）。"""
+    merge = f"{column('ISIN Code')}3:{column('ISIN Code')}4"
+    path = build(
+        tmp_path / "通用.xlsm", {DEC: Sheet([row(A, DAY), row(B, DAY, **{"ISIN Code": "舊值"})], merges=[merge])}
+    )
+
+    receipt, _ = run(path, {A: DAY, B: DAY})
+
+    assert [(line.tdcc, line.filled, line.reasons) for line in receipt.lines] == [(A, 13, ()), (B, 13, ())]
+    assert [r["ISIN Code"] for r in table(path, DEC)] == [ISIN, ISIN]
+    assert not openpyxl.load_workbook(path)[DEC].merged_cells.ranges
+
+
+def test_error_values_count_as_blank(tmp_path: Path) -> None:
+    """錯誤值算空白照填：公式上次算出來的錯誤值、錯誤值格、文字的錯誤值。"""
+    errors = {"ISIN Code": F("1/0", Error("#DIV/0!")), "比價日_1": Error("#N/A"), "比價日_2": "#VALUE!"}
+    path = build(tmp_path / "通用.xlsm", {DEC: Sheet([row(A, DAY, **errors)])})
+
+    receipt, _ = run(path, {A: DAY})
+
+    line = receipt.lines[0]
+    assert (line.filled, line.reasons) == (13, ())
+    assert line.overwritten == (f"ISIN Code 原本是公式，改成資料庫的 {ISIN}",)
+    out = table(path, DEC)[0]
+    assert (out["ISIN Code"], out["比價日_1"], out["比價日_2"]) == (ISIN, dt.datetime(2027, 1, 11), "-")
+
+
+def test_overwritten_formulas_are_listed_in_column_order(tmp_path: Path) -> None:
+    """同一列有好幾個公式格被覆寫：說明照表上欄的順序（比價日_1 排在 ISIN Code 前面時先列它）。"""
+    headers = [h for h in HEADERS if h != "比價日_1"]
+    headers.insert(headers.index("ISIN Code"), "比價日_1")
+    formulas = {"ISIN Code": F('IF(1,"")', ""), "比價日_1": F("TODAY()")}
+    path = build(tmp_path / "通用.xlsm", {DEC: Sheet([row(A, DAY, **formulas)], headers=headers)})
+
+    receipt, _ = run(path, {A: DAY})
+
+    assert receipt.lines[0].overwritten == (
+        "比價日_1 原本是公式，改成資料庫的 2027-01-11",
+        f"ISIN Code 原本是公式，改成資料庫的 {ISIN}",
+    )
+
+
 def test_a_sheet_without_any_date_cell_gets_a_short_date_style(tmp_path: Path) -> None:
     path = build(tmp_path / "通用.xlsm", {DEC: Sheet([row(A, "2026/12/11")])})
     before = members(path)
@@ -546,32 +625,175 @@ def stored(pg, tdcc: str, trade: dt.date, trades: dt.date | None = None) -> None
     check_terms(pg, tdcc)
 
 
-# ---------- 交易明細和起單建檔的交易日 ----------
+# ---------- 對照：直接寫回與舊格式另存每格相同（#724） ----------
 
 
-def test_trade_dates_must_agree_between_the_trades_and_the_order_sheet() -> None:
+def varied_rows(rnd: random.Random, tdccs) -> list[dict]:
+    """每檔一列、各格狀態隨機（空白、相同、不同、空值寫法、合併儲存格以外），沒有公式。"""
+    out = []
+    for tdcc in tdccs:
+        cells = {
+            "TS/IIS完成檢核": "待檢核",
+            "ISIN Code": rnd.choice([None, ISIN, "XS0000000009"]),
+            "期初定價": rnd.choice(["收盤價", "VWAP", "開盤價"]),
+            "UL_1": rnd.choice(["AAA UW", "aaa uw", "CCC JT"]),
+        }
+        for n in range(1, 13):
+            cells[f"比價日_{n}"] = rnd.choice([None, None, "-", DAY_1, DAY_6])
+        for i in (1, 2):
+            for suffix in ("_進場價", "_執行價", "_下限價", "_KO價"):
+                cells[f"UL_{i}{suffix}"] = rnd.choice([None, 100, 101.25, 81, "-"])
+        out.append(row(tdcc, DAY, **cells))
+    return out
+
+
+def old_format_copy(path: Path, name: str, target: Path) -> Path:
+    """同一張分頁另存成舊的回補格式（只有這一張，openpyxl）。"""
+    book = openpyxl.load_workbook(path)
+    for other in [sheet for sheet in book.worksheets if sheet.title != name]:
+        book.remove(other)
+    book.save(target)
+    return target
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_direct_write_and_the_old_format_decide_every_cell_the_same(tmp_path: Path, seed: int) -> None:
+    """同一張表（沒有公式）直接寫回，與另存舊的回補格式（`generic_backfill.backfill`，openpyxl）：每列的結果、寫回後
+    每一格的值與合併儲存格都相同——兩條路共用 `generic_backfill.decide_row`，只差寫進檔案的方式。"""
+    rnd = random.Random(724 + seed)
+    tdccs = [A, B, C, D]
+    merges = [
+        f"{column('比價日_2')}{3 + seed}:{column('比價日_3')}{3 + seed}",
+        f"{column('比價日_5')}5:{column('比價日_5')}6",  # 跨兩列：下面那格有值時舊寫法會出錯
+    ]
+    path = build(tmp_path / "通用.xlsm", {DEC: Sheet(varied_rows(rnd, tdccs), merges=merges)})
+    copy = old_format_copy(path, DEC, tmp_path / "回補格式.xlsx")
+    prices = (
+        UnderlyingPrice(
+            1, "AAA UW", Decimal("101.25"), Decimal("81"), rnd.choice([None, Decimal("65")]), Decimal("100")
+        ),
+        UnderlyingPrice(2, "BBB UN", Decimal("52"), Decimal("41.6"), None, Decimal("52")),
+    )
+    found = {
+        tdcc: FillValues(
+            rnd.choice([ISIN, None]),
+            rnd.choice([None, {n: {1: DAY_1, 6: DAY_6}.get(n) for n in range(1, 13)}]),
+            prices,
+            rnd.choice([None, EARLIER]),
+        )
+        for tdcc in tdccs[:3]
+    }
+
+    direct, _ = run(path, dict.fromkeys(tdccs, DAY), found)
+    old = sp_workflow.generic_backfill.backfill(Source(found), copy, tmp_path / "回補格式_回填.xlsx", FMT)
+
+    assert direct.lines == old.lines
+    assert direct.cells > 0
+    assert table(path, DEC) == table(tmp_path / "回補格式_回填.xlsx", DEC)
+    merged = [
+        sorted(map(str, openpyxl.load_workbook(p)[DEC].merged_cells.ranges))
+        for p in (path, tmp_path / "回補格式_回填.xlsx")
+    ]
+    assert merged[0] == merged[1]
+
+
+# ---------- 交易明細和起單建檔的交易日（`write_back`，兩個視窗共用） ----------
+
+
+def test_products_missing_a_side_are_listed_first_and_the_rest_are_filled(tmp_path: Path) -> None:
+    """C、D 缺其中一邊：不回填，說明排在完成訊息最前面、結果表另列（#694）；A、B 各用自己兩邊一致的交易日。"""
+    path = build(tmp_path / "通用.xlsm", {DEC: Sheet([row(A, DAY), row(B, EARLIER), row(C, DAY)])})
+    dates = Sides({A: (DAY, [DAY, DAY]), B: (EARLIER, [EARLIER]), C: "沒有交易明細", D: "資料庫沒有這檔"})
+    source = Source({A: values(), B: values(), C: values()})
+
+    receipt = write_back(path, [A, B, C, D], dates, source, FMT)
+
+    assert dates.asked == [[A, B, C, D]] and source.asked == [[A, B]], "只問兩邊一致的檔"
+    assert [(line.tdcc, line.filled) for line in receipt.lines] == [(A, 13), (B, 13)]
+    assert receipt.trade_dates == (EARLIER, DAY)
+    assert receipt.notes == (
+        f"這批有 2 檔無法確認交易日（交易明細和起單建檔要都有、而且相同），沒有回填：{C}（沒有交易明細）、"
+        f"{D}（資料庫沒有這檔）",
+        f"有 1 列沒回填：交易日期是這批的交易日，但 TDCC 不是這批那天的（「{DEC}」第 5 列）",
+    )
+    assert receipt.unconfirmed == ((C, "沒有交易明細"), (D, "資料庫沒有這檔"))
+    assert [r["ISIN Code"] for r in table(path, DEC)] == [ISIN, ISIN, None]
+
+
+def test_trade_dates_that_differ_stop_everything_before_any_value_is_read(tmp_path: Path) -> None:
+    path = build(tmp_path / "通用.xlsm", {DEC: Sheet([row(A, DAY), row(B, DAY), row(C, DAY)])})
+    before = path.read_bytes()
+    dates = Sides({A: (DAY, [EARLIER]), B: (DAY, [DAY, EARLIER]), C: (DAY, [DAY]), D: "資料庫沒有這檔"})
+    source = Source({A: values(), B: values(), C: values()})
+
+    with pytest.raises(GenericBackfillError) as differ:
+        write_back(path, [A, B, C, D], dates, source, FMT)
+
+    assert str(differ.value) == (
+        f"這批有 2 檔交易明細的交易日和起單建檔的 Trade date 不同：{A}（交易明細 2026-12-10，起單建檔 2026-12-11）、"
+        f"{B}（交易明細 2026-12-10、2026-12-11，起單建檔 2026-12-11）。整份不寫，請先更正後再按一次"
+    )
+    assert source.asked == [] and path.read_bytes() == before
+
+
+def test_every_product_missing_a_side_writes_nothing(tmp_path: Path) -> None:
+    path = build(tmp_path / "通用.xlsm", {DEC: Sheet([row(A, DAY)])})
+    before = path.read_bytes()
+
+    with pytest.raises(GenericBackfillError) as missing:
+        write_back(path, [A], Sides({A: "資料庫沒有這檔"}), Source({A: values()}), FMT)
+
+    assert str(missing.value) == (
+        f"這批 1 檔都無法確認交易日（交易明細和起單建檔要都有、而且相同）：{A}（資料庫沒有這檔）。整份不寫"
+    )
+    assert path.read_bytes() == before
+
+
+def test_the_database_sides_name_what_is_missing() -> None:
     def on(tdcc, day):  # 資料庫裡的這檔只看 Trade date
         return stored_product(tdcc, trade_date=day)
 
     def trades(*days):
         return [TradeRow(day, "USD", Decimal(10000), "台北", None) for day in days]
 
-    batch, notes = agreed_trade_dates(
-        [A, B, C, D], {A: on(A, DAY), B: on(B, EARLIER), C: on(C, None)}, {A: trades(DAY, DAY), B: trades(EARLIER)}
+    sides = database_sides(
+        [A, B, C, D, A],
+        {A: on(A, DAY), B: on(B, EARLIER), C: on(C, None), D: on(D, DAY)},
+        {A: trades(DAY, EARLIER), B: trades(EARLIER), C: trades(DAY)},
     )
-    assert batch == {A: DAY, B: EARLIER}
-    assert notes == (
-        f"這批有 2 檔無法確認交易日（交易明細和起單建檔要都有、而且相同），沒有回填：{C}（沒有起單建檔的 Trade date、交易明細）、"
-        f"{D}（資料庫沒有這檔）",
-    )
-    with pytest.raises(GenericBackfillError) as differ:
-        agreed_trade_dates([A, B], {A: on(A, DAY), B: on(B, DAY)}, {A: trades(EARLIER), B: trades(DAY, EARLIER)})
-    assert str(differ.value) == (
-        f"這批有 2 檔交易明細的交易日和起單建檔的 Trade date 不同：{A}（交易明細 2026-12-10，起單建檔 2026-12-11）、"
-        f"{B}（交易明細 2026-12-10、2026-12-11，起單建檔 2026-12-11）。整份不寫，請先更正後再按一次"
-    )
-    with pytest.raises(GenericBackfillError, match="這批 1 檔都無法確認交易日"):
-        agreed_trade_dates([A], {A: on(A, DAY)}, {})
+
+    assert list(sides) == [A, B, C, D], "依這批的順序，重複只留一個"
+    assert sides == {
+        A: (DAY, [DAY, EARLIER]),
+        B: (EARLIER, [EARLIER]),
+        C: "沒有起單建檔的 Trade date",
+        D: "沒有交易明細",
+    }
+    assert database_sides([C, D], {C: on(C, None)}, {}) == {
+        C: "沒有起單建檔的 Trade date、交易明細",
+        D: "資料庫沒有這檔",
+    }
+
+
+def test_the_batch_comes_from_the_preparation_list_and_only_the_backup_window_hides_the_path(tmp_path: Path) -> None:
+    """這批的 TDCC（兩個視窗同一份）；準備清單的錯誤訊息兩個視窗刻意不同：正式視窗照原訊息，備援視窗只寫檔名（#694）。"""
+    batch = preparation_list(tmp_path / "待核對_1", [A, B], [C])
+    assert batch_products(batch, full_path=True) == batch_products(batch, full_path=False) == [A, B, C]
+
+    folder = tmp_path / "沒有準備清單"
+    folder.mkdir()
+    with pytest.raises(GenericBackfillError) as full:
+        batch_products(folder, full_path=True)
+    with pytest.raises(GenericBackfillError) as brief:
+        batch_products(folder, full_path=False)
+    tail = "；這批的 TDCC 從批次資料夾的準備清單找，整份不寫"
+    assert str(full.value) == f"批次資料夾裡找不到準備清單：{folder / '準備清單.xlsx'}{tail}"
+    assert str(brief.value) == f"批次資料夾裡找不到準備清單：準備清單.xlsx{tail}"
+
+    nobody = preparation_list(tmp_path / "待核對_2", [], [""])
+    for full_path in (True, False):
+        with pytest.raises(GenericBackfillError, match="^批次資料夾的準備清單沒有 TDCC，不知道這批是哪幾檔，整份不寫$"):
+            batch_products(nobody, full_path=full_path)
 
 
 # ---------- 正式視窗（資料庫） ----------
@@ -622,6 +844,20 @@ def not_excel(path: Path, content: str) -> None:
             book.writestr("readme.txt", "not an Excel workbook")
 
 
+def test_the_main_window_keeps_the_preparation_list_message_as_it_is(tmp_path: Path) -> None:
+    """正式視窗照原訊息（含完整路徑），備援視窗才只寫檔名（#694）；讀準備清單在連資料庫之前，所以不需要資料庫。"""
+    path = build(tmp_path / "通用.xlsm", {DEC: Sheet([row(A, DAY)])})
+    folder = tmp_path / "沒有準備清單"
+    folder.mkdir()
+
+    with pytest.raises(GenericBackfillError) as error:
+        fill_generic_workbook(None, path, folder, PATHS)
+
+    assert str(error.value) == (
+        f"批次資料夾裡找不到準備清單：{folder / '準備清單.xlsx'}；這批的 TDCC 從批次資料夾的準備清單找，整份不寫"
+    )
+
+
 @pytest.mark.parametrize("content", ["bytes", "zip"])
 def test_the_main_window_explains_a_preparation_list_that_is_not_an_excel_file(tmp_path: Path, content) -> None:
     """準備清單不是可讀的 Excel 檔（#697）：中文說明、只寫檔名，不寫例外名稱與完整路徑；什麼都不寫。
@@ -642,18 +878,10 @@ def test_the_main_window_explains_a_preparation_list_that_is_not_an_excel_file(t
 
 
 @pytest.mark.db
-def test_the_main_window_stops_when_the_trades_and_the_order_sheet_disagree(pg, pg_settings, tmp_path: Path) -> None:
+def test_the_database_trade_dates_come_from_the_trades_and_the_order_sheet(pg) -> None:
     stored(pg, A, DAY)
     stored(pg, B, DAY, trades=EARLIER)
-    batch = preparation_list(tmp_path / "待核對_1", [A, B], [])
-    path = build(tmp_path / "通用.xlsm", {DEC: Sheet([row(A, DAY), row(B, DAY), row(B, EARLIER)])})
-    before = path.read_bytes()
 
-    with pytest.raises(GenericBackfillError) as error:
-        fill_generic_workbook(pg_settings, path, batch, PATHS)
+    sides = DatabaseTradeDates(pg).sides([A, B, C])
 
-    assert str(error.value) == (
-        f"這批有 1 檔交易明細的交易日和起單建檔的 Trade date 不同：{B}（交易明細 2026-12-10，起單建檔 2026-12-11）。"
-        "整份不寫，請先更正後再按一次"
-    )
-    assert path.read_bytes() == before
+    assert sides == {A: (DAY, [DAY]), B: (DAY, [EARLIER]), C: "資料庫沒有這檔"}

@@ -2,7 +2,8 @@
 圖形、表單控制項、註解、定義名稱、calcChain（每個公式格一筆），以及多張 `ELN待建檔_yyyymm` 分頁。商品、TDCC、價格與日期
 全部虛構。
 
-一列是 {欄名: 值}；值是文字、數字、日期，或 `F`（公式與上次算出來的值）、`Shared`（共用公式的主格或子格）、`Array`。表頭列、欄的順序可以換（測試「表頭往下移」
+一列是 {欄名: 值}；值是文字、數字、日期，或 `F`（公式與上次算出來的值）、`Shared`（共用公式的主格或子格）、`Array`、
+`Error`（Excel 錯誤值格，`t="e"`；也可以當 `F` 上次算出來的值）。表頭列、欄的順序可以換（測試「表頭往下移」
 「欄位順序打亂」）。資料列沒值的欄寫成有樣式的空白格（像真的工作簿那樣先拉好格式）。
 """
 
@@ -40,6 +41,13 @@ class F:
 
     formula: str
     cached: Any = None
+
+
+@dataclass(frozen=True)
+class Error:
+    """Excel 錯誤值（`#N/A`、`#DIV/0!`…）：格子寫成 `t="e"`。"""
+
+    text: str
 
 
 @dataclass(frozen=True)
@@ -128,9 +136,13 @@ def _cell(ref: str, value: Any, strings: _Strings, formulas: list[str]) -> str:
     if isinstance(value, Array):
         formulas.append(ref)
         return f'<c r="{ref}"><f t="array" ref="{value.ref}">{escape(value.formula)}</f><v>{value.cached}</v></c>'
+    if isinstance(value, Error):
+        return f'<c r="{ref}" t="e"><v>{escape(value.text)}</v></c>'
     if isinstance(value, F):
         formulas.append(ref)
         cached = value.cached
+        if isinstance(cached, Error):
+            return f'<c r="{ref}" t="e"><f>{escape(value.formula)}</f><v>{escape(cached.text)}</v></c>'
         if isinstance(cached, str):
             return f'<c r="{ref}" t="str"><f>{escape(value.formula)}</f><v>{escape(cached)}</v></c>'
         if isinstance(cached, dt.date):
