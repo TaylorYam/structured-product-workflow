@@ -14,7 +14,6 @@ from __future__ import annotations
 import datetime as dt
 import os
 import random
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -234,10 +233,14 @@ def test_missing_inputs_in_the_batch_folder_write_nothing(tmp_path: Path) -> Non
     batch = batch_folder(tmp_path)
     (batch / ORDER_FILE).unlink()
 
-    missing = f"批次資料夾「待核對_1」裡沒有準備時存的交易明細、起單建檔（{TRADE_FILE}、{ORDER_FILE}）；"
-    with pytest.raises(GenericBackfillError, match=f"^{re.escape(missing)}.*整份不寫$") as error:
+    missing = (  # 作業人員看到的整句（逐字）：準備清單那一句不加句號，接這裡的後果（#731）
+        f"批次資料夾「待核對_1」裡沒有準備時存的交易明細、起單建檔（{TRADE_FILE}、{ORDER_FILE}）；"
+        "請改用「1 準備」存了這兩份的批次資料夾，或在「1 準備」貼上交易明細與起單建檔後重新準備"
+        "；不知道這批每檔的交易日，整份不寫"
+    )
+    with pytest.raises(GenericBackfillError) as error:
         run(tmp_path, workbook, batch)
-    assert str(tmp_path) not in str(error.value)
+    assert str(error.value) == missing
 
     (batch / TRADE_FILE).write_text("不是表頭\n", encoding="utf-8")
     write_pasted(tmp_path / "另一批")

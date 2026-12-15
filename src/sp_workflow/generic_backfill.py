@@ -84,10 +84,18 @@ _VWAP_FIELDS = tuple(
     for key in (underlying_key(i), *(price_key(i, c) for c in PRICE_COLUMNS))
 )
 REQUIRED_FIELDS = ("product_code", *_FILLED_FIELDS, "initial_pricing", *_VWAP_FIELDS)  # 缺任何一欄整份不處理
+_NOT_PROCESSED = "，整份不處理"  # 讀核對結果檔的錯誤接的後果（`GenericBackfillError.brief` 不含，#731）
 
 
 class GenericBackfillError(OperatorError):
-    """整份不處理（檔案讀不了、找不到表頭、缺欄）；訊息是給作業人員看的中文。"""
+    """整份不處理（檔案讀不了、找不到表頭、缺欄）；訊息是給作業人員看的中文。
+
+    `brief` 只說問題、不接後果（「，整份不處理」），給接住後改接自己後果的流程用（備援的寄信草稿，#731）；
+    讀核對結果檔（`result_book`）的錯誤另外給，其他同訊息。"""
+
+    def __init__(self, message: str, brief: str | None = None) -> None:
+        super().__init__(message)
+        self.brief = message if brief is None else brief
 
 
 @dataclass(frozen=True)
@@ -231,21 +239,23 @@ def result_book(path: Path, fmt: ReferenceFormat) -> tuple[Workbook, ReferenceSh
     不是核對結果檔或讀不了時丟 `GenericBackfillError`（訊息只寫檔名）。"""
     name = path.name
     if not path.is_file():
-        raise GenericBackfillError(f"找不到核對結果檔 {name}，整份不處理")
+        raise _unprocessable(f"找不到核對結果檔 {name}")
     try:
         book = open_workbook(path, RESULT_FILE, data_only=True)
     except FileReadError as exc:
-        raise GenericBackfillError(f"{exc}，整份不處理") from exc
+        raise _unprocessable(str(exc)) from exc
     try:
         sheet = reference_sheet(book, fmt)
     except IngestionError as exc:
-        why = str(exc).removesuffix("，整批不核對")
-        raise GenericBackfillError(f"核對結果檔 {name} 讀不了：{why}，整份不處理") from exc
+        raise _unprocessable(f"核對結果檔 {name} 讀不了：{exc.brief}") from exc  # 不接「整批不核對」
     if sheet.sheet != FILLED_SHEET:
-        raise GenericBackfillError(
-            f"{name} 的第一張工作表是「{sheet.sheet}」不是「{FILLED_SHEET}」，不像核對結果檔，整份不處理"
-        )
+        raise _unprocessable(f"{name} 的第一張工作表是「{sheet.sheet}」不是「{FILLED_SHEET}」，不像核對結果檔")
     return book, sheet
+
+
+def _unprocessable(problem: str) -> GenericBackfillError:
+    """讀核對結果檔的錯誤：`problem` 接「，整份不處理」，`brief` 只有 `problem`（#731）。"""
+    return GenericBackfillError(f"{problem}{_NOT_PROCESSED}", problem)
 
 
 def backfill_generic(conn: psycopg.Connection, source: Path, target: Path, fmt: ReferenceFormat) -> GenericReceipt:

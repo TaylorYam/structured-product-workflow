@@ -161,8 +161,10 @@ def test_rating_row_problems_skip_only_that_row(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("sheet", list(SHEET_NAMES))
 def test_a_missing_sheet_stops_the_book(tmp_path: Path, sheet: str) -> None:
-    with pytest.raises(BackupBookError, match=re.escape(f"備援檔缺少分頁：{sheet}")):
+    with pytest.raises(BackupBookError) as caught:
         read_backup(write_backup(tmp_path / "b.xlsx", drop=[sheet]))
+    assert caught.value.brief == f"備援檔缺少分頁：{sheet}", "只有問題（#731）"
+    assert str(caught.value) == f"{caught.value.brief}，整份不讀"
 
 
 def test_every_missing_sheet_is_listed_at_once(tmp_path: Path) -> None:
@@ -185,6 +187,7 @@ def test_wrong_headers_stop_the_book_naming_the_sheet(tmp_path: Path, sheet: str
     with pytest.raises(BackupBookError, match=re.escape(message)) as caught:
         read_backup(path)
     assert isinstance(caught.value, OperatorError)
+    assert caught.value.brief == str(caught.value), "後果在句中：問題那一段就是整句（#731）"
 
 
 def test_an_old_backup_with_the_daily_sheets_still_reads_and_ignores_them(tmp_path: Path) -> None:
@@ -205,8 +208,10 @@ def test_a_file_that_is_not_excel_stops(tmp_path: Path) -> None:
     path = tmp_path / "b.xlsx"
     path.write_bytes(b"not excel")
 
-    with pytest.raises(BackupBookError, match="讀不到備援檔：.*b.xlsx（不是 Excel 檔或檔案已損壞）"):
+    with pytest.raises(BackupBookError) as caught:
         read_backup(path)
+    assert caught.value.brief == "讀不到備援檔：b.xlsx（不是 Excel 檔或檔案已損壞）", "只寫檔名（#731）"
+    assert str(caught.value) == f"讀不到備援檔：{path}（不是 Excel 檔或檔案已損壞）", "訊息照舊寫完整路徑"
 
 
 # ---------------------------------------------------------------- 分頁名稱與範本

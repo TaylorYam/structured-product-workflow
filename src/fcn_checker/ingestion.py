@@ -14,11 +14,15 @@ from .schema import CheckResult, CheckStatus, Item
 
 
 class IngestionError(Exception):
-    """輸入檔無法讀取（不存在、損毀、加密）或輸出檔無法寫入。reason_code 記在結果與核對紀錄。"""
+    """輸入檔無法讀取（不存在、損毀、加密）或輸出檔無法寫入。reason_code 記在結果與核對紀錄。
 
-    def __init__(self, reason_code: str, message: str):
+    `brief` 只說問題、不接後果（例：訊息句尾的「，整批不核對」），給接住後改接自己後果的流程用（#731）；
+    訊息沒有在句尾接後果時同訊息。"""
+
+    def __init__(self, reason_code: str, message: str, brief: str | None = None):
         super().__init__(message)
         self.reason_code = reason_code
+        self.brief = message if brief is None else brief
 
 
 def error_result(rule_id: str, field: str, e: IngestionError) -> CheckResult:

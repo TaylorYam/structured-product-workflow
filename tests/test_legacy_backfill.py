@@ -246,8 +246,9 @@ def test_a_sheet_missing_required_columns_is_refused(pg, tmp_path: Path) -> None
     locked(pg, A)
     source = write_sheet(tmp_path / "參考條件表.xlsx", [sheet_row(A)], [h for h in HEADERS if h != "比價日_5"])
 
-    with pytest.raises(LegacyBackfillError, match="缺少必要欄：比價日_5.*整份不匯入"):
+    with pytest.raises(LegacyBackfillError) as caught:
         backfill_legacy(pg, source, FMT, user="tester")
+    assert str(caught.value) == "參考條件表「Sheet」缺少必要欄：比價日_5，整份不匯入", "逐字：只接一個後果（#731）"
     assert prices(pg, A) == []
 
 
