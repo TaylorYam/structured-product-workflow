@@ -31,7 +31,7 @@ from fcn_checker.orders.reference import UNDERLYING_SLOTS, header_columns, locat
 from sp_workflow.backup_batch import NoTrades, Pasted, PreparedBatch, usable_trades
 from sp_workflow.backup_book import MAILBOX_SHEET, BackupBook, BackupBookError, read_backup
 from sp_workflow.backup_paste import PasteError
-from sp_workflow.backup_source import book_problem, risk_of
+from sp_workflow.backup_source import risk_of
 from sp_workflow.file_tools import sha256_file, system_reason
 from sp_workflow.generic_backfill import GenericBackfillError, result_book
 from sp_workflow.import_config import ImportConfig, ImportConfigError, load_import_config
@@ -158,11 +158,11 @@ class BackupMail:
         try:
             return read(path)
         except BackupBookError as exc:
-            raise MailDraftError(f"{book_problem(exc, path)}{NOTHING_DRAFTED}") from exc
+            raise MailDraftError(f"{exc.brief}{NOTHING_DRAFTED}") from exc  # 只寫檔名、不接「整份不讀」
         except PasteError as exc:
             raise MailDraftError(f"{exc}{NOTHING_DRAFTED}") from exc
         except GenericBackfillError as exc:
-            raise MailDraftError(f"{str(exc).removesuffix('，整份不處理')}{NOTHING_DRAFTED}") from exc
+            raise MailDraftError(f"{exc.brief}{NOTHING_DRAFTED}") from exc  # 不接「整份不處理」
         except OSError as exc:
             why = system_reason(exc)
             name = Path(exc.filename).name if exc.filename else path.name

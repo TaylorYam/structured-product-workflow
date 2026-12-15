@@ -62,7 +62,14 @@ _NO_RATING = frozenset(("", "-", "—", "－"))
 
 
 class BackupBookError(OperatorError):
-    """整份備援檔不能用；訊息是給作業人員看的中文，寫出哪一頁、缺什麼。"""
+    """整份備援檔不能用；訊息是給作業人員看的中文，寫出哪一頁、缺什麼。
+
+    `brief` 是給別的流程接自己後果用的說法（備援的寄信草稿，#731）：只說問題、不接句尾的「，整份不讀」，打不開時
+    只寫檔名、不寫完整路徑。訊息沒有在句尾接後果時（表頭不對、同一個分頁有兩種寫法）同訊息。"""
+
+    def __init__(self, message: str, brief: str | None = None) -> None:
+        super().__init__(message)
+        self.brief = message if brief is None else brief
 
 
 @dataclass(frozen=True)
@@ -90,10 +97,10 @@ class BackupBook:
 
 def read_backup(path: Path) -> BackupBook:
     """讀一份備援檔，不連資料庫。整份不能用時丟 `BackupBookError`；個別列的問題記在回傳值（見 module 說明）。"""
-    try:  # 完整路徑照舊，給作業人員看時 `backup_source.book_problem` 換成檔名
+    try:  # 完整路徑照舊；`brief` 只寫檔名（寄信草稿用）
         wb = open_workbook(path, "備援檔", full_path=True, read_only=True, data_only=True)
     except FileReadError as exc:
-        raise BackupBookError(str(exc)) from exc
+        raise BackupBookError(str(exc), exc.brief) from exc
     try:
         sheets = _find_sheets(wb.sheetnames)
         problems: list[BookProblem] = []
@@ -138,7 +145,8 @@ def _find_sheets(names: Sequence[str]) -> dict[str, str]:
         else:
             missing.append(sheet if len(accepted) == 1 else f"{sheet}（或 {'、'.join(accepted[1:])}）")
     if missing:
-        raise BackupBookError(f"備援檔缺少分頁：{'、'.join(missing)}，整份不讀")
+        problem = f"備援檔缺少分頁：{'、'.join(missing)}"
+        raise BackupBookError(f"{problem}，整份不讀", problem)
     return found
 
 

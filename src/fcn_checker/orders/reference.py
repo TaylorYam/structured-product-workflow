@@ -337,7 +337,8 @@ def _records(
 
     problems = _column_problems(fmt, by_header)
     if problems:
-        raise IngestionError("reference_columns_invalid", f"參考條件表「{sheet}」{'；'.join(problems)}，整批不核對")
+        problem = f"參考條件表「{sheet}」{'；'.join(problems)}"
+        raise IngestionError("reference_columns_invalid", f"{problem}，整批不核對", problem)
     std_cols = {fmt.columns[h]: cols[0] for h, cols in by_header.items() if h in fmt.columns}
     headers = {cols[0]: h for h, cols in by_header.items()}
     key_col = by_header[fmt.key_column][0]

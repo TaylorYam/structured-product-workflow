@@ -63,7 +63,8 @@ def test_missing_required_columns_stop_the_whole_batch_and_are_listed_together(t
     headers = [h for h in ORIGINAL_HEADERS if h not in ("KO(%)", "比價日_3", "計價幣別")]
     e = _error(build_reference_sheet(tmp_path / "缺欄.xlsx", [_row()], headers, header_row=2))
     assert e.reason_code == "reference_columns_invalid"
-    assert "缺少必要欄：承作幣別（或 計價幣別）、比價日_3、KO(%)" in str(e)
+    assert e.brief == "參考條件表「樣本清單」缺少必要欄：承作幣別（或 計價幣別）、比價日_3、KO(%)", "只有問題（#731）"
+    assert str(e) == f"{e.brief}，整批不核對"
 
 
 def test_duplicate_columns_that_are_read_stop_the_whole_batch(tmp_path):
@@ -77,6 +78,7 @@ def test_duplicate_columns_that_are_read_stop_the_whole_batch(tmp_path):
 def test_header_must_be_one_row_within_the_first_ten(tmp_path):
     late = _error(build_reference_sheet(tmp_path / "太下面.xlsx", [_row()], ORIGINAL_HEADERS, header_row=11))
     assert late.reason_code == "reference_header_missing" and "前 10 列找不到「TDCC Code」" in str(late)
+    assert late.brief == str(late), "句尾沒有接後果：問題那一段就是整句（#731）"
 
     path = build_reference_sheet(tmp_path / "兩列.xlsx", [_row()], ORIGINAL_HEADERS, header_row=2)
     wb = openpyxl.load_workbook(path)

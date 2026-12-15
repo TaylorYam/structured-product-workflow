@@ -180,6 +180,22 @@ def test_a_file_that_is_not_a_result_file_is_refused(tmp_path: Path) -> None:
     assert not (tmp_path / "out.xlsx").exists()
 
 
+def test_a_result_file_missing_a_column_says_the_problem_once(tmp_path: Path) -> None:
+    """核對結果檔缺必要欄：讀參考條件表那邊的問題接「整份不處理」，不重複「整批不核對」（逐字，#731）。"""
+    source = write_generic(tmp_path / "通用.xlsx", [sheet_row(A)])
+    result = write_result(tmp_path / "缺欄.xlsx", [result_row(A)])
+    book = openpyxl.load_workbook(result)
+    book["回填後"].cell(FMT.import_format.header_row, FMT.import_format.columns.index("KO(%)") + 1, "不是欄名")
+    book.save(result)
+
+    with pytest.raises(GenericBackfillError) as caught:
+        backfill(ResultFileValues(result, FMT, {}), source, tmp_path / "out.xlsx", FMT)
+    problem = "核對結果檔 缺欄.xlsx 讀不了：參考條件表「回填後」缺少必要欄：KO(%)"
+    assert caught.value.brief == problem, "只有問題：備援的寄信草稿接自己的後果（#731）"
+    assert str(caught.value) == f"{problem}，整份不處理"
+    assert not (tmp_path / "out.xlsx").exists()
+
+
 def test_later_strikes_follow_the_order_sheet_rules(tmp_path: Path) -> None:
     """明日開盤價的 Strike date 是交易日之後日股的下一個營業日；收盤價是 None；算不出 Strike date 的不在結果裡。"""
     third = "029199990003"

@@ -354,7 +354,8 @@ def test_a_bad_row_is_skipped_and_listed_while_others_import(pg, tmp_path: Path,
 def test_a_file_without_required_columns_imports_nothing(pg, tmp_path: Path) -> None:
     source = write_sheet(tmp_path / "x.xlsx", [express(A)], [h for h in HEADERS if h != "K(%)"])
 
-    with pytest.raises(ProductBackfillError, match="整份不匯入"):
+    with pytest.raises(ProductBackfillError) as caught:
         backfill_products(pg, source, FMT, CONFIG)
+    assert str(caught.value) == "參考條件表「Sheet」缺少必要欄：K(%)，整份不匯入", "逐字：只接一個後果（#731）"
 
     assert read(pg, A) is None

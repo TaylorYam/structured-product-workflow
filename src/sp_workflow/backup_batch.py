@@ -117,13 +117,14 @@ class PreparedBatch:
         """(交易明細檔, 起單建檔檔)。"""
         return self.trade_file, self.order_file
 
-    def missing(self) -> str | None:
-        """存下來的兩份少了任何一份時給作業人員看的一句（只寫資料夾名稱與檔名，不印完整路徑）；兩份都在時 None。"""
+    def missing(self, *, end: str = "。") -> str | None:
+        """存下來的兩份少了任何一份時給作業人員看的一句（只寫資料夾名稱與檔名，不印完整路徑），句尾是 `end`
+        （要接自己後果的呼叫端傳空字串，#731）；兩份都在時 None。"""
         if all(path.is_file() for path in self.files):
             return None
         return (
             f"批次資料夾「{self.folder.name}」裡沒有準備時存的交易明細、起單建檔（{TRADE_FILE}、{ORDER_FILE}）；"
-            "請改用「1 準備」存了這兩份的批次資料夾，或在「1 準備」貼上交易明細與起單建檔後重新準備。"
+            f"請改用「1 準備」存了這兩份的批次資料夾，或在「1 準備」貼上交易明細與起單建檔後重新準備{end}"
         )
 
     def read(self) -> Pasted:

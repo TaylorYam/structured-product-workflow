@@ -308,18 +308,27 @@ def test_unusable_files_stop_the_batch_naming_only_the_file(tmp_path: Path, root
     other = write_result(tmp_path / "別的.xlsx", [result_line(A)], title="工作表1")
     (tmp_path / "壞.xlsx").write_text("不是 Excel", encoding="utf-8")
     missing = write_backup(tmp_path / "缺頁.xlsx", drop=[MAILBOX_SHEET])
-    cases = [
+    headers = write_backup(tmp_path / "表頭.xlsx", headers={MAILBOX_SHEET: ["名字", "Email"]})
+    lacking = write_result(tmp_path / "缺欄.xlsx", [result_line(A)])
+    book = openpyxl.load_workbook(lacking)
+    book["回填後"].cell(FMT.import_format.header_row, FMT.import_format.columns.index("KO(%)") + 1, "不是欄名")
+    book.save(lacking)
+    cases = [  # 作業人員看到的整句（逐字）：讀的那邊只說問題，這裡接「沒有建立任何草稿」（#731）
         (result, tmp_path / "壞.xlsx", "讀不到備援檔：壞.xlsx（不是 Excel 檔或檔案已損壞）"),
-        (result, missing, f"缺少分頁：{MAILBOX_SHEET}"),
+        (result, missing, f"備援檔缺少分頁：{MAILBOX_SHEET}"),
+        (result, headers, "備援檔「信箱」的表頭不對，整份不讀：B1 應為「信箱」，實際是「Email」"),
         (tmp_path / "沒有.xlsx", backup, "找不到核對結果檔 沒有.xlsx"),
-        (other, backup, "別的.xlsx 的第一張工作表是「工作表1」不是「回填後」"),
-        (unpasted, backup, f"讀不到交易明細檔 {TRADE_FILE}"),
+        (other, backup, "別的.xlsx 的第一張工作表是「工作表1」不是「回填後」，不像核對結果檔"),
+        (lacking, backup, "核對結果檔 缺欄.xlsx 讀不了：參考條件表「回填後」缺少必要欄：KO(%)"),
     ]
     for result_path, backup_path, what in cases:
-        with pytest.raises(MailDraftError, match=re.escape(what)) as caught:
+        with pytest.raises(MailDraftError) as caught:
             run(A, root, out, result_path, backup_path)
-        message = str(caught.value)
-        assert str(tmp_path) not in message and message.endswith("，沒有建立任何草稿"), message
+        assert str(caught.value) == f"{what}，沒有建立任何草稿"
+    with pytest.raises(MailDraftError, match=re.escape(f"讀不到交易明細檔 {TRADE_FILE}")) as caught:
+        run(A, root, out, unpasted, backup)
+    message = str(caught.value)
+    assert str(tmp_path) not in message and message.endswith("，沒有建立任何草稿"), message
     assert list(out.iterdir()) == []
 
 

@@ -210,7 +210,7 @@ def _read(path: Path, fmt: ReferenceFormat) -> tuple[list[OrderRecord], dict[int
     except FileReadError as exc:
         raise ProductBackfillError(f"{exc}，整份不匯入") from exc
     except IngestionError as exc:
-        raise ProductBackfillError(f"{str(exc).removesuffix('，整批不核對')}，整份不匯入") from exc
+        raise ProductBackfillError(f"{exc.brief}，整份不匯入") from exc  # 只接這裡的後果，不接「整批不核對」
     ws = book[layout.sheet]
     columns = header_columns(ws, layout)
     wanted = (fmt.extra.upfront, *(name for pair in fmt.extra.branch_columns() for name in pair))

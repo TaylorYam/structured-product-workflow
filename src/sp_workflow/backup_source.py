@@ -352,9 +352,9 @@ def fill_generic_workbook(workbook: Path, batch: Path, result: Path, paths: Conf
     fmt, config = _generic_settings(paths)
     prepared = PreparedBatch(Path(batch))
     tdccs = batch_products(prepared.folder, full_path=False)  # 只寫檔名，不印完整路徑（`ReturnError.brief`）
-    missing = prepared.missing()  # 視窗開始前檢查過（`backup_batch.generic_inputs`）；背景執行時檔被拿走也擋下
+    missing = prepared.missing(end="")  # 視窗開始前檢查過（`backup_batch.generic_inputs`）；背景執行時檔被拿走也擋下
     if missing is not None:
-        raise GenericBackfillError(f"{missing.removesuffix('。')}；不知道這批每檔的交易日，整份不寫")
+        raise GenericBackfillError(f"{missing}；不知道這批每檔的交易日，整份不寫")
     try:
         pasted = prepared.read()
     except PasteError as exc:
@@ -433,11 +433,3 @@ def _generic_settings(paths: ConfigPaths) -> tuple[ReferenceFormat, ImportConfig
         raise GenericBackfillError(f"{str(exc).splitlines()[0]}，整份不處理") from exc
     except ImportConfigError as exc:
         raise GenericBackfillError(f"{exc}，整份不處理") from exc
-
-
-def book_problem(exc: BackupBookError, backup: Path) -> str:
-    """`read_backup` 的訊息給作業人員看：完整路徑只留檔名，去掉結尾的「整份不讀」（呼叫端接「整份不處理」）。"""
-    text = str(exc)
-    for full in {str(backup), str(backup.resolve())}:
-        text = text.replace(full, backup.name)
-    return text.removesuffix("，整份不讀")
