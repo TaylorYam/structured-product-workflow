@@ -611,8 +611,8 @@ class _SheetPart:
             if hidden is not None:
                 self.unmerged.add(hidden.coord)
             before = cells[write.column]
-            if type(write.value) is type(before) and write.value == before:
-                continue
+            if type(write.value) is type(before) and write.value == before:  # 同舊寫法：表上原值和要寫的完全相同
+                continue  # （例：前後有空白的文字，標準化後和來源不同而要寫）時不寫，格數照 `decide_row`
             cell = self.grid.cells.get((row, write.column))
             if cell is not None and cell.formula:
                 formulas.append(f"{headers[write.column]} 原本是公式，改成{where}的 {shown_value(write.value)}")

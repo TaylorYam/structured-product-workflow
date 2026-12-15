@@ -32,6 +32,7 @@ from generic_workbook_synth import (
     HEADERS,
     VBA,
     Array,
+    Error,
     F,
     Shared,
     Sheet,
@@ -449,6 +450,62 @@ def test_dates_reuse_a_date_style_and_merged_cells_are_split(tmp_path: Path) -> 
     assert "<mergeCells" not in members(path)[sheet_part(path, DEC)].decode()
 
 
+def test_a_merged_cell_that_is_not_the_top_left_counts_as_blank_and_is_split(tmp_path: Path) -> None:
+    """合併範圍裡不是左上角的格子：XML 裡有值也算空白（同 openpyxl 的讀法），照填、那一塊拆開。"""
+    merge = f"{column('比價日_1')}3:{column('比價日_2')}3"
+    path = build(tmp_path / "通用.xlsm", {DEC: Sheet([row(A, DAY, 比價日_2="舊值")], merges=[merge])})
+
+    receipt, _ = run(path, {A: DAY})
+
+    assert [(line.filled, line.reasons) for line in receipt.lines] == [(13, ())]
+    out = table(path, DEC)[0]
+    assert out["比價日_1"] == dt.datetime(2027, 1, 11) and out["比價日_2"] == "-"
+    assert not openpyxl.load_workbook(path)[DEC].merged_cells.ranges
+
+
+def test_a_merge_across_two_batch_rows_fills_the_lower_cell_and_is_split(tmp_path: Path) -> None:
+    """跨兩列的合併、下面那格有值、兩列都是這批：下面那格算空白、照填、那一塊拆開（拆成重構前這種情況會出錯、什麼都不寫，#724）。"""
+    merge = f"{column('ISIN Code')}3:{column('ISIN Code')}4"
+    path = build(
+        tmp_path / "通用.xlsm", {DEC: Sheet([row(A, DAY), row(B, DAY, **{"ISIN Code": "舊值"})], merges=[merge])}
+    )
+
+    receipt, _ = run(path, {A: DAY, B: DAY})
+
+    assert [(line.tdcc, line.filled, line.reasons) for line in receipt.lines] == [(A, 13, ()), (B, 13, ())]
+    assert [r["ISIN Code"] for r in table(path, DEC)] == [ISIN, ISIN]
+    assert not openpyxl.load_workbook(path)[DEC].merged_cells.ranges
+
+
+def test_error_values_count_as_blank(tmp_path: Path) -> None:
+    """錯誤值算空白照填：公式上次算出來的錯誤值、錯誤值格、文字的錯誤值。"""
+    errors = {"ISIN Code": F("1/0", Error("#DIV/0!")), "比價日_1": Error("#N/A"), "比價日_2": "#VALUE!"}
+    path = build(tmp_path / "通用.xlsm", {DEC: Sheet([row(A, DAY, **errors)])})
+
+    receipt, _ = run(path, {A: DAY})
+
+    line = receipt.lines[0]
+    assert (line.filled, line.reasons) == (13, ())
+    assert line.overwritten == (f"ISIN Code 原本是公式，改成資料庫的 {ISIN}",)
+    out = table(path, DEC)[0]
+    assert (out["ISIN Code"], out["比價日_1"], out["比價日_2"]) == (ISIN, dt.datetime(2027, 1, 11), "-")
+
+
+def test_overwritten_formulas_are_listed_in_column_order(tmp_path: Path) -> None:
+    """同一列有好幾個公式格被覆寫：說明照表上欄的順序（比價日_1 排在 ISIN Code 前面時先列它）。"""
+    headers = [h for h in HEADERS if h != "比價日_1"]
+    headers.insert(headers.index("ISIN Code"), "比價日_1")
+    formulas = {"ISIN Code": F('IF(1,"")', ""), "比價日_1": F("TODAY()")}
+    path = build(tmp_path / "通用.xlsm", {DEC: Sheet([row(A, DAY, **formulas)], headers=headers)})
+
+    receipt, _ = run(path, {A: DAY})
+
+    assert receipt.lines[0].overwritten == (
+        "比價日_1 原本是公式，改成資料庫的 2027-01-11",
+        f"ISIN Code 原本是公式，改成資料庫的 {ISIN}",
+    )
+
+
 def test_a_sheet_without_any_date_cell_gets_a_short_date_style(tmp_path: Path) -> None:
     path = build(tmp_path / "通用.xlsm", {DEC: Sheet([row(A, "2026/12/11")])})
     before = members(path)
@@ -785,6 +842,20 @@ def not_excel(path: Path, content: str) -> None:
     else:
         with zipfile.ZipFile(path, "w") as book:
             book.writestr("readme.txt", "not an Excel workbook")
+
+
+def test_the_main_window_keeps_the_preparation_list_message_as_it_is(tmp_path: Path) -> None:
+    """正式視窗照原訊息（含完整路徑），備援視窗才只寫檔名（#694）；讀準備清單在連資料庫之前，所以不需要資料庫。"""
+    path = build(tmp_path / "通用.xlsm", {DEC: Sheet([row(A, DAY)])})
+    folder = tmp_path / "沒有準備清單"
+    folder.mkdir()
+
+    with pytest.raises(GenericBackfillError) as error:
+        fill_generic_workbook(None, path, folder, PATHS)
+
+    assert str(error.value) == (
+        f"批次資料夾裡找不到準備清單：{folder / '準備清單.xlsx'}；這批的 TDCC 從批次資料夾的準備清單找，整份不寫"
+    )
 
 
 @pytest.mark.parametrize("content", ["bytes", "zip"])
