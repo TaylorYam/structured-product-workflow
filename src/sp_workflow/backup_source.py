@@ -19,12 +19,14 @@
    - 期初價格是「明日開盤價」（`order_terms.is_next_open`）：檔名等於 Strike date 的那一份，取今日開盤價，那一列的
      今日價格日期要等於 Strike date（交易日隔天日本休市時，Strike date 那份一出來就能核對，不用重貼）。
    - VWAP 不讀價格檔，留空由 TS 回填。
-   每一列都核對過日期，所以價格當成「Strike date 的下一天」那份股價檔交給 `calculate`：假日表檢查照舊（Strike date
-   要是那個市場的交易日），中間的營業日不用再推。找不到檔、日期不符、缺代碼、值衝突、價格空白時不算、寫出原因
-   （點名 UL_n、代碼、哪一份檔）。
+   價格檔是 `calculate` 的價格來源 `FileEntryPrices`（`check_terms.EntryPrices` 的備援實作，#722）：每一列都核對過
+   日期，假日表只確認 Strike date 是那個市場的交易日（`check_terms.calendar_problem` 不給取價日），中間的營業日
+   不用再推。找不到檔、日期不符、缺代碼、值衝突、價格空白時先擋下、不算，寫出原因（點名 UL_n、代碼、哪一份檔）。
 3. 風險等級：`risk_level.assess`，波動率和進場價用同一份價格檔（#708，使用者 2026-12-14 定案）：交易日之後第一份
    存在的價格檔的 200日波動率（裡面是交易日的收盤價與波動率；收盤價、開盤價進場時就是取進場價那一份，明日開盤價
    就是 Strike date 那一份）。和資料庫的正式算法（取價日＝交易日那一份）差一天，以使用者回來重跑的結果為準。
+   價格檔是 `assess` 的價格來源 `FileVolatilities`（`risk_level.VolatilitySource` 的備援實作，#722），原因直接寫出
+   那一份價格檔的檔名；`RiskLevel.price_date` 存交易日。
    評等取備援檔的評等分頁，ETF 清單只看設定檔（`risk_level.config_etfs`：備用清單＋補充 ETF）。
 4. 排列：同一個 `check_source.condition_row`（評等欄同一個 `RatingColumns`）、同一個 `Table.of`。
    風險等級待算的那幾檔，原因寫進條件來源的補充說明（`ConditionSource.notes`，#615），核對頁與 `fcn-batch` 照原樣顯示：
@@ -47,7 +49,6 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -71,10 +72,11 @@ from sp_workflow.check_terms import (
     CLOSE,
     DONE,
     OPEN,
+    Entry,
     ProductTerms,
-    Quote,
     TradeRow,
     calculate,
+    calendar_problem,
     terms_of,
 )
 from sp_workflow.credit_ratings import RatingRows
@@ -83,22 +85,24 @@ from sp_workflow.generic_backfill import GenericBackfillError, GenericReceipt, R
 from sp_workflow.generic_workbook import TradeDateSides, batch_products, write_back
 from sp_workflow.import_config import ImportConfig, ImportConfigError, load_import_config
 from sp_workflow.order_terms import NEXT_OPEN, NOT_FOUND, OrderRow, describe, is_next_open
-from sp_workflow.price_files import LAST_CLOSE, LAST_OPEN, TODAY_OPEN, VOLATILITY, PriceFolder, Unusable
+from sp_workflow.price_files import LAST_CLOSE, LAST_OPEN, TODAY_OPEN, VOLATILITY, PriceFile, PriceFolder, Unusable
 from sp_workflow.product_record import PRICING_FIELD, STRIKE_FIELD, TRADE_FIELD
 from sp_workflow.product_store import Stored, issuer_code
 from sp_workflow.product_terms import import_columns
-from sp_workflow.risk_level import PENDING, RiskLevel, RiskTerms, Volatility, assess, config_etfs
+from sp_workflow.risk_level import PENDING, RiskLevel, RiskTerms, Volatilities, assess, config_etfs
 from sp_workflow.status import ProductSource
 
 if TYPE_CHECKING:
+    from decimal import Decimal
+
     from fcn_checker.batch import BatchOutcome
     from fcn_checker.check_config import ConfigPaths
     from fcn_checker.config import ReferenceFormat
     from fcn_checker.saving import SaveReceipt
+    from fcn_checker.trading_calendar import TradingCalendar
 
 NO_WRITE_BACK = "備援核對不寫回資料庫"
 FIX_PASTE = "改好後重新貼上、重新載入預覽"  # 貼上的資料有問題時怎麼辦
-_NEXT_DAY = dt.timedelta(days=1)  # 價格當成 Strike date 下一天的股價檔交給 `calculate`（每一列的日期已核對過）
 
 
 def conditions(
@@ -154,11 +158,11 @@ def _stored(row: OrderRow, pasted: Pasted, prices: PriceFolder, config: ImportCo
         return trades
     product = terms_of(tdcc, columns)
     next_open = is_next_open(pasted.orders[tdcc][0][1].get(PRICING_FIELD))  # 讀得到的這檔只有一列（#680）
-    found = _prices(product, next_open, prices)
-    if isinstance(found, str):
-        return found
-    price_dates, quotes = found
-    calc = calculate(product, trades, price_dates, quotes, (), config.calendar)
+    entry_prices = FileEntryPrices(prices, config.calendar, next_open=next_open)
+    blocked = entry_prices.blocked(product)
+    if blocked:
+        return blocked
+    calc = calculate(product, trades, entry_prices, ())
     if calc.status != DONE:
         why = f"（{calc.reason}）" if calc.reason else ""
         return f"備援算出的核對條件不是「{DONE}」：{calc.status}{why}；改好貼上的資料或價格檔再核對"
@@ -184,38 +188,93 @@ def _trades(tdcc: str, pasted: Pasted) -> list[TradeRow] | str:
     return [TradeRow(*(trade[column] for column in CHECK_TRADE_COLUMNS)) for trade in found]
 
 
-_Prices = tuple[list[dt.date], dict[tuple[dt.date, str], Quote]]
 FILE_AFTER = "波動率要用交易日之後第一份價格檔（同進場價）"  # 找不到那一份時的原因開頭（#708）
 
 
-def _prices(product: ProductTerms, next_open: bool, folder: PriceFolder) -> _Prices | str:
-    """一檔的進場價從價格檔取（模組說明的取價規則）；VWAP 與看不懂的期初定價不讀檔（`calculate` 自己處理）。
-    回傳 ([Strike date 的下一天], {(那一天, 代碼): Quote})，不能用時回傳原因（點名 UL_n、代碼、哪一份檔）。"""
-    strike = product.strike_date
-    pricing = (product.initial_pricing or "").strip()
-    if strike is None or (not next_open and pricing not in (CLOSE, OPEN)):
-        return [], {}  # 沒有 Strike date（import_columns 已擋下）、VWAP 或看不懂的期初定價：交給 calculate
-    if next_open:
-        label, column, found = NEXT_OPEN, TODAY_OPEN, folder.file_on(strike)
-    else:
-        label, column, found = pricing, (LAST_CLOSE if pricing == CLOSE else LAST_OPEN), folder.file_after(strike)
-    head = f"期初價格是{label}（Strike date {strike}）"
-    if isinstance(found, str):
-        return f"{head}：{found}，算不出進場價；價格檔更新後再重新載入"
-    day = strike + _NEXT_DAY
-    quotes: dict[tuple[dt.date, str], Quote] = {}
-    problems = []
-    for n, code in enumerate(product.underlyings, 1):
-        if not code:
-            continue
-        value = found.value(code, column, on=strike)
-        if isinstance(value, Unusable):
-            problems.append(f"UL_{n} {code}：{value}")
+class FileEntryPrices:
+    """進場價的價格檔來源（`check_terms.EntryPrices` 的備援實作，#722；模組說明的取價規則）：一檔一個，
+    `next_open` 是起單建檔的期初價格寫「明日開盤價」（商品條件裡是開盤價）。
+
+    - `blocked`：找不到檔、有代碼不能用（`price_files.Unusable`）時不算的原因，`_stored` 先擋下。
+    - `entry`：每一列的日期已核對是 Strike date，假日表只確認 Strike date 是那個市場的交易日；原值不是正數時，
+      原因稱「價格檔 YYYYMMDD.xlsx 的昨日收盤價…」。用的那一份記成 `Calculation.price_date`（備援不存）。"""
+
+    def __init__(self, folder: PriceFolder, calendar: TradingCalendar, *, next_open: bool) -> None:
+        self.folder = folder
+        self.calendar = calendar
+        self.next_open = next_open
+
+    def blocked(self, product: ProductTerms) -> str:
+        """不能算進場價的原因（點名 UL_n、代碼、哪一份檔），可以算時空字串；VWAP 與看不懂的期初定價不讀檔
+        （`calculate` 自己處理）。"""
+        strike = product.strike_date
+        pricing = (product.initial_pricing or "").strip()
+        if strike is None or (not self.next_open and pricing not in (CLOSE, OPEN)):
+            return ""  # 沒有 Strike date（import_columns 已擋下）、VWAP 或看不懂的期初定價：交給 calculate
+        head, column, found = self._file(strike, pricing)
+        if isinstance(found, str):
+            return f"{head}：{found}，算不出進場價；價格檔更新後再重新載入"
+        problems = [
+            f"UL_{n} {code}：{value}"
+            for n, code in enumerate(product.underlyings, 1)
+            if code and isinstance(value := found.value(code, column, on=strike), Unusable)
+        ]
+        if problems:
+            return f"{head}，價格檔 {found.name}：{'；'.join(problems)}，算不出進場價"
+        return ""
+
+    def entry(self, product: ProductTerms, pricing: str) -> Entry:
+        strike = product.strike_date
+        assert strike is not None  # calculate 只在有 Strike date 時問
+        head, column, found = self._file(strike, pricing)
+        if isinstance(found, str):  # `blocked` 已擋下；直接呼叫時照樣是等股價
+            return Entry(None, waiting=f"{head}：{found}")
+        values: dict[str, Decimal | str] = {}
+        for code in product.underlyings:
+            if code:
+                value = found.value(code, column, on=strike)
+                problem = calendar_problem(self.calendar, code, strike)
+                values[code] = problem or (str(value) if isinstance(value, Unusable) else value)
+        return Entry(found.day, where=f"價格檔 {found.name} ", column=column, values=values)
+
+    def _file(self, strike: dt.date, pricing: str) -> tuple[str, str, PriceFile | str]:
+        """(原因開頭, 取哪一欄, 那一份價格檔或找不到的原因)。"""
+        if self.next_open:
+            label, column, found = NEXT_OPEN, TODAY_OPEN, self.folder.file_on(strike)
         else:
-            quotes[(day, code)] = Quote(value, None) if column == LAST_CLOSE else Quote(None, value)
-    if problems:
-        return f"{head}，價格檔 {found.name}：{'；'.join(problems)}，算不出進場價"
-    return [day], quotes
+            label, column, found = (
+                pricing,
+                (LAST_CLOSE if pricing == CLOSE else LAST_OPEN),
+                self.folder.file_after(strike),
+            )
+        return f"期初價格是{label}（Strike date {strike}）", column, found
+
+
+class FileVolatilities:
+    """風險等級波動率的價格檔來源（`risk_level.VolatilitySource` 的備援實作，#722）：交易日之後第一份價格檔的
+    200日波動率（#708：和進場價同一份），原因寫出那一份的檔名；備援只看那一份，不再往後找。
+    `RiskLevel.price_date` 存交易日（使用者 2026-12-15）。"""
+
+    def __init__(self, folder: PriceFolder) -> None:
+        self.folder = folder
+
+    def volatilities(self, terms: RiskTerms) -> Volatilities:
+        trade_date = terms.trade_date
+        assert trade_date is not None  # assess 只在有交易日時問
+        found = self.folder.file_after(trade_date)
+        if isinstance(found, str):
+            return Volatilities(None, missing=f"{FILE_AFTER}，{found}")
+        where = f"價格檔 {found.name} "
+        values: dict[str, Decimal | str] = {}
+        for code in terms.codes:
+            value = found.value(code, VOLATILITY) if found.lines.get(code) else None
+            if value is None:
+                values[code] = f"{where}沒有這個代碼"
+            elif isinstance(value, Unusable):  # 好幾列不同是衝突；空白、不是數字都是沒有波動率
+                values[code] = f"{where}這個代碼有好幾列、值不同" if value.conflict else f"{where}沒有 200 日波動率"
+            else:
+                values[code] = value
+        return Volatilities(trade_date, values=values)
 
 
 def _risk(found: Stored, book: BackupBook, prices: PriceFolder, config: ImportConfig) -> RiskLevel:
@@ -234,35 +293,12 @@ def risk_of(
     config: ImportConfig,
 ) -> RiskLevel:
     """一檔商品條件的欄（交易日、發行機構、天期、標的）的風險等級（核對與備援的寄信草稿，#617，用同一個）：
-    波動率取交易日之後第一份價格檔（#708：和進場價同一份），評等取 `ratings`（備援檔的評等分頁）。
-    `assess` 把那一份的波動率當成交易日的（取價日只在 `RiskTerms.price_date` 決定，#496）。
+    波動率取交易日之後第一份價格檔（`FileVolatilities`；#708：和進場價同一份），評等取 `ratings`（備援檔的評等分頁）。
     上手代號先看 TDCC 前三碼（`issuer_code`），所以沒有發行機構欄時照樣算得出來。"""
     underlyings = tuple(columns.get(f"underlying_{n}") for n in range(1, 6))
     issuer = issuer_code(tdcc, str(columns.get("issuer") or ""), config)
     terms = RiskTerms(tdcc, issuer, trade_date, columns.get("tenor_months"), underlyings)
-    etfs = config_etfs(config)
-    found = prices.file_after(trade_date)
-    if isinstance(found, str):  # 交易日之後還沒有或讀不了：其他缺的照 assess 寫，股價檔那一句換成找不到哪一份
-        risk = assess(terms, [], {}, ratings, config.index_underlyings, etfs)
-        none_before = f"沒有取價日在交易日 {trade_date} 以前（含）的股價檔"
-        return replace(risk, reason=risk.reason.replace(none_before, f"{FILE_AFTER}，{found}"))
-    volatilities: dict[tuple[dt.date, str], Volatility] = {}
-    for code in terms.codes:
-        if not found.lines.get(code):
-            continue  # 沒有這個代碼（assess 寫「沒有這個代碼」）
-        value = found.value(code, VOLATILITY)
-        if isinstance(value, Unusable):  # 好幾列不同記成衝突；空白、不是數字都是沒有波動率
-            volatilities[(trade_date, code)] = Volatility(None, conflict=value.conflict)
-        else:
-            volatilities[(trade_date, code)] = Volatility(value)
-    risk = assess(terms, [trade_date], volatilities, ratings, config.index_underlyings, etfs)
-    return replace(risk, reason=_in_file(risk.reason, trade_date, found.name))
-
-
-def _in_file(reason: str, day: dt.date, name: str) -> str:
-    """`assess` 的原因把「股價檔（取價日 交易日）」換成讀的那一份價格檔的檔名；備援只看那一份，不再往後找。"""
-    reason = reason.replace("，交易日之後也還沒有一份所有標的都有的股價檔", "")
-    return reason.replace(f"股價檔（取價日 {day}）", f"價格檔 {name} ")
+    return assess(terms, FileVolatilities(prices), ratings, config.index_underlyings, config_etfs(config))
 
 
 class BackupSource:

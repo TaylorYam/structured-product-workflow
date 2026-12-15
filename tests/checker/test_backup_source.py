@@ -446,6 +446,22 @@ def test_a_conflicting_price_names_the_underlying_and_file(tmp_path) -> None:
     )
 
 
+def test_a_price_that_is_not_positive_names_the_price_file(tmp_path) -> None:
+    """#722（使用者 2026-12-15 同意的行為變更）：原因寫出那一份價格檔與欄名，不再是假造的「Strike date + 1」取價日。"""
+    s = spec()
+    first = s.underlyings[0].ticker
+    lines = [price_synth.line(first, -1.5, last=TRADE_DAY), *price_lines(s)[1:]]
+    files = {TRADE_DAY: price_lines(s, last=BEFORE_DAY), PRICE_DAY: lines}
+
+    source = from_backup(backup_of(tmp_path, s, files=files), s.product_code)
+
+    assert not source.sheet.rows
+    assert source.sheet.absent[s.product_code] == (
+        f"備援算出的核對條件不是「完成」：待確認（UL_1 {first}：價格檔 20261106.xlsx 的昨日收盤價 -1.5 不是正數）"
+        "；改好貼上的資料或價格檔再核對"
+    )
+
+
 # ---------- 不核對的原因 ----------
 
 

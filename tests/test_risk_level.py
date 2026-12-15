@@ -23,6 +23,7 @@ from sp_workflow.risk_level import (
     PENDING,
     RiskLevel,
     RiskTerms,
+    StoredVolatilities,
     Volatility,
     _detail,
     _detail_json,
@@ -74,7 +75,7 @@ SHEET_VOLS = vols(**_SHEET)
 
 
 def assess_with(product: RiskTerms, found=SHEET_VOLS, dates=(TRADE,), ratings=RATINGS, indices=(), etfs=()):
-    return assess(product, list(dates), found, ratings, frozenset(indices), frozenset(etfs))
+    return assess(product, StoredVolatilities(list(dates), found), ratings, frozenset(indices), frozenset(etfs))
 
 
 # ---------- 各分數的門檻 ----------
@@ -304,7 +305,7 @@ def test_the_price_file_is_the_trade_date_one_else_the_latest_before() -> None:
 
 
 def test_the_terms_choose_the_price_file_for_the_assessment_and_the_volatility_loader() -> None:
-    """#496：`assess` 與讀波動率的 `_volatilities` 都問 `RiskTerms.price_date`。"""
+    """#496：資料庫的價格來源 `StoredVolatilities` 與讀波動率的 `_volatilities` 都問 `RiskTerms.price_date`。"""
     sept_3, sept_8 = dt.date(2026, 9, 3), dt.date(2026, 9, 8)
 
     assert terms().price_date([sept_3, TRADE, sept_8]) == TRADE

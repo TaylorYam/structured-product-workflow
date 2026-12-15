@@ -44,7 +44,7 @@ from generic_workbook_synth import (
     sheet_part,
 )
 from order_synth import CONFIG
-from sp_workflow.check_terms import DONE, ProductTerms, Quote, TradeRow, calculate
+from sp_workflow.check_terms import DONE, ProductTerms, Quote, StoredEntryPrices, TradeRow, calculate
 from sp_workflow.generic_backfill import DATABASE, NOT_FOUND, FillValues, GenericBackfillError
 from sp_workflow.generic_workbook import (
     DatabaseTradeDates,
@@ -405,7 +405,7 @@ def test_next_day_open_prices_are_the_open_after_the_strike_date_and_its_percent
         (fri, "DDD JT"): Quote(Decimal(1), Decimal(1)),  # 週五的檔是週四的價格：不用
         (mon, "DDD JT"): Quote(Decimal("3500"), Decimal("3456.78915")),  # 週一的檔：週五（Strike date）的開盤價
     }
-    calculation = calculate(terms, trades, [fri, mon], quotes, set(), CONFIG.calendar)
+    calculation = calculate(terms, trades, StoredEntryPrices([fri, mon], quotes, CONFIG.calendar), set())
     assert calculation.status == DONE and calculation.price_date == mon
     assert calculation.prices == (
         UnderlyingPrice(

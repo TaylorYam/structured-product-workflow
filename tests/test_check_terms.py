@@ -18,6 +18,7 @@ from sp_workflow.check_terms import (
     CheckTermsError,
     ProductTerms,
     Quote,
+    StoredEntryPrices,
     TradeRow,
     calculate,
     recalculate,
@@ -74,7 +75,7 @@ def quotes(price_date: dt.date, **by_code: tuple[str, str | None]) -> dict:
 def calc(terms: ProductTerms, trades=None, dates=(FRI,), found=None, released=()):
     trades = [row()] if trades is None else trades
     found = quotes(FRI, AAA_UW=("100.5", "99.25"), BBB_UN=("50", "49")) if found is None else found
-    return calculate(terms, trades, list(dates), found, set(released), CALENDAR)
+    return calculate(terms, trades, StoredEntryPrices(list(dates), found, CALENDAR), set(released))
 
 
 # ---------- 進場價與三個價格 ----------
@@ -194,7 +195,7 @@ def test_without_a_later_price_file_it_waits_for_prices() -> None:
 
 
 def test_the_terms_choose_the_price_file_for_the_calculation_and_the_quote_loader() -> None:
-    """#496：`calculate` 與讀股價的 `_quotes` 都問 `ProductTerms.price_date`。"""
+    """#496：資料庫的價格來源 `StoredEntryPrices` 與讀股價的 `_quotes` 都問 `ProductTerms.price_date`。"""
     assert product(strike_date=FRI).price_date([THU, FRI, MON, TUE]) == MON, "Strike date 當天的不算"
     assert product(strike_date=FRI).price_date([THU, FRI]) is None
     assert product(strike_date=None).price_date([MON]) is None
