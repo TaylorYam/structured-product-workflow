@@ -7,12 +7,15 @@
 - `recalculate`：重算還沒鎖住的商品，回傳每檔的狀態（完成／等股價／等交易明細／待確認）與風險等級。
 - `release_differences`：作業人員放行交叉比對的差異（記 Windows 使用者名稱與時間），再重算那一檔。
 - `recalculate_corrected`：更正商品條件（#55、ADR 0014）或交易明細（#116、ADR 0018）後重算那一檔，已鎖住也算；VWAP 保留 TS 回填的價格。
-- `calculate`：一檔商品的計算本身（不碰資料庫）。
+- `calculate`：一檔商品的計算本身（不碰資料庫），進場價向「價格來源」（`EntryPrices`，#722）要：資料庫是
+  `StoredEntryPrices`（股價表），備援是 `backup_source.FileEntryPrices`（價格檔資料夾）。
 
 規則：
 - 進場價：取價日比 Strike date（S）晚的第一份股價檔。依交易所假日表確認 S 是標的市場的交易日，
   而且 S 和取價日之間沒有該市場的其他交易日（股價檔裡是前一個交易日的價格）。收盤價取「最新收盤價」、
-  開盤價取「最新開盤價」；VWAP 不算（由 TS 回填，#68），也不算待確認。
+  開盤價取「最新開盤價」；VWAP 不算（由 TS 回填，#68），也不算待確認。選哪一份、怎麼確認是 S 的價格、
+  每個代碼的原因怎麼寫，在價格來源（上面是資料庫的 `StoredEntryPrices`）；期初定價種類、`UL_n` 前綴、
+  進場價要是正數與下面的價格只在 `calculate` 寫一次。
 - 執行價／下限價／KO 價 = 股價檔原值 × 執行價(%)／KI(%)／KO(%) ÷ 100；四個價格各自 half-up 到小數第 4 位。
   KI 型態 NONE 時下限價空白。標的有問題時只有那個標的的價格空白。
 - 分公司配置：交易明細的列（取消的列不在資料庫，PB 也算）同一分公司金額加總，依出現先後，
@@ -31,9 +34,9 @@ import datetime as dt
 import getpass
 import json
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from fcn_checker.fields import PRICE_FIELDS
 from sp_workflow.database import OperatorError, require_in_transaction
@@ -111,7 +114,7 @@ class ProductTerms:
 
     def price_date(self, price_dates: Sequence[dt.date]) -> dt.date | None:
         """這檔用哪一份股價檔（`price_file_after`）；沒有 Strike date 或還沒有比它晚的股價檔時 None。
-        `calculate` 與讀股價的 `_quotes` 都問這裡，取價日只在一處決定（#496）。"""
+        資料庫的價格來源 `StoredEntryPrices` 與讀股價的 `_quotes` 都問這裡，取價日只在一處決定（#496）。"""
         return None if self.strike_date is None else price_file_after(self.strike_date, price_dates)
 
 
@@ -136,6 +139,66 @@ class Quote:
 
 
 @dataclass(frozen=True)
+class Entry:
+    """價格來源回答的一檔進場價：用哪一份、每個代碼的原值或不能用的原因（不含 `UL_n 代碼：`，`calculate` 補）。"""
+
+    price_date: dt.date | None  # 用的那一份（`Calculation.price_date`）；None：還沒有那一份，等股價
+    waiting: str = ""  # 還沒有那一份時寫進說明的那句
+    where: str = ""  # 原值不是正數時，原因裡怎麼稱呼這一份（例：「股價檔（取價日 D）」）
+    column: str = ""  # 原值是哪一欄（例：「最新收盤價」）
+    values: Mapping[str, Decimal | str] = field(default_factory=dict)  # 每個標的代碼 → 原值，或不能用的原因
+
+
+class EntryPrices(Protocol):
+    """進場價的價格來源（#722）：這檔（期初定價 `pricing` 是收盤價或開盤價、有 Strike date）用哪一份價格、
+    每個標的代碼的原值或原因。資料庫是 `StoredEntryPrices`，備援是 `backup_source.FileEntryPrices`。"""
+
+    def entry(self, product: ProductTerms, pricing: str) -> Entry: ...
+
+
+@dataclass(frozen=True)
+class StoredEntryPrices:
+    """資料庫的股價表（`EntryPrices`）：`price_dates` 是已匯入的股價檔取價日（由小到大），`quotes` 以
+    (取價日, 代碼) 查價格（`_quotes` 只讀每檔用到的那一份），`calendar` 是交易所假日表。
+
+    取價日比 Strike date 晚的第一份（`ProductTerms.price_date`）；假日表確認 S 是交易日、S 和取價日之間沒有別的
+    交易日（`calendar_problem`），再查價格。"""
+
+    price_dates: Sequence[dt.date]
+    quotes: Mapping[tuple[dt.date, str], Quote]
+    calendar: TradingCalendar
+
+    def entry(self, product: ProductTerms, pricing: str) -> Entry:
+        strike_date = product.strike_date
+        assert strike_date is not None  # calculate 只在有 Strike date 時問
+        price_date = product.price_date(self.price_dates)
+        if price_date is None:
+            return Entry(None, waiting=f"還沒有取價日比 Strike date {strike_date} 晚的股價檔")
+        where = f"股價檔（取價日 {price_date}）"
+        column = "最新收盤價" if pricing == CLOSE else "最新開盤價"
+        values = {
+            code: self._value(code, strike_date, price_date, pricing, where, column)
+            for code in product.underlyings
+            if code
+        }
+        return Entry(price_date, where=where, column=column, values=values)
+
+    def _value(
+        self, code: str, strike_date: dt.date, price_date: dt.date, pricing: str, where: str, column: str
+    ) -> Decimal | str:
+        problem = calendar_problem(self.calendar, code, strike_date, price_date)
+        if problem:
+            return problem
+        quote = self.quotes.get((price_date, code))
+        if quote is None:
+            return f"{where}沒有這個代碼"
+        if quote.conflict:
+            return f"{where}這個代碼有好幾列、值不同"
+        raw = quote.last_close if pricing == CLOSE else quote.last_open
+        return f"{where}沒有{column}" if raw is None else raw
+
+
+@dataclass(frozen=True)
 class Calculation:
     status: str
     reason: str
@@ -148,13 +211,10 @@ class Calculation:
 def calculate(
     product: ProductTerms,
     trades: Sequence[TradeRow],
-    price_dates: Sequence[dt.date],
-    quotes: Mapping[tuple[dt.date, str], Quote],
+    source: EntryPrices,
     released: Collection[tuple[str, str, str]],
-    calendar: TradingCalendar,
 ) -> Calculation:
-    """一檔商品的核對條件。`price_dates` 是已匯入的股價檔取價日（由小到大），`quotes` 以 (取價日, 代碼) 查價格，
-    `released` 是放行過的差異（`Difference.key`）。"""
+    """一檔商品的核對條件。進場價向 `source`（價格來源）要，`released` 是放行過的差異（`Difference.key`）。"""
     problems: list[str] = []
     notes: list[str] = []
     underlyings = [(n, code) for n, code in enumerate(product.underlyings, 1) if code]
@@ -173,14 +233,15 @@ def calculate(
     elif product.strike_date is None:
         problems.append("沒有 Strike date，找不到股價檔")
     else:
-        price_date = product.price_date(price_dates)
+        entry = source.entry(product, pricing)
+        price_date = entry.price_date
         if price_date is None:
             waiting_prices = True
-            notes.append(f"還沒有取價日比 Strike date {product.strike_date} 晚的股價檔")
+            notes.append(entry.waiting)
         else:
             found = []
             for n, code in underlyings:
-                price, problem = _underlying_price(product, pricing, n, code, price_date, quotes, calendar)
+                price, problem = _underlying_price(product, n, code, entry)
                 found.append(price)
                 if problem:
                     problems.append(f"UL_{n} {code}：{problem}")
@@ -241,49 +302,33 @@ def cross_check(product: ProductTerms, trades: Sequence[TradeRow]) -> list[Diffe
     return differences
 
 
-def _underlying_price(
-    product: ProductTerms,
-    pricing: str,
-    n: int,
-    code: str,
-    price_date: dt.date,
-    quotes: Mapping[tuple[dt.date, str], Quote],
-    calendar: TradingCalendar,
-) -> tuple[UnderlyingPrice, str]:
+def _underlying_price(product: ProductTerms, n: int, code: str, entry: Entry) -> tuple[UnderlyingPrice, str]:
     """一個標的的四個價格與問題（空字串表示沒問題）；有問題時價格空白。"""
     blank = UnderlyingPrice(n, code)
-    strike_date = product.strike_date
-    assert strike_date is not None
-    problem = _calendar_problem(calendar, code, strike_date, price_date)
-    if problem:
-        return blank, problem
-    quote = quotes.get((price_date, code))
-    if quote is None:
-        return blank, f"股價檔（取價日 {price_date}）沒有這個代碼"
-    if quote.conflict:
-        return blank, f"股價檔（取價日 {price_date}）這個代碼有好幾列、值不同"
-    raw = quote.last_close if pricing == CLOSE else quote.last_open
-    column = "最新收盤價" if pricing == CLOSE else "最新開盤價"
-    if raw is None:
-        return blank, f"股價檔（取價日 {price_date}）沒有{column}"
+    raw = entry.values[code]
+    if isinstance(raw, str):
+        return blank, raw
     if raw <= 0:
-        return blank, f"股價檔（取價日 {price_date}）的{column} {raw} 不是正數"
+        return blank, f"{entry.where}的{entry.column} {raw} 不是正數"
     strike, ki, ko = derived_prices(raw, product.strike_pct, product.ki_pct, product.ko_pct, product.barrier_type)
     return UnderlyingPrice(n, code, initial=round_price(raw), strike=strike, ki=ki, ko=ko), ""
 
 
-def _calendar_problem(calendar: TradingCalendar, code: str, strike_date: dt.date, price_date: dt.date) -> str:
-    """S 要是標的市場的交易日，而且 S 和取價日之間沒有這個市場的其他交易日。"""
+def calendar_problem(
+    calendar: TradingCalendar, code: str, strike_date: dt.date, price_date: dt.date | None = None
+) -> str:
+    """S 要是標的市場的交易日；給了股價檔的取價日 `price_date` 時，S 和取價日之間也不能有這個市場的其他交易日
+    （股價檔裡是前一個交易日的價格）。價格檔每一列自己寫了價格日期、已核對是 S（備援，`backup_source`），不給。"""
     market = calendar.market_of(code)
     if market is None:
         return "交易所不在交易所假日表，無法確認股價檔是不是 Strike date 的價格"
-    if not market.covers(strike_date, price_date):
-        return (
-            f"{strike_date}～{price_date} 不在{market.name}假日表的涵蓋範圍"
-            f"（{market.covered_from}～{market.covered_through}）"
-        )
+    if not market.covers(strike_date, price_date or strike_date):
+        span = strike_date if price_date is None else f"{strike_date}～{price_date}"
+        return f"{span} 不在{market.name}假日表的涵蓋範圍（{market.covered_from}～{market.covered_through}）"
     if not _trading_day(market, strike_date):
         return f"Strike date {strike_date} 不是{market.name}的交易日"
+    if price_date is None:
+        return ""
     between = [
         day
         for day in (strike_date + dt.timedelta(days=i) for i in range(1, (price_date - strike_date).days))
@@ -443,19 +488,12 @@ def _recalculate(
     keys = [p.tdcc for p in products]
     trades = stored_trades(conn, keys)
     price_dates = [d for (d,) in conn.execute("SELECT DISTINCT price_date FROM workflow.price_import ORDER BY 1")]
-    quotes = _quotes(conn, products, price_dates)
+    prices = StoredEntryPrices(price_dates, _quotes(conn, products, price_dates), calendar)
     released = _released(conn, keys)
     stored = {s.tdcc: calc for s in found if (calc := _stored(s)) is not None}
     lines = []
     for was, product in zip(found, products, strict=True):
-        calc = calculate(
-            product,
-            trades.get(product.tdcc, []),
-            price_dates,
-            quotes,
-            released.get(product.tdcc, set()),
-            calendar,
-        )
+        calc = calculate(product, trades.get(product.tdcc, []), prices, released.get(product.tdcc, set()))
         old = stored.get(product.tdcc)
         if vwap_from is not None and _pricing(product.initial_pricing) == VWAP:
             calc = _keep_vwap(calc, product, vwap_from, () if old is None else old.prices)

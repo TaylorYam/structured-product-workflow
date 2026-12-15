@@ -1,6 +1,6 @@
 # 0035: 不需資料庫的備援核對／Database-Free Backup Check
 
-- 狀態／Status: Accepted（已實作：備援檔讀取 #613、核對條件與 `fcn-batch --backup` #614、入口視窗 `spw-backup` #615、回填通用 #616、寄信草稿 #617、打包與發佈 #612、作業說明與回來重跑的驗證 #618、股價改讀每日價格檔 #682、交易明細與起單建檔改在視窗貼上 #683、正式視窗的回填通用直接寫回 ELN 通用工作簿 #691、備援視窗放回頁的回填通用 #690（共用 #691 的核心）、貼上區改成準備頁固定表頭的表格 #704；公司電腦從公槽執行的實測仍待 #612／implemented: reading the backup workbook (#613), check terms with `fcn-batch --backup` (#614), the `spw-backup` entry window (#615), the generic backfill (#616), mail drafts (#617), packaging and release (#612), the operator guide with rerun verification (#618), prices from the daily price files (#682), trade rows and the order sheet pasted in the window (#683), the regular window's generic backfill writing straight into the ELN generic workbook (#691), the backup window's return-tab generic backfill (#690, reusing the #691 core), and fixed-header paste tables on the prepare tab (#704); running from the shared drive on company computers is still to be tested in #612）
+- 狀態／Status: Accepted（已實作：備援檔讀取 #613、核對條件與 `fcn-batch --backup` #614、入口視窗 `spw-backup` #615、回填通用 #616、寄信草稿 #617、打包與發佈 #612、作業說明與回來重跑的驗證 #618、股價改讀每日價格檔 #682、交易明細與起單建檔改在視窗貼上 #683、正式視窗的回填通用直接寫回 ELN 通用工作簿 #691、備援視窗放回頁的回填通用 #690（共用 #691 的核心）、貼上區改成準備頁固定表頭的表格 #704、核對條件與風險等級向價格來源取價 #722；公司電腦從公槽執行的實測仍待 #612／implemented: reading the backup workbook (#613), check terms with `fcn-batch --backup` (#614), the `spw-backup` entry window (#615), the generic backfill (#616), mail drafts (#617), packaging and release (#612), the operator guide with rerun verification (#618), prices from the daily price files (#682), trade rows and the order sheet pasted in the window (#683), the regular window's generic backfill writing straight into the ELN generic workbook (#691), the backup window's return-tab generic backfill (#690, reusing the #691 core), fixed-header paste tables on the prepare tab (#704), and check terms and risk levels taking prices from a price source (#722); running from the shared drive on company computers is still to be tested in #612）
 - 日期／Date: 2026-11-30
 - 追蹤／Tracking: #608（提案／proposal）、#611（施作路線／implementation roadmap）
 - 補充／Completes: [ADR 0001](0001-postgresql-workflow-storage.md)（公司伺服器上線前的備援）、[ADR 0013](0013-check-from-database.md)（資料庫是正式紀錄）／ADR 0001 (a fallback until the company server exists) and ADR 0013 (the database is the record of truth)
@@ -118,6 +118,18 @@
 - **搬到「1 準備」、TDCC 交叉比對**：準備頁由上到下是交易明細、起單建檔兩個表格，下面是開始準備；核對頁拿掉貼上區。準備頁不再貼 TDCC：交易明細上沒取消的 TDCC（重複只留一個）、起單建檔也有的才準備；都已取消的、起單建檔沒有的、不支援的商品不準備並在結果表寫原因；起單建檔多出來的列（其他交易日的）不管。按「開始準備」時兩份內容存進新的批次資料夾，核對、回填通用、寄信草稿讀那兩份。
 - **準備後改表格不處理**：要用新內容就從頭重新準備。拿掉「改了貼上區時預覽失效」與「重開視窗帶回、從批次資料夾帶回」：核對讀的是批次資料夾裡的檔，以前的批次資料夾本來就存著那天的兩份。
 
+### 補充（2026-12-15，#722）
+
+「同一個 `calculate`、`assess`、不複製規則」的接點改成價格來源：核對條件與風險等級向價格來源要價格（`check_terms.EntryPrices`、`risk_level.VolatilitySource`），資料庫是股價表（`StoredEntryPrices`、`StoredVolatilities`），備援是價格檔資料夾（`backup_source.FileEntryPrices`、`FileVolatilities`）。選哪一份、怎麼確認是要的日期、每個代碼的原因怎麼寫，留在各自的實作；期初定價種類、`UL_n` 前綴、進場價要是正數、執行價／下限價／KO 價與評分仍只在 `calculate`、`assess` 寫一次。備援不再把價格檔說成「Strike date + 1」的股價檔，也不再改寫 `assess` 寫好的原因。
+
+備援的輸出有三項變更（正式流程不變）；前兩項使用者 2026-12-15 同意：
+
+- 價格檔裡的價格不是正數：原因從「股價檔（取價日 Strike date + 1）的最新收盤價 X 不是正數」改成「價格檔 YYYYMMDD.xlsx 的昨日收盤價 X 不是正數」。欄名是讀的那一欄：開盤價進場是「昨日開盤價」、明日開盤價是「今日開盤價」（原本都寫「最新開盤價」）。
+- Strike date 剛好是假日表涵蓋範圍的最後一天：以前檢查 Strike date～Strike date + 1、擋下（待確認）；現在價格檔的列已核對是 Strike date 的價格，假日表只確認 Strike date，照常算出、照常核對。
+- Strike date 整個落在假日表涵蓋範圍之外：照舊擋下（待確認），原因不再寫假造的 Strike date + 1。例：原本「UL_1 AAA UW：2026-10-15～2026-10-16 不在美國假日表的涵蓋範圍（…）」，現在「UL_1 AAA UW：2026-10-15 不在美國假日表的涵蓋範圍（…）」。
+
+備援風險等級的 `RiskLevel.price_date` 照舊存交易日。
+
 ## English
 
 ### Context
@@ -230,3 +242,15 @@ Operator feedback after trying #683, decided by the user on 2026-12-14. The #683
 - **Fixed-header tables, data rows only**: both paste areas become tables whose headers the program fixes (the trade rows' new 17-column layout and the current order sheet's 28 columns, three of them hidden in the order sheet and filled with blanks when only visible cells are copied; the legacy layout is not accepted), and operators paste only data rows; a header row copied by mistake is dropped, and too many columns, a wrong TDCC column, or a date column without dates (columns out of line) pastes nothing. The tables only take pastes, deleting the selected rows, and clearing; no cell-by-cell editing (no new dependency: `ttk.Treeview`). Saving adds the header, so the reading rules, the saved files, and `fcn-batch --backup` are unchanged. The trade rows' UF is shown as a percentage on the table, as in Excel.
 - **Moved to 「1 準備」, TDCCs from a cross-check**: the prepare tab has the trade-row and order-sheet tables above 「開始準備」; the check tab loses its paste areas. The prepare tab no longer takes TDCCs: a TDCC with a trade row not cancelled (duplicates kept once) is prepared when the order sheet also has it; one whose rows are all cancelled, one missing from the order sheet, and unsupported products are not prepared, with the reason in the result table; extra order-sheet rows (other trade dates) are ignored. 「開始準備」 saves both into the new batch folder, which checking, the generic backfill, and mail drafts read.
 - **Editing the tables after preparing is not handled**: to use new content, prepare again from the start. "Editing a paste area invalidates the preview" and "restore on reopening / 從批次資料夾帶回" are removed: checking reads the batch folder's files, and an earlier batch folder already keeps that day's two files.
+
+### Addendum (2026-12-15, #722)
+
+The seam behind "the same `calculate` and `assess`, no copied rules" is now a price source: check terms and risk levels ask a price source for prices (`check_terms.EntryPrices`, `risk_level.VolatilitySource`); the database implementation is the price tables (`StoredEntryPrices`, `StoredVolatilities`) and the backup one is the price folder (`backup_source.FileEntryPrices`, `FileVolatilities`). Which file to use, how to confirm it is for the wanted date, and how each code's reason reads stay in each implementation; the initial pricing kind, the `UL_n` prefix, the positive entry price rule, the strike/KI/KO prices, and the scoring are still written once in `calculate` and `assess`. The backup no longer presents a price file as the price file of "Strike date + 1" and no longer rewrites the reasons `assess` wrote.
+
+The backup's output changes in three ways (the regular workflow is unchanged); the user agreed to the first two on 2026-12-15:
+
+- A price in a price file that is not positive: the reason changes from 「股價檔（取價日 Strike date + 1）的最新收盤價 X 不是正數」 to 「價格檔 YYYYMMDD.xlsx 的昨日收盤價 X 不是正數」. The column named is the one read: 昨日開盤價 for an initial price at the open and 今日開盤價 for 明日開盤價 (both used to read 最新開盤價).
+- A Strike date on the last day covered by the holiday calendar: it used to check Strike date to Strike date + 1 and stop (待確認); since the price file's row is already confirmed as the Strike date's price, the calendar now checks only the Strike date, and the product is calculated and checked as usual.
+- A Strike date entirely outside the holiday calendar's coverage: still stopped (待確認), but the reason no longer shows the fabricated Strike date + 1. For example, 「UL_1 AAA UW：2026-10-15～2026-10-16 不在美國假日表的涵蓋範圍（…）」 becomes 「UL_1 AAA UW：2026-10-15 不在美國假日表的涵蓋範圍（…）」.
+
+The backup risk level's `RiskLevel.price_date` still stores the trade date.

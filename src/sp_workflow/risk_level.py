@@ -3,7 +3,8 @@
 算核對條件時一起算（`check_terms.recalculate`）：還沒鎖住的商品每次都算，和上一次不同才寫入 `workflow.risk_level`；
 已鎖住的商品只在還沒有風險等級（本功能上線前就鎖住的）或還是待算時（#525）算，有了等級之後凍結、不再重算
 （更正已鎖住的商品也不重算），留下承作當時的判斷。對外：
-- `assess`：一檔的計算本身（不碰資料庫）。
+- `assess`：一檔的計算本身（不碰資料庫），波動率向「價格來源」（`VolatilitySource`，#722）要：資料庫是
+  `StoredVolatilities`（股價表），備援是 `backup_source.FileVolatilities`（價格檔資料夾）。
 - `recalculate_risk`：在核對條件重算的 transaction 裡算這幾檔，寫入有變的；`fill_missing_locked`：替還沒有風險等級或還是待算的已鎖住商品算。
 - `risk_levels`／`risk_level_of`：讀存好的結果（起單資料頁顯示；說明書／投資人須知的 RR 核對與寄信草稿用，#239）。
 指數清單與補充、備用 ETF 由 `import_config.load_import_config` 讀設定檔 `config/risk_level.toml`；
@@ -25,7 +26,7 @@ ETF 清單以資料庫的可連結標的白名單為主（`etf_list`、`eln_whit
 - 轉等級（下限含）：<1.8 → RR1、<2.6 → RR2、<3.4 → RR3、<4.2 → RR4、其餘 RR5。總分剛好 3.4 是 RR4（試算表的浮點誤差不重現）。
 資料時間點：股價檔取取價日＝交易日那一份（內容是交易日前一個交易日收盤的彭博 VOLATILITY_200D，和試算表一致），
 沒有就取交易日以前最近的一份；那一份缺任一檔標的的代碼時（新連結的標的，彭博清單隔一個交易日才有，#525），
-改用交易日之後第一份標的代碼都有的。所有標的都從同一份取。評等用交易日查（`credit_ratings.RatingRows.on`）。標的代碼和股價檔逐字比對（同核對條件）。
+改用交易日之後第一份標的代碼都有的。所有標的都從同一份取（選哪一份、原因怎麼寫在價格來源 `StoredVolatilities`）。評等用交易日查（`credit_ratings.RatingRows.on`）。標的代碼和股價檔逐字比對（同核對條件）。
 算不出來（缺交易日、天期、標的、UL_1 或股價檔，標的不在股價檔、股價衝突或沒有 200 日波動率，上手認不出來或評等表查不到）：
 交易日在 2026-10-30 以前填 RR4、狀態「回填」；之後（或沒有交易日）狀態「待算」，資料補齊後下一次重算時算出。原因都寫出缺什麼。
 傳入的 `conn` 由 `database.connect` 建立，資料表版本已確認（#200），這裡不再檢查。
@@ -38,9 +39,9 @@ import datetime as dt
 import functools
 import json
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from sp_workflow.credit_ratings import GUARANTOR, ISSUER, MOODYS, RatingRows, load_rows
 from sp_workflow.database import require_in_transaction
@@ -114,7 +115,7 @@ class RiskTerms:
         """這檔用哪一份股價檔：交易日那份，沒有就交易日以前最近的一份（`price_file_on`）；那一份缺任一檔標的的代碼時，
         改用交易日之後第一份標的代碼都有的（新連結的標的，#525），都沒有時還是交易日那份。沒有交易日或交易日以前（含）
         沒有股價檔時 None。`volatilities` 是 None 時不看代碼、只回交易日那份（`_volatilities` 先讀那一份）。
-        `assess` 與讀波動率的 `_volatilities` 都問這裡，取價日只在一處決定（#496）。"""
+        資料庫的價格來源 `StoredVolatilities` 與讀波動率的 `_volatilities` 都問這裡，取價日只在一處決定（#496）。"""
         if self.trade_date is None:
             return None
         base = price_file_on(self.trade_date, price_dates)
@@ -136,6 +137,49 @@ class Volatility:
 
     value: Decimal | None
     conflict: bool = False
+
+
+@dataclass(frozen=True)
+class Volatilities:
+    """價格來源回答的一檔 200 日波動率：用哪一份、每個代碼的值或不能用的原因（不含 `UL_n 代碼：`，`assess` 補）。"""
+
+    price_date: dt.date | None  # 存進 `RiskLevel.price_date`；None：沒有那一份
+    missing: str = ""  # 沒有那一份時的原因
+    values: Mapping[str, Decimal | str] = field(default_factory=dict)  # 每個標的代碼 → 200 日波動率，或原因
+
+
+class VolatilitySource(Protocol):
+    """風險等級的波動率來源（#722）：有交易日的這檔用哪一份、每個標的代碼的 200 日波動率或原因。
+    資料庫是 `StoredVolatilities`，備援是 `backup_source.FileVolatilities`。"""
+
+    def volatilities(self, terms: RiskTerms) -> Volatilities: ...
+
+
+@dataclass(frozen=True)
+class StoredVolatilities:
+    """資料庫的股價表（`VolatilitySource`）：`price_dates` 是已匯入的股價檔取價日（由小到大），`found` 以
+    (取價日, 代碼) 查（`_volatilities` 只讀每檔用到的那一份）。哪一份由 `RiskTerms.price_date` 決定（#525）。"""
+
+    price_dates: Sequence[dt.date]
+    found: Mapping[tuple[dt.date, str], Volatility]
+
+    def volatilities(self, terms: RiskTerms) -> Volatilities:
+        price_date = terms.price_date(self.price_dates, self.found)
+        if price_date is None:
+            return Volatilities(None, missing=f"沒有取價日在交易日 {terms.trade_date} 以前（含）的股價檔")
+        where = f"股價檔（取價日 {price_date}）"
+        values: dict[str, Decimal | str] = {}
+        for code in terms.codes:
+            volatility = self.found.get((price_date, code))
+            if volatility is None:
+                values[code] = f"{where}沒有這個代碼，交易日之後也還沒有一份所有標的都有的股價檔"
+            elif volatility.conflict:
+                values[code] = f"{where}這個代碼有好幾列、值不同"
+            elif volatility.value is None:
+                values[code] = f"{where}沒有 200 日波動率"
+            else:
+                values[code] = volatility.value
+        return Volatilities(price_date, values=values)
 
 
 @dataclass(frozen=True)
@@ -234,14 +278,13 @@ class RiskLevel:
 
 def assess(
     terms: RiskTerms,
-    price_dates: Sequence[dt.date],
-    volatilities: Mapping[tuple[dt.date, str], Volatility],
+    source: VolatilitySource,
     ratings: RatingRows,
     indices: Collection[str],
     etfs: Collection[str],
 ) -> RiskLevel:
-    """一檔的風險等級。`price_dates` 是已匯入的股價檔取價日（由小到大），`volatilities` 以 (取價日, 代碼) 查，
-    `ratings` 是評等表，`indices`、`etfs` 是指數、ETF 清單（彭博代碼）。"""
+    """一檔的風險等級。200 日波動率向 `source`（價格來源）要（有交易日時才問），`ratings` 是評等表，
+    `indices`、`etfs` 是指數、ETF 清單（彭博代碼）。"""
     problems: list[str] = []
     trade_date = terms.trade_date
     underlyings = [(n, code) for n, code in enumerate(terms.underlyings, 1) if code]
@@ -254,21 +297,17 @@ def assess(
         problems.append("缺標的")
     elif not first:
         problems.append("缺 UL_1（標的種類看第一檔標的）")
-    price_date = terms.price_date(price_dates, volatilities)
-    if trade_date is not None and price_date is None:
-        problems.append(f"沒有取價日在交易日 {trade_date} 以前（含）的股價檔")
+    answer = None if trade_date is None else source.volatilities(terms)
+    price_date = None if answer is None else answer.price_date
+    if answer is not None and price_date is None:
+        problems.append(answer.missing)
     found: list[tuple[str, Decimal]] = []
-    for n, code in underlyings if price_date is not None else ():
-        volatility = volatilities.get((price_date, code))
-        where = f"UL_{n} {code}：股價檔（取價日 {price_date}）"
-        if volatility is None:
-            problems.append(f"{where}沒有這個代碼，交易日之後也還沒有一份所有標的都有的股價檔")
-        elif volatility.conflict:
-            problems.append(f"{where}這個代碼有好幾列、值不同")
-        elif volatility.value is None:
-            problems.append(f"{where}沒有 200 日波動率")
+    for n, code in underlyings if answer is not None and price_date is not None else ():
+        value = answer.values[code]
+        if isinstance(value, str):
+            problems.append(f"UL_{n} {code}：{value}")
         else:
-            found.append((code, volatility.value))
+            found.append((code, value))
     role, rating, problem = _rating(terms, ratings)
     if problem:
         problems.append(problem)
@@ -417,10 +456,10 @@ def _assess_all(conn: psycopg.Connection, found: Sequence[Stored], config: Impor
         return {}
     terms = [_terms(s, config) for s in found]
     price_dates = [d for (d,) in conn.execute("SELECT DISTINCT price_date FROM workflow.price_import ORDER BY 1")]
-    volatilities = _volatilities(conn, terms, price_dates)
+    source = StoredVolatilities(price_dates, _volatilities(conn, terms, price_dates))
     ratings = load_rows(conn)
     etfs = etf_list(conn, config)
-    return {t.tdcc: assess(t, price_dates, volatilities, ratings, config.index_underlyings, etfs) for t in terms}
+    return {t.tdcc: assess(t, source, ratings, config.index_underlyings, etfs) for t in terms}
 
 
 def _terms(found: Stored, config: ImportConfig) -> RiskTerms:
