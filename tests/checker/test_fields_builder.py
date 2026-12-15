@@ -110,7 +110,7 @@ def test_every_parser_delivers_may_be_absent_fields(tmp_path, template):
     讀出結果都是共用的 `ParsedTermSheet`（各家不再自己定義 `f`）。"""
     lines = pdf_lines(build_pdf(template, tmp_path, iis=False))
     got, result = detect(lines)
-    assert got is not None, result.message
+    assert got is template, result.message  # 目錄配錯合成器時，辨識到的不是這個範本
     sheet = got.read(lines)
     assert isinstance(sheet, ParsedTermSheet)
     assert type(sheet).f is ParsedTermSheet.f

@@ -11,7 +11,8 @@
 這裡不引用任何上手的版面或預設值，也不 import 合成器。各合成器共用的單份核對殼 `SynthChecks`（`check`／`check_item`／
 `check_iis`／`check_pair`）在這裡，由合成器給規格、`build_pdf` 與參考條件表列。
 
-讀 PDF 文字行的 `pdf_lines` 與本機真實樣本的逐份辨識、讀出 `read_samples` 也只在這裡（workflow #728）：各測試檔不再各寫一份。
+讀 PDF 文字行的 `pdf_lines` 與本機真實樣本的逐份辨識、讀出 `read_samples` 在這裡（workflow #728）：真實樣本測試與跨上手測試
+都用這兩個，不再各寫 `_lines`／`documents`（各上手合成核對測試裡的 `lines_of` 不在 #728 範圍，還沒收進來）。
 """
 
 from __future__ import annotations
