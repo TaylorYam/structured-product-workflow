@@ -116,7 +116,7 @@ def read(lines: Sequence[Line]) -> nomura.NomuraTermSheet:
     base = nomura.read(lines)
     doc = base.document
     fields = dict(base.fields)
-    art7 = nomura.article_lines(doc, 7)
+    art7 = doc.article_lines(7)
     t7 = TextIndex(art7)
     annual = capture("coupon_pa_pct", t7, ANNUAL, Decimal, whole_match=True)
     fields["coupon_pa_pct"] = annual
@@ -126,8 +126,8 @@ def read(lines: Sequence[Line]) -> nomura.NomuraTermSheet:
     lns, missing = _found("coupon_barrier_pct", t7, ACTUAL_DAYS, "實際日數定義")
     fields["coupon_barrier_pct"] = missing or dacn.barrier_from_strike(lns, fields["strike_pct"])
     fields[dacn.GUARANTEED] = _guaranteed(t7)
-    mentions = _article15(nomura.article_lines(doc, 15))
-    _article14(fields, nomura.article_lines(doc, 14))
+    mentions = _article15(doc.article_lines(15))
+    _article14(fields, doc.article_lines(14))
     return nomura.NomuraTermSheet(fields, base.full_text, doc, mentions)
 
 

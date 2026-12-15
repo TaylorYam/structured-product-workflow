@@ -27,6 +27,8 @@ from .common import (
     PrefixedRate,
     RawText,
     capture_group,
+    cover_value,
+    date_field,
     derived,
     fee_rates,
     hits,
@@ -202,14 +204,12 @@ def _item(items: dict[str, CoverItem], label: str) -> CoverItem | None:
     return items.get(label) or next((v for k, v in items.items() if k.endswith(label)), None)
 
 
-def _item_field(items: dict[str, CoverItem], label: str, name: str, pattern: str = r"(.+)", group: int = 1):
+def _item_field(
+    items: dict[str, CoverItem], label: str, name: str, pattern: str = r"(.+)", group: int = 1
+) -> ParsedField:
     item = _item(items, label)
-    if item is None:
-        return ParsedField.missing(name, f"找不到封面「{label}」")
-    m = re.fullmatch(pattern, item.value, re.S)
-    if m is None:
-        return ParsedField.invalid(name, item.raw.lines, f"封面「{label}」的值格式未知")
-    return ParsedField.present(name, m[group].strip(), item.raw.lines)
+    lines, value = (item.raw.lines, item.value) if item is not None else (None, None)
+    return cover_value(name, f"封面「{label}」", lines, value, pattern, group=group)
 
 
 # ---------------------------------------------------------------- 辨識
@@ -227,13 +227,7 @@ class Skeleton:
     evidence: list[Evidence]
 
     def article(self, n: int) -> list[Line]:
-        return article_lines(self.doc, n)
-
-
-def article_lines(doc: Document, n: int, chapter: int = 1) -> list[Line]:
-    """第 `chapter` 章第 `n` 條的內文（不含條號那一行）；沒有這條時為空。"""
-    sp = doc.articles(chapter).get(n)
-    return doc.lines[sp.start : sp.end] if sp else []
+        return self.doc.article_lines(n)
 
 
 def skeleton(lines: Sequence[Line]) -> Skeleton:
@@ -287,13 +281,6 @@ class NomuraTermSheet(ParsedTermSheet):
     coupon_mentions: list[Mention]
 
 
-def _date_field(name: str, pf: ParsedField, what: str) -> ParsedField:
-    value = parse_date(pf.value) if pf.ok else None
-    if pf.ok and value is None:
-        return ParsedField(name, FieldStatus.INVALID, evidence=pf.evidence, note=f"{what}不是日期")
-    return derived(name, pf, value)
-
-
 def read(lines: Sequence[Line]) -> NomuraTermSheet:
     """讀出標準欄位與 Nomura 規則需要的專屬資料（範本辨識另由 `detect` 負責，不在這裡重做）。"""
     doc = document(lines)
@@ -301,9 +288,7 @@ def read(lines: Sequence[Line]) -> NomuraTermSheet:
     items = cover_items(cover)
     fields = FieldsBuilder()
 
-    def article(n: int, chapter: int = 1) -> list[Line]:
-        """條的內文（不含條號那一行）。"""
-        return article_lines(doc, n, chapter)
+    article = doc.article_lines
 
     # 封面
     _cover(fields, items, cover)
@@ -437,7 +422,7 @@ def _cover(fields: FieldsBuilder, items: dict[str, CoverItem], cover: list[Line]
     fields["distributor_phone_cover"] = _item_field(items, dist, "distributor_phone_cover", contact, 2)
     fields["distributor_address_cover"] = _item_field(items, dist, "distributor_address_cover", contact, 3)
     approval = _item_field(items, "審查通過之日期", "approval_date")
-    fields["approval_date"] = _date_field("approval_date", approval, "審查通過日期")
+    fields["approval_date"] = date_field("approval_date", approval, "審查通過日期")
     fields.put("print_date", cover, r"產品說明書刊印日期：" + D, parse_date)
 
 

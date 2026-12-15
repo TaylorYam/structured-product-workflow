@@ -1,5 +1,6 @@
 """各上手說明書 parser 共用的小工具：數字、推得欄位、文件上的一組值（含原文行）、月配息率出處、沒有 KO 價時的 KO 100%，
-以及保留空白的原文合併文字 `RawText`、同一句另一組的 `capture_group`（Nomura、GS），
+以及保留空白的原文合併文字 `RawText`、同一句另一組的 `capture_group`（Nomura、GS）、封面條列（項目標籤 → 內容）的讀法
+（兩欄表 `CoverTable` 與 `cover_value` 一族；各家只宣告標籤與項目符號，Issue #729）、
 費用表的 `fee_rates`（各家只宣告座標差異）與不看座標的 `fee_rates_by_pattern`、固定寫法剛好一處的 `exactly_one`（Super Bull）。
 
 MS 與 BNP（之後的上手同樣）的 `read` 與情境分析解析都用這裡的版本，不各自複製一份（Issue #196）。
@@ -8,16 +9,17 @@ MS 與 BNP（之後的上手同樣）的 `read` 與情境分析解析都用這�
 from __future__ import annotations
 
 import bisect
+import itertools
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
-from typing import Generic, NamedTuple, TypeVar
+from typing import Generic, NamedTuple, Protocol, TypeVar
 
 from .. import standard_fields
 from ..schema import Evidence, FieldStatus, Line, ParsedField
 from ..text import compat_standard, squash
-from .layout import TextIndex, capture
+from .layout import TextIndex, capture, join_text, parse_date
 
 NUM = r"([\d,]+(?:\.\d+)?)"  # 數字（可有千分位與小數）
 SCENARIO_HEAD = re.compile(r"^情境([一二三四五六七八九十]+)[:：](.*)$")  # 情境標題「情境X：標題」（去空白後）
@@ -204,6 +206,152 @@ def capture_group(lns: list[Line], pattern: str, group: int, name: str, convert:
         except (ValueError, TypeError, InvalidOperation):
             return ParsedField.invalid(name, ti.lines_for(m.start(), m.end()), f"「{m[group]}」無法辨識")
     return ParsedField.from_hits(name, found, missing_note="找不到欄位標籤或已知寫法")
+
+
+# ---------------------------------------------------------------- 封面條列（項目標籤 → 內容）
+
+
+@dataclass(frozen=True)
+class CoverTable:
+    """封面兩欄表（Citi、JPM、SG）：左欄（x < `value_x`）是 `labels` 之一的標籤、右欄是該項的值行，到 `stop` 開頭的行
+    為止（比對都去空白）。各家只宣告差異：`bullets` 是值行開頭的項目符號（去掉；只有項目符號的行不算值行）、`colon`
+    標籤後可帶冒號（去掉再比對）、`blank_values` 右欄的空行也算值行。"""
+
+    labels: Collection[str]
+    value_x: float
+    stop: str
+    bullets: str = ""
+    colon: bool = True
+    blank_values: bool = False
+
+    def items(self, lines: Sequence[Line]) -> dict[str, list[Line]]:
+        """標籤（去空白）→ 右欄的值行。"""
+        items: dict[str, list[Line]] = {}
+        current: str | None = None
+        for ln in lines:
+            s = squash(ln.text)
+            if s.startswith(self.stop):
+                break
+            label = s.rstrip("：:") if self.colon else s
+            if ln.x0 < self.value_x and label in self.labels:
+                current = label
+                items.setdefault(label, [])
+            elif current is not None and ln.x0 >= self.value_x and (self.blank_values or s.strip(self.bullets)):
+                text = ln.text.lstrip(self.bullets + " ") if self.bullets else ln.text  # 項目符號與值擷取成同一行
+                items[current].append(ln if text == ln.text else replace(ln, text=text))
+        return items
+
+
+class NumberedItem(Protocol):
+    """封面編號條列的一項（BNP、MS 的 `CoverItem`）：標籤（去空白）、冒號後的值、這一項的原文行。"""
+
+    @property
+    def label(self) -> str: ...
+
+    @property
+    def value(self) -> str: ...
+
+    @property
+    def lines(self) -> Sequence[Line]: ...
+
+
+def cover_value(
+    name: str,
+    where: str,
+    lines: Sequence[Line] | None,
+    text: str | None = None,
+    pattern: str | None = None,
+    *,
+    group: int = 1,
+    squashed: bool = False,
+    invalid_note: str | None = None,
+) -> ParsedField:
+    """封面條列某一項的值，證據為這一項的行。`lines` 是 None（沒有這一項）→ 缺漏「找不到{where}」；`text` 預設為各行合併；
+    `pattern` 給定時整段比對（`squashed` 時在去空白的文字上）取第 `group` 組，比不到 → 不合法（`invalid_note`，預設
+    「{where}的值格式未知」）。"""
+    if lines is None:
+        return ParsedField.missing(name, f"找不到{where}")
+    lines = list(lines)
+    if text is None:
+        text = join_text(lines).strip()
+    if pattern is None:
+        return ParsedField.present(name, text, lines)
+    m = re.fullmatch(pattern, squash(text) if squashed else text, re.S)
+    if not m:
+        return ParsedField.invalid(name, lines, invalid_note or f"{where}的值格式未知")
+    return ParsedField.present(name, m[group].strip(), lines)
+
+
+def cover_item(
+    items: Mapping[str, Sequence[Line]],
+    label: str,
+    name: str,
+    pattern: str | None = None,
+    *,
+    squashed: bool = False,
+    invalid_note: str | None = None,
+) -> ParsedField:
+    """封面兩欄表（標籤 → 值行）某項的值（跨行合併，`pattern` 見 `cover_value`）；這項沒有值行時為缺漏。"""
+    lns = items.get(label) or None
+    return cover_value(name, f"封面「{label}」", lns, pattern=pattern, squashed=squashed, invalid_note=invalid_note)
+
+
+def cover_before_address(
+    items: Mapping[str, Sequence[Line]], label: str, name: str, pattern: str | None = None, *, squashed: bool = False
+) -> ParsedField:
+    """封面兩欄表某項右欄「地址：」「電話：」之前的行合併（跨行的機構名稱），`pattern` 取其中一段（見 `cover_value`）。"""
+    lns = items.get(label) or []
+    head = list(itertools.takewhile(lambda ln: not squash(ln.text).startswith(("地址：", "電話：")), lns))
+    return cover_value(name, f"封面「{label}」", head if lns else None, pattern=pattern, squashed=squashed)
+
+
+def numbered_item(
+    items: Mapping[int, NumberedItem],
+    n: int,
+    name: str,
+    label: str,
+    pattern: str | None = None,
+    *,
+    squashed: bool = False,
+) -> ParsedField:
+    """封面編號條列第 `n` 項的值（標籤去空白後要等於 `label`，否則當作沒有這一項），`pattern` 見 `cover_value`。"""
+    it = items.get(n)
+    found = it is not None and it.label == squash(label)
+    return cover_value(
+        name,
+        f"封面第 {n} 項「{label}」",
+        it.lines if found else None,
+        it.value if found else None,
+        pattern,
+        squashed=squashed,
+    )
+
+
+def labelled(
+    name: str, lines: Sequence[Line], label: str, *, bullets: str = "", strip: re.Pattern[str] | None = None
+) -> ParsedField:
+    """以「標籤：值」開頭的那一行的值（行首的空白、項目符號 `bullets` 與子項標號「(1)」先去掉：舊版面「(1) 公司名稱：…」
+    同一行）；標籤比對去空白，`strip` 去掉值結尾的說明。"""
+    lead = re.compile(r"^[\s" + bullets + r"]*(?:[(（]\d{1,2}[)）]\s*)?")
+    key = squash(label)
+    head = re.compile(r"^\s*" + "".join(re.escape(c) + r"\s*" for c in key) + r"(.*)$")
+    hits = []
+    for ln in lines:
+        text = lead.sub("", ln.text, count=1)
+        if squash(text).startswith(key):
+            m = head.match(text)
+            value = m[1].strip() if m else ""
+            hits.append((strip.sub("", value) if strip else value, [ln]))
+    return ParsedField.from_hits(name, hits, missing_note=f"找不到「{label}」")
+
+
+def date_field(name: str, pf: ParsedField, what: str, *, squashed: bool = False) -> ParsedField:
+    """把讀到的日期文字 `pf` 轉成日期欄位 `name`（證據沿用）：`pf` 有問題時沿用它的狀態，不是日期 → 不合法「{what}不是日期」；
+    `squashed` 時先去空白再轉。"""
+    value = parse_date(squash(pf.value) if squashed else pf.value) if pf.ok else None
+    if pf.ok and value is None:
+        return ParsedField(name, FieldStatus.INVALID, evidence=pf.evidence, note=f"{what}不是日期")
+    return derived(name, pf, value)
 
 
 # ---------------------------------------------------------------- 費用表

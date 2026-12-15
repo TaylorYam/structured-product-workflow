@@ -15,7 +15,7 @@ from ..schema import DetectionResult, Evidence, FieldStatus, Line, ParsedField
 from ..standard_fields import Occurrence, ScenarioParam, ScenarioPrice
 from ..text import squash
 from . import bnp_scenario, bnp_tables, money, price_table, ratings, schedule
-from .common import NUM, Hit, Mention, derived, fee_rates_by_pattern, number
+from .common import NUM, Hit, Mention, date_field, derived, fee_rates_by_pattern, number, numbered_item
 from .fields_builder import FieldsBuilder, ParsedTermSheet, occurrence_of
 from .layout import Document, LayoutSpec, Span, TextIndex, capture, join_text, parse_date
 from .underlying_notes import Markers, underlying_notes
@@ -186,19 +186,6 @@ def cover_title(lines: Sequence[Line]) -> ParsedField:
     return ParsedField.present(name, join_text(title).strip(), list(title))
 
 
-def _item(items: dict[int, CoverItem], n: int, name: str, label: str, pattern: str | None = None) -> ParsedField:
-    it = items.get(n)
-    if it is None or it.label != squash(label):
-        return ParsedField.missing(name, f"找不到封面第 {n} 項「{label}」")
-    value = it.value
-    if pattern is not None:
-        m = re.fullmatch(pattern, value, re.S)
-        if not m:
-            return ParsedField.invalid(name, list(it.lines), f"封面第 {n} 項「{label}」的值格式未知")
-        value = m[1].strip()
-    return ParsedField.present(name, value, list(it.lines))
-
-
 # ---------------------------------------------------------------- 辨識
 
 
@@ -324,16 +311,18 @@ def read(lines: Sequence[Line], labels: tuple[tuple[str, str], ...] = bnp_tables
             else ParsedField.invalid(key, list(codes.lines), note)
         )
     fields["cover_title"] = cover_title(cover)
-    zh = _item(items, 2, "name_zh", "商品中文名稱", r"(.+?)\(下稱「商品」\)")
+    zh = numbered_item(items, 2, "name_zh", "商品中文名稱", r"(.+?)\(下稱「商品」\)")
     fields["name_zh"] = zh
-    fields["name_en"] = _item(items, 3, "name_en", "英文名稱")
-    fields["product_type"] = _item(items, 4, "product_type", "商品種類")
-    fields["issuer_name_cover"] = _item(items, 5, "issuer_name_cover", "發行機構名稱")
-    fields["currency_zh"] = _item(
+    fields["name_en"] = numbered_item(items, 3, "name_en", "英文名稱")
+    fields["product_type"] = numbered_item(items, 4, "product_type", "商品種類")
+    fields["issuer_name_cover"] = numbered_item(items, 5, "issuer_name_cover", "發行機構名稱")
+    fields["currency_zh"] = numbered_item(
         items, 9, "currency_zh", "計價幣別", r"([^\s(（。]+)(?:" + re.escape(RMB_NOTE) + r".*)?"
     )
-    fields["guarantor_name_cover"] = _item(items, 11, "guarantor_name_cover", "保證機構之名稱及地址", r"(.+?)\(下稱.*")
-    distributor = _item(items, 12, "distributor", "受託機構之名稱、電話及地址")
+    fields["guarantor_name_cover"] = numbered_item(
+        items, 11, "guarantor_name_cover", "保證機構之名稱及地址", r"(.+?)\(下稱.*"
+    )
+    distributor = numbered_item(items, 12, "distributor", "受託機構之名稱、電話及地址")
     parts = re.fullmatch(r"(.+?)，電話：(.+?)，地址：(.+)", distributor.value, re.S) if distributor.ok else None
     for k, key in enumerate(("distributor_name_cover", "distributor_phone_cover", "distributor_address_cover"), 1):
         if distributor.ok and parts is None:
@@ -341,20 +330,10 @@ def read(lines: Sequence[Line], labels: tuple[tuple[str, str], ...] = bnp_tables
             fields[key] = ParsedField(key, FieldStatus.INVALID, evidence=list(distributor.evidence), note=note)
         else:
             fields[key] = derived(key, distributor, parts[k].strip() if parts else None)
-    approval = _item(items, 13, "approval_date", "玉山綜合證券股份有限公司(受託機構)審查通過之日期")
-    approved = parse_date(approval.value) if approval.ok else None
-    fields["approval_date"] = (
-        ParsedField("approval_date", FieldStatus.INVALID, evidence=approval.evidence, note="審查通過日期不是日期")
-        if approval.ok and approved is None
-        else derived("approval_date", approval, approved)
-    )
-    printed = _item(items, 16, "print_date", "產品說明書刊印日期")
-    print_date = parse_date(printed.value) if printed.ok else None
-    fields["print_date"] = (
-        ParsedField("print_date", FieldStatus.INVALID, evidence=printed.evidence, note="刊印日期不是日期")
-        if printed.ok and print_date is None
-        else derived("print_date", printed, print_date)
-    )
+    approval = numbered_item(items, 13, "approval_date", "玉山綜合證券股份有限公司(受託機構)審查通過之日期")
+    fields["approval_date"] = date_field("approval_date", approval, "審查通過日期")
+    printed = numbered_item(items, 16, "print_date", "產品說明書刊印日期")
+    fields["print_date"] = date_field("print_date", printed, "刊印日期")
     full = TextIndex(doc.lines)
     fields["base_prospectus_dates"] = capture("base_prospectus_dates", full, r"發行機構於?" + D + r"公告之", parse_date)
 

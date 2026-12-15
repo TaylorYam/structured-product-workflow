@@ -403,10 +403,8 @@ def read(lines: Sequence[Line]) -> CaBenTermSheet:
     """先照 CA FCN 讀出，再改讀 BEN 不同的條目（範本辨識另由 `detect` 負責）。"""
     base = ca.read(lines)
     doc, fields = base.document, dict(base.fields)
-    arts = doc.articles(1)
 
-    def article(n: int) -> list[Line]:
-        return doc.span_lines(arts.get(n))
+    article = doc.article_lines
 
     for name in FCN_ONLY:
         fields.pop(name, None)

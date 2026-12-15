@@ -13,6 +13,7 @@ from ..schema import Line, ParsedField
 from ..text import squash
 from . import money
 from . import price_table as price_table_module
+from .common import CoverTable
 from .layout import DATE_RE, parse_date
 
 CCY = money.CURRENCY
@@ -47,6 +48,7 @@ COVER_LABELS = (
     "受託或銷售機構審查通過之日期及文號",
 )
 WARNING_HEAD = "本商品之投資風險警語"
+COVER = CoverTable(COVER_LABELS, VALUE_X, WARNING_HEAD, colon=False, blank_values=True)  # 標籤不帶冒號、右欄空行也算
 DATE_HEAD = "配息週期(i)"
 NOT_APPLICABLE = "不適用"
 FINAL_LABEL, MATURITY_LABEL = "（最終評價日）", "（到期日）"
@@ -65,18 +67,7 @@ def cover_items(lines: list[Line]) -> dict[str, list[Line]]:
 
     擷取順序是左欄標籤、再右欄的值；到「本商品之投資風險警語」為止。
     """
-    items: dict[str, list[Line]] = {}
-    current: str | None = None
-    for ln in lines:
-        s = squash(ln.text)
-        if s.startswith(WARNING_HEAD):
-            break
-        if ln.x0 < VALUE_X and s in COVER_LABELS:
-            current = s
-            items.setdefault(s, [])
-        elif current is not None and ln.x0 >= VALUE_X:
-            items[current].append(ln)
-    return items
+    return COVER.items(lines)
 
 
 # ---------------------------------------------------------------- 標的表

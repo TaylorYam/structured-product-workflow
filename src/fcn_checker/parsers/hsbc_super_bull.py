@@ -729,8 +729,7 @@ def read(lines: Sequence[Line]) -> HsbcSuperBullTermSheet:
     # 辨識已確認是某一版；讀不到名稱或條文對不上時照名稱那一族的第一版（再不行照舊版）讀，欄位自然讀不到
     v = (_article_version(_Articles.of(doc), named) if named else None) or named or OLD
 
-    def article(n: int) -> list[Line]:
-        return doc.span_lines(arts.get(n))
+    article = doc.article_lines
 
     def sub(n: int, k: int) -> list[Line]:
         return doc.span_lines(doc.subitems(arts.get(n)).get(k))

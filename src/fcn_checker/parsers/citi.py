@@ -17,7 +17,21 @@ from ..schema import DetectionResult, Evidence, FieldStatus, Line, ParsedField
 from ..standard_fields import OCCURRENCE_NAMES, Occurrence, ScenarioParam
 from ..text import squash
 from . import money, price_table, ratings, schedule
-from .common import NO_AUTOCALL_KO_PCT, NUM, Mention, derived, fee_rates_by_pattern, ko_at_initial, number, zh_number
+from .common import (
+    NO_AUTOCALL_KO_PCT,
+    NUM,
+    CoverTable,
+    Mention,
+    cover_before_address,
+    cover_item,
+    date_field,
+    derived,
+    fee_rates_by_pattern,
+    ko_at_initial,
+    labelled,
+    number,
+    zh_number,
+)
 from .fields_builder import FieldsBuilder, ParsedTermSheet
 from .layout import DATE_RE, Document, LayoutSpec, TextIndex, capture, join_text, parse_date
 from .underlying_notes import Markers, underlying_notes
@@ -95,6 +109,7 @@ COVER_LABELS = (
 VALUE_X = 230.0  # 封面兩欄表：標籤在左（x < 230）、值與 ‧ 在右
 WARNING_HEAD = "警語："
 BULLETS = "‧•·"
+COVER = CoverTable(COVER_LABELS, VALUE_X, WARNING_HEAD, bullets=BULLETS)  # ‧ 與值擷取成同一行時去掉 ‧
 # 價格表：§9 價格表與 §15 假設價格表（同一張表重印，執行價、下限價欄標「(假設)」），以左欄列號切列；
 # 表頭 % 寫「(期初股價的X%)」，期初股價欄寫期初定價「(期初評價日之X)」；沒有自動提前出場時沒有 KO 欄
 PRICE_TABLE = price_table.TableSpec(
@@ -162,20 +177,7 @@ def document(lines: Sequence[Line]) -> Document:
 def cover_items(lines: Sequence[Line]) -> dict[str, list[Line]]:
     """封面「商品中文名稱：」到「受託或銷售機構審查通過之日期/文號：」的兩欄表：標籤（去空白、去冒號）→ 右欄的值行
     （開頭的 ‧ 去掉）。"""
-    items: dict[str, list[Line]] = {}
-    current: str | None = None
-    for ln in lines:
-        s = squash(ln.text)
-        if s.startswith(WARNING_HEAD):
-            break
-        label = s.rstrip("：:")
-        if ln.x0 < VALUE_X and label in COVER_LABELS:
-            current = label
-            items.setdefault(label, [])
-        elif current is not None and ln.x0 >= VALUE_X and s.strip(BULLETS):
-            text = ln.text.lstrip(BULLETS + " ")  # ‧ 與值擷取成同一行時去掉 ‧
-            items[current].append(ln if text == ln.text else replace(ln, text=text))
-    return items
+    return COVER.items(lines)
 
 
 def _cover_title(cover: Sequence[Line]) -> tuple[Line | None, list[Line]]:
@@ -236,62 +238,14 @@ class CitiTermSheet(ParsedTermSheet):
     header_mentions: list[Repeat]  # 第 15 項各情境小表表頭 %，`source` 為對應的 % 欄位（strike_pct 等；Issue #314）
 
 
-def _item_text(items: dict[str, list[Line]], label: str, name: str) -> ParsedField:
-    lns = items.get(label) or []
-    if not lns:
-        return ParsedField.missing(name, f"找不到封面「{label}」")
-    return ParsedField.present(name, join_text(lns).strip(), lns)
-
-
-def _before_address(items: dict[str, list[Line]], label: str, name: str, pattern: str | None = None) -> ParsedField:
-    """兩欄表某項右欄「地址：」之前的行合併（機構名稱），`pattern` 取其中一段（去空白後比對）。"""
-    lns = items.get(label) or []
-    if not lns:
-        return ParsedField.missing(name, f"找不到封面「{label}」")
-    head = []
-    for ln in lns:
-        if squash(ln.text).startswith(("地址：", "電話：")):
-            break
-        head.append(ln)
-    text = join_text(head).strip()
-    if pattern is not None:
-        m = re.fullmatch(pattern, text, re.S)
-        if not m:
-            return ParsedField.invalid(name, head, f"封面「{label}」的值格式未知")
-        text = m[1].strip()
-    return ParsedField.present(name, text, head)
-
-
-def _labelled(name: str, lines: Sequence[Line], label: str) -> ParsedField:
-    """以「標籤：值」開頭的那一行（去掉前面的項目符號）的值；標籤比對去空白。"""
-    hits = []
-    for ln in lines:
-        text = re.sub(
-            r"^[\s" + BULLETS + r"]*(?:[(（]\d{1,2}[)）]\s*)?", "", ln.text
-        )  # 舊文件「(1) 公司名稱：…」同一行
-        if squash(text).startswith(squash(label)):
-            m = re.match(r"^\s*" + "".join(re.escape(c) + r"\s*" for c in squash(label)) + r"(.*)$", text)
-            hits.append((m[1].strip() if m else "", [ln]))
-    return ParsedField.from_hits(name, hits, missing_note=f"找不到「{label}」")
-
-
-def _date_field(name: str, pf: ParsedField, what: str) -> ParsedField:
-    value = parse_date(pf.value) if pf.ok else None
-    if pf.ok and value is None:
-        return ParsedField(name, FieldStatus.INVALID, evidence=pf.evidence, note=f"{what}不是日期")
-    return derived(name, pf, value)
-
-
 def read(lines: Sequence[Line]) -> CitiTermSheet:
     """讀出標準欄位與 Citi 規則需要的專屬資料（範本辨識另由 `detect` 負責，不在這裡重做）。"""
     doc = document(lines)
-    arts = doc.articles(1)
     cover = doc.before_chapter1()
     items = cover_items(cover)
     fields = FieldsBuilder()
 
-    def article(n: int, chapter: int = 1) -> list[Line]:
-        return doc.span_lines((arts if chapter == 1 else doc.articles(chapter)).get(n))
+    article = doc.article_lines
 
     # 封面
     cover_ti = TextIndex(cover)
@@ -315,29 +269,33 @@ def read(lines: Sequence[Line]) -> CitiTermSheet:
         if title
         else ParsedField.missing("cover_title", "找不到封面標題名稱（「中文產品說明書」之後到代號句之前）")
     )
-    zh_lines = items.get("商品中文名稱") or []
-    zh = re.fullmatch(r"(.+?)\s*（下稱「本商品」）", join_text(zh_lines).strip(), re.S) if zh_lines else None
-    fields["name_zh"] = (
-        ParsedField.present("name_zh", zh[1].strip(), zh_lines)
-        if zh
-        else ParsedField.invalid("name_zh", zh_lines, "商品中文名稱找不到「（下稱「本商品」）」")
-        if zh_lines
-        else ParsedField.missing("name_zh", "找不到封面「商品中文名稱」")
+    fields["name_zh"] = cover_item(
+        items,
+        "商品中文名稱",
+        "name_zh",
+        r"(.+?)\s*（下稱「本商品」）",
+        invalid_note="商品中文名稱找不到「（下稱「本商品」）」",
     )
-    fields["name_en"] = _item_text(items, "商品英文名稱", "name_en")
-    fields["product_type"] = _item_text(items, "商品種類", "product_type")
-    fields["currency_zh"] = _item_text(items, "計價幣別", "currency_zh")
-    fields["issuer_name_cover"] = _before_address(
+    fields["name_en"] = cover_item(items, "商品英文名稱", "name_en")
+    fields["product_type"] = cover_item(items, "商品種類", "product_type")
+    fields["currency_zh"] = cover_item(items, "計價幣別", "currency_zh")
+    fields["issuer_name_cover"] = cover_before_address(
         items, "發行機構之名稱、電話及地址", "issuer_name_cover", r"(.+?)\s*(?:\([“\"]CGMHI[”\"]\))?"
     )
-    fields["agent_name_cover"] = _before_address(items, "總代理人之名稱、電話及地址", "agent_name_cover")
-    fields["guarantor_name_cover"] = _before_address(items, "保證機構之名稱及地址", "guarantor_name_cover")
+    fields["agent_name_cover"] = cover_before_address(items, "總代理人之名稱、電話及地址", "agent_name_cover")
+    fields["guarantor_name_cover"] = cover_before_address(items, "保證機構之名稱及地址", "guarantor_name_cover")
     dist = "受託或銷售機構之名稱、電話及地址"
-    fields["distributor_name_cover"] = _before_address(items, dist, "distributor_name_cover", r"(.+?)\s*[(（]下稱.*")
-    fields["distributor_address_cover"] = _labelled("distributor_address_cover", items.get(dist) or [], "地址：")
-    fields["distributor_phone_cover"] = _labelled("distributor_phone_cover", items.get(dist) or [], "電話：")
-    approval = _item_text(items, "受託或銷售機構審查通過之日期/文號", "approval_date")
-    fields["approval_date"] = _date_field("approval_date", approval, "審查通過日期")
+    fields["distributor_name_cover"] = cover_before_address(
+        items, dist, "distributor_name_cover", r"(.+?)\s*[(（]下稱.*"
+    )
+    fields["distributor_address_cover"] = labelled(
+        "distributor_address_cover", items.get(dist) or [], "地址：", bullets=BULLETS
+    )
+    fields["distributor_phone_cover"] = labelled(
+        "distributor_phone_cover", items.get(dist) or [], "電話：", bullets=BULLETS
+    )
+    approval = cover_item(items, "受託或銷售機構審查通過之日期/文號", "approval_date")
+    fields["approval_date"] = date_field("approval_date", approval, "審查通過日期")
     fields.put("print_date", cover, r"產品說明書刊印日期：" + D, parse_date)
 
     # 第一章
@@ -458,15 +416,17 @@ def read(lines: Sequence[Line]) -> CitiTermSheet:
 
     # 第二章
     ch2 = doc.articles(2)
-    fields["issuer_name_ch2"] = _labelled("issuer_name_ch2", doc.span_lines(ch2.get(1)), "公司名稱：")
-    fields["guarantor_name_ch2"] = _labelled("guarantor_name_ch2", doc.span_lines(ch2.get(2)), "公司名稱：")
+    fields["issuer_name_ch2"] = labelled("issuer_name_ch2", doc.span_lines(ch2.get(1)), "公司名稱：", bullets=BULLETS)
+    fields["guarantor_name_ch2"] = labelled(
+        "guarantor_name_ch2", doc.span_lines(ch2.get(2)), "公司名稱：", bullets=BULLETS
+    )
     blocks = doc.subitems(ch2.get(3))
     agent = _block(doc, blocks, "總代理人")
-    fields["agent_name_ch2"] = _labelled("agent_name_ch2", agent, "公司名稱：")
+    fields["agent_name_ch2"] = labelled("agent_name_ch2", agent, "公司名稱：", bullets=BULLETS)
     trustee = _block(doc, blocks, "受託或銷售機構")
-    fields["distributor_name_ch2"] = _labelled("distributor_name_ch2", trustee, "公司名稱：")
-    fields["distributor_address_ch2"] = _labelled("distributor_address_ch2", trustee, "營業所在地：")
-    fields["chairman"] = _labelled("chairman", trustee, "負責人姓名：")
+    fields["distributor_name_ch2"] = labelled("distributor_name_ch2", trustee, "公司名稱：", bullets=BULLETS)
+    fields["distributor_address_ch2"] = labelled("distributor_address_ch2", trustee, "營業所在地：", bullets=BULLETS)
+    fields["chairman"] = labelled("chairman", trustee, "負責人姓名：", bullets=BULLETS)
 
     # 第四章
     ch4 = doc.articles(4)
