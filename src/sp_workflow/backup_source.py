@@ -224,6 +224,8 @@ class FileEntryPrices:
         return ""
 
     def entry(self, product: ProductTerms, pricing: str) -> Entry:
+        """`_stored` 一定先呼叫 `blocked`，所以找不到檔、`Unusable` 兩種只有直接呼叫才走得到。`next_open` 時不看
+        `pricing`：起單資料匯入一定把「明日開盤價」讀成開盤價（`order_terms._parse_line`），改那邊時要一起看這裡。"""
         strike = product.strike_date
         assert strike is not None  # calculate 只在有 Strike date 時問
         head, column, found = self._file(strike, pricing)

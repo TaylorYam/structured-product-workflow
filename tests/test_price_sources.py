@@ -212,6 +212,17 @@ def test_the_price_file_blocks_before_calculating(tmp_path: Path, files, reason)
     assert reason in FileEntryPrices(folder, CALENDAR, next_open=False).blocked(product())
 
 
+def test_the_price_file_entry_answers_even_without_blocking_first(tmp_path: Path) -> None:
+    """直接呼叫 `entry`（不先 `blocked`）：找不到檔時等股價，不能用的代碼寫原因。"""
+    missing = FileEntryPrices(folder_of(tmp_path / "空", {}), CALENDAR, next_open=False).entry(product(), CLOSE)
+    folder = folder_of(tmp_path, {FRI: [price_synth.line("AAA UW", last=THU)]})
+    entry = FileEntryPrices(folder, CALENDAR, next_open=False).entry(product(), CLOSE)
+
+    assert missing.price_date is None
+    assert missing.waiting.startswith("期初價格是收盤價（Strike date 2026-10-15）：找不到 20261016.xlsx")
+    assert entry.values == {"AAA UW": Decimal("100.5"), "BBB UN": "沒有這個代碼"}
+
+
 def test_vwap_reads_no_price_file(tmp_path: Path) -> None:
     folder = folder_of(tmp_path, {})
 

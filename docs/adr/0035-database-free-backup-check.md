@@ -122,10 +122,11 @@
 
 「同一個 `calculate`、`assess`、不複製規則」的接點改成價格來源：核對條件與風險等級向價格來源要價格（`check_terms.EntryPrices`、`risk_level.VolatilitySource`），資料庫是股價表（`StoredEntryPrices`、`StoredVolatilities`），備援是價格檔資料夾（`backup_source.FileEntryPrices`、`FileVolatilities`）。選哪一份、怎麼確認是要的日期、每個代碼的原因怎麼寫，留在各自的實作；期初定價種類、`UL_n` 前綴、進場價要是正數、執行價／下限價／KO 價與評分仍只在 `calculate`、`assess` 寫一次。備援不再把價格檔說成「Strike date + 1」的股價檔，也不再改寫 `assess` 寫好的原因。
 
-使用者 2026-12-15 同意備援的兩項輸出變更（正式流程不變）：
+備援的輸出有三項變更（正式流程不變）；前兩項使用者 2026-12-15 同意：
 
-- 價格檔裡的價格不是正數：原因從「股價檔（取價日 Strike date + 1）的最新收盤價 X 不是正數」改成「價格檔 YYYYMMDD.xlsx 的昨日收盤價 X 不是正數」。
+- 價格檔裡的價格不是正數：原因從「股價檔（取價日 Strike date + 1）的最新收盤價 X 不是正數」改成「價格檔 YYYYMMDD.xlsx 的昨日收盤價 X 不是正數」。欄名是讀的那一欄：開盤價進場是「昨日開盤價」、明日開盤價是「今日開盤價」（原本都寫「最新開盤價」）。
 - Strike date 剛好是假日表涵蓋範圍的最後一天：以前檢查 Strike date～Strike date + 1、擋下（待確認）；現在價格檔的列已核對是 Strike date 的價格，假日表只確認 Strike date，照常算出、照常核對。
+- Strike date 整個落在假日表涵蓋範圍之外：照舊擋下（待確認），原因不再寫假造的 Strike date + 1。例：原本「UL_1 AAA UW：2026-10-15～2026-10-16 不在美國假日表的涵蓋範圍（…）」，現在「UL_1 AAA UW：2026-10-15 不在美國假日表的涵蓋範圍（…）」。
 
 備援風險等級的 `RiskLevel.price_date` 照舊存交易日。
 
@@ -246,9 +247,10 @@ Operator feedback after trying #683, decided by the user on 2026-12-14. The #683
 
 The seam behind "the same `calculate` and `assess`, no copied rules" is now a price source: check terms and risk levels ask a price source for prices (`check_terms.EntryPrices`, `risk_level.VolatilitySource`); the database implementation is the price tables (`StoredEntryPrices`, `StoredVolatilities`) and the backup one is the price folder (`backup_source.FileEntryPrices`, `FileVolatilities`). Which file to use, how to confirm it is for the wanted date, and how each code's reason reads stay in each implementation; the initial pricing kind, the `UL_n` prefix, the positive entry price rule, the strike/KI/KO prices, and the scoring are still written once in `calculate` and `assess`. The backup no longer presents a price file as the price file of "Strike date + 1" and no longer rewrites the reasons `assess` wrote.
 
-The user agreed on 2026-12-15 to two changes in the backup's output (the regular workflow is unchanged):
+The backup's output changes in three ways (the regular workflow is unchanged); the user agreed to the first two on 2026-12-15:
 
-- A price in a price file that is not positive: the reason changes from 「股價檔（取價日 Strike date + 1）的最新收盤價 X 不是正數」 to 「價格檔 YYYYMMDD.xlsx 的昨日收盤價 X 不是正數」.
+- A price in a price file that is not positive: the reason changes from 「股價檔（取價日 Strike date + 1）的最新收盤價 X 不是正數」 to 「價格檔 YYYYMMDD.xlsx 的昨日收盤價 X 不是正數」. The column named is the one read: 昨日開盤價 for an initial price at the open and 今日開盤價 for 明日開盤價 (both used to read 最新開盤價).
 - A Strike date on the last day covered by the holiday calendar: it used to check Strike date to Strike date + 1 and stop (待確認); since the price file's row is already confirmed as the Strike date's price, the calendar now checks only the Strike date, and the product is calculated and checked as usual.
+- A Strike date entirely outside the holiday calendar's coverage: still stopped (待確認), but the reason no longer shows the fabricated Strike date + 1. For example, 「UL_1 AAA UW：2026-10-15～2026-10-16 不在美國假日表的涵蓋範圍（…）」 becomes 「UL_1 AAA UW：2026-10-15 不在美國假日表的涵蓋範圍（…）」.
 
 The backup risk level's `RiskLevel.price_date` still stores the trade date.
